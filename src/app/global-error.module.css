@@ -1,0 +1,67 @@
+.body {
+  margin: 0;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: #f5f6fa;
+  color: #041022;
+  font-family: system-ui, sans-serif;
+}
+
+.card {
+  box-sizing: border-box;
+  width: min(100% - 2rem, 28rem);
+  border: 1px solid #e0e7ef;
+  border-radius: 16px;
+  background: white;
+  padding: clamp(1.5rem, 5vw, 2.25rem);
+}
+
+.card span,
+.card small {
+  color: #546478;
+}
+
+.card h1 {
+  margin: .65rem 0;
+  font-size: 1.5rem;
+  line-height: 1.22;
+}
+
+.card p {
+  margin: 0 0 1.4rem;
+  line-height: 1.55;
+}
+
+.card button {
+  border: 0;
+  border-radius: 8px;
+  background: #1557c7;
+  color: white;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 650;
+  padding: .65rem .95rem;
+}
+
+.card small {
+  display: block;
+  margin-top: 1rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  .body {
+    background: #041022;
+    color: #f5f6fa;
+  }
+
+  .card {
+    background: #0f1c30;
+    border-color: #29364d;
+  }
+
+  .card span,
+  .card small {
+    color: #b1bed0;
+  }
+}

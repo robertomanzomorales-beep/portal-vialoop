@@ -1,16 +1,17 @@
 "use client";
 
-import { useEffect } from "react";
-import { useActionState } from "react";
+import { useActionState, useEffect, useRef, useState, type FormEvent } from "react";
 import { useFormStatus } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
+  getSalePaymentInvoiceStatus,
   registerSalePayment,
-  resendSalePaymentInvoice,
+  saveSalePaymentInvoice,
+  sendSalePaymentInvoice,
   sendSalePaymentReceipt,
-  uploadAndSendSalePaymentInvoice,
   type FinancialActionState,
 } from "./financial-actions";
+import { SALE_INVOICE_ATTEMPT_WINDOW, type SaleInvoiceSummary } from "./invoice-summary";
 import styles from "./ventas.module.css";
 
 type EmailStatus = "PENDING" | "SENT" | "FAILED";
@@ -39,20 +40,7 @@ export type SalePaymentItem = {
     emailStatus: EmailStatus;
     lastError: string;
   } | null;
-  invoice: {
-    invoiceNumber: string;
-    issueDate: string;
-    recipientName: string;
-    recipientEmail: string;
-    serviceDescription: string;
-    netAmount: number;
-    taxAmount: number;
-    totalAmount: number;
-    paymentCondition: string;
-    fileName: string;
-    emailStatus: EmailStatus;
-    lastError: string;
-  } | null;
+  invoice: SaleInvoiceSummary | null;
 };
 
 export type SaleFinancialItem = {
@@ -131,7 +119,7 @@ function ActionMessage({ state }: { state: FinancialActionState }) {
   );
 }
 
-function EmailStatusBadge({ status }: { status: EmailStatus }) {
+function EmailStatusBadge({ status, pendingLabel = "Pendiente" }: { status: EmailStatus; pendingLabel?: string }) {
   return (
     <span
       className={`${styles.emailStatus} ${
@@ -146,7 +134,7 @@ function EmailStatusBadge({ status }: { status: EmailStatus }) {
         ? "Enviado"
         : status === "FAILED"
           ? "Error"
-          : "Pendiente"}
+          : pendingLabel}
     </span>
   );
 }
@@ -378,32 +366,87 @@ function InvoiceForm({
   payment: SalePaymentItem;
 }) {
   const defaults = amountsFromTotal(payment.amount);
-  const createAction = uploadAndSendSalePaymentInvoice.bind(null, payment.id);
-  const resendAction = resendSalePaymentInvoice.bind(null, payment.id);
-  const [createState, createFormAction] = useActionState(
-    createAction,
-    initialState,
-  );
-  const [resendState, resendFormAction] = useActionState(
-    resendAction,
-    initialState,
+  const [updatedInvoice, setUpdatedInvoice] = useState<SaleInvoiceSummary>();
+  const [state, setState] = useState(initialState);
+  const [operation, setOperation] = useState<"saving" | "sending" | "checking" | null>(null);
+  const busy = useRef(false);
+  const invoice = updatedInvoice ?? payment.invoice;
+  const pendingConfirmation = invoice?.emailStatus === "PENDING" && invoice.sendAttempts > 0;
+
+  async function checkStatus() {
+    if (busy.current) return;
+    busy.current = true;
+    setOperation("checking");
+    try {
+      const result = await getSalePaymentInvoiceStatus(payment.id);
+      if (result.invoice) setUpdatedInvoice(result.invoice);
+      setState(result);
+    } catch {
+      setState({ ok: false, message: "No pudimos consultar el estado. Vuelve a consultar en unos segundos." });
+    } finally {
+      busy.current = false;
+      setOperation(null);
+    }
+  }
+
+  async function submitInvoice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy.current) return;
+
+    const repeating = invoice?.emailStatus === "SENT" || pendingConfirmation;
+    if (pendingConfirmation && invoice.lastAttemptAt &&
+      Date.now() - Date.parse(invoice.lastAttemptAt) < SALE_INVOICE_ATTEMPT_WINDOW) {
+      setState({ ok: false, message: "Ya se inició un envío. Consulta su estado antes de repetirlo." });
+      return;
+    }
+    if (repeating && !window.confirm("Esta factura ya registra un envío o un intento. ¿Confirmas que quieres enviarla otra vez?")) return;
+
+    const formData = invoice ? null : new FormData(event.currentTarget);
+    busy.current = true;
+    setState(initialState);
+    setOperation(formData ? "saving" : "sending");
+
+    try {
+      if (formData) {
+        const saved = await saveSalePaymentInvoice(payment.id, formData);
+        if (saved.invoice) setUpdatedInvoice(saved.invoice);
+        setState(saved);
+        if (!saved.ok || !saved.invoice || saved.invoice.sendAttempts > 0 || saved.invoice.emailStatus === "SENT") return;
+        setOperation("sending");
+      }
+
+      const sent = await sendSalePaymentInvoice(payment.id, repeating === true);
+      if (sent.invoice) setUpdatedInvoice(sent.invoice);
+      setState(sent);
+    } catch {
+      setState({ ok: false, message: "Se interrumpió la respuesta. Consulta el estado antes de volver a enviar." });
+    } finally {
+      busy.current = false;
+      setOperation(null);
+    }
+  }
+
+  const checkButton = (
+    <button className={styles.secondaryButton} disabled={operation !== null} onClick={checkStatus} type="button">
+      {operation === "checking" ? "Consultando…" : "Consultar estado"}
+    </button>
   );
 
-  if (payment.invoice) {
+  if (invoice) {
     return (
-      <form action={resendFormAction} className={styles.documentForm}>
+      <form className={styles.documentForm} method="post" onSubmit={submitInvoice}>
         <div className={styles.documentTitle}>
           <div>
-            <strong>Factura {payment.invoice.invoiceNumber}</strong>
-            <small>{payment.invoice.fileName}</small>
+            <strong>Factura {invoice.invoiceNumber}</strong>
+            <small>{invoice.fileName}</small>
           </div>
-          <EmailStatusBadge status={payment.invoice.emailStatus} />
+          <EmailStatusBadge status={invoice.emailStatus} pendingLabel={pendingConfirmation ? "Por confirmar" : "Por enviar"} />
         </div>
 
         <dl className={styles.documentSummary}>
           <div>
             <dt>Destinatario</dt>
-            <dd>{payment.invoice.recipientEmail}</dd>
+            <dd>{invoice.recipientEmail}</dd>
           </div>
           <div>
             <dt>Total</dt>
@@ -412,18 +455,21 @@ function InvoiceForm({
                 style: "currency",
                 currency: "CLP",
                 maximumFractionDigits: 0,
-              }).format(payment.invoice.totalAmount)}
+              }).format(invoice.totalAmount)}
             </dd>
           </div>
         </dl>
 
-        <ActionMessage state={resendState} />
-        {payment.invoice.lastError ? (
-          <p className={styles.formError}>{payment.invoice.lastError}</p>
-        ) : null}
+        <div role="status">
+          <ActionMessage state={state} />
+          {!state.message && invoice.lastError ? <p className={styles.formError}>{invoice.lastError}</p> : null}
+        </div>
 
         <div className={styles.formActions}>
-          <SubmitButton idle="Reenviar factura" pending="Reenviando..." />
+          {checkButton}
+          <button className={styles.primaryButton} disabled={operation !== null} type="submit">
+            {operation === "sending" ? "Enviando correo…" : invoice.sendAttempts > 0 ? "Reenviar factura" : "Enviar factura"}
+          </button>
         </div>
       </form>
     );
@@ -431,9 +477,10 @@ function InvoiceForm({
 
   return (
     <form
-      action={createFormAction}
       className={styles.documentForm}
       encType="multipart/form-data"
+      method="post"
+      onSubmit={submitInvoice}
     >
       <div className={styles.documentTitle}>
         <div>
@@ -530,10 +577,13 @@ function InvoiceForm({
         </label>
       </div>
 
-      <ActionMessage state={createState} />
+      <div role="status"><ActionMessage state={state} /></div>
 
       <div className={styles.formActions}>
-        <SubmitButton idle="Guardar y enviar factura" pending="Enviando..." />
+        {state.message && !state.ok ? checkButton : null}
+        <button className={styles.primaryButton} disabled={operation !== null} type="submit">
+          {operation === "saving" ? "Guardando PDF…" : "Guardar y enviar factura"}
+        </button>
       </div>
     </form>
   );

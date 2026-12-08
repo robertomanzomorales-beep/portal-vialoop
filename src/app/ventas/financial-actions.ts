@@ -1,16 +1,28 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { Prisma, type SalePaymentInvoice } from "@/generated/prisma/client";
+import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/mail";
 import {
   buildInvoiceEmail,
   buildPaymentReceiptEmail,
 } from "@/lib/payment-email-templates";
+import {
+  SALE_INVOICE_ATTEMPT_WINDOW,
+  saleInvoiceSummary,
+  saleInvoiceSummarySelect,
+  type SaleInvoiceSummary,
+} from "./invoice-summary";
 
 export type FinancialActionState = {
   ok: boolean;
   message: string;
+};
+
+export type SaleInvoiceActionState = FinancialActionState & {
+  invoice?: SaleInvoiceSummary;
 };
 
 type PaymentMethodValue =
@@ -497,11 +509,38 @@ export async function sendSalePaymentReceipt(
   }
 }
 
+async function verifyInvoiceAccess() {
+  if (!(await getCurrentUser())) {
+    throw new Error("Vuelve a iniciar sesión para gestionar la factura.");
+  }
+}
+
+function invoiceErrorMessage(error: unknown) {
+  if (error instanceof Error && error.name.startsWith("PrismaClient")) {
+    console.error("Consulta de factura interrumpida", {
+      code: error instanceof Prisma.PrismaClientKnownRequestError ? error.code : error.name,
+    });
+    return "La base de datos no respondió. Consulta el estado de la factura antes de volver a enviarla.";
+  }
+
+  return errorMessage(error);
+}
+
+function findInvoiceSummary(salePaymentId: string) {
+  return prisma.salePaymentInvoice.findUnique({
+    where: { salePaymentId },
+    select: saleInvoiceSummarySelect,
+  });
+}
+
 async function createInvoice(salePaymentId: string, formData: FormData) {
+  const invoiceNumber = text(formData, "invoiceNumber");
+  if (!invoiceNumber) throw new Error("Ingresa el número de la factura.");
+
   const payment = await prisma.salePayment.findUnique({
     where: { id: salePaymentId },
     include: {
-      invoice: { select: { id: true } },
+      invoice: { select: saleInvoiceSummarySelect },
       sale: {
         include: {
           client: true,
@@ -515,29 +554,18 @@ async function createInvoice(salePaymentId: string, formData: FormData) {
   }
 
   if (payment.invoice) {
+    if (payment.invoice.invoiceNumber === invoiceNumber) return payment.invoice;
     throw new Error(
-      "Este pago ya tiene una factura. Utiliza Reenviar factura.",
+      "Este pago ya tiene una factura. Consulta el estado de ese folio.",
     );
   }
 
-  const invoiceNumber = text(formData, "invoiceNumber");
+  const duplicate = await prisma.paymentInvoice.findUnique({
+    where: { invoiceNumber },
+    select: { id: true },
+  });
 
-  if (!invoiceNumber) {
-    throw new Error("Ingresa el número de la factura.");
-  }
-
-  const duplicate = await Promise.all([
-    prisma.paymentInvoice.findUnique({
-      where: { invoiceNumber },
-      select: { id: true },
-    }),
-    prisma.salePaymentInvoice.findUnique({
-      where: { invoiceNumber },
-      select: { id: true },
-    }),
-  ]);
-
-  if (duplicate.some(Boolean)) {
+  if (duplicate) {
     throw new Error("Ese número de factura ya está registrado.");
   }
 
@@ -579,47 +607,97 @@ async function createInvoice(salePaymentId: string, formData: FormData) {
     fileName: file.name,
   });
 
-  return prisma.salePaymentInvoice.create({
-    select: { id: true, invoiceNumber: true },
-    data: {
-      salePaymentId,
-      invoiceNumber,
-      issueDate,
-      recipientName,
-      recipientEmail,
-      serviceDescription,
-      netAmount,
-      taxAmount,
-      totalAmount,
-      paymentCondition,
-      fileName: file.name,
-      mimeType: "application/pdf",
-      fileSize: file.size,
-      fileData,
-      subject: email.subject,
-    },
-  });
+  try {
+    return await prisma.salePaymentInvoice.create({
+      select: saleInvoiceSummarySelect,
+      data: {
+        salePaymentId,
+        invoiceNumber,
+        issueDate,
+        recipientName,
+        recipientEmail,
+        serviceDescription,
+        netAmount,
+        taxAmount,
+        totalAmount,
+        paymentCondition,
+        fileName: file.name,
+        mimeType: "application/pdf",
+        fileSize: file.size,
+        fileData,
+        subject: email.subject,
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+
+    const stored = await findInvoiceSummary(salePaymentId);
+    if (stored?.invoiceNumber === invoiceNumber) return stored;
+    throw new Error("El folio ya está registrado o el pago ya tiene una factura.");
+  }
 }
 
-async function deliverInvoice(invoiceId: string) {
-  const invoice = await prisma.salePaymentInvoice.findUnique({
-    where: { id: invoiceId },
+export async function saveSalePaymentInvoice(
+  salePaymentId: string,
+  formData: FormData,
+): Promise<SaleInvoiceActionState> {
+  try {
+    await verifyInvoiceAccess();
+    const invoice = await createInvoice(salePaymentId, formData);
+    return { ok: true, message: `Factura ${invoice.invoiceNumber} guardada.`, invoice: saleInvoiceSummary(invoice) };
+  } catch (error) {
+    return { ok: false, message: invoiceErrorMessage(error) };
+  }
+}
+
+export async function getSalePaymentInvoiceStatus(salePaymentId: string): Promise<SaleInvoiceActionState> {
+  try {
+    await verifyInvoiceAccess();
+    const invoice = await findInvoiceSummary(salePaymentId);
+    return invoice
+      ? { ok: true, message: "Estado de la factura actualizado.", invoice: saleInvoiceSummary(invoice) }
+      : { ok: false, message: "Este pago aún no registra una factura." };
+  } catch (error) {
+    return { ok: false, message: invoiceErrorMessage(error) };
+  }
+}
+
+function smtpRejectedInvoice(error: unknown) {
+  if (!error || typeof error !== "object") return false;
+  const smtp = error as { code?: string; responseCode?: number; timeoutType?: string };
+  return (
+    (typeof smtp.responseCode === "number" && smtp.responseCode >= 400 && smtp.responseCode < 600) ||
+    ["EAUTH", "EDNS", "EENVELOPE", "ETLS", "ECONFIG"].includes(smtp.code ?? "") ||
+    ["CONNECT_TIMEOUT", "GREETING_TIMEOUT", "UPGRADE_TIMEOUT"].includes(smtp.timeoutType ?? "")
+  );
+}
+
+async function deliverInvoice(
+  invoice: SalePaymentInvoice,
+): Promise<SaleInvoiceActionState> {
+  const lastAttemptAt = new Date();
+  const sendAttempts = invoice.sendAttempts + 1;
+  const invoiceState = saleInvoiceSummary({
+    ...invoice,
+    emailStatus: "PENDING",
+    sendAttempts,
+    lastAttemptAt,
+    lastError: null,
   });
 
-  if (!invoice) {
-    throw new Error("La factura seleccionada ya no existe.");
-  }
-
-  await prisma.salePaymentInvoice.update({
-    where: { id: invoice.id },
-    select: { id: true },
+  const claimed = await prisma.salePaymentInvoice.updateMany({
+    where: { id: invoice.id, sendAttempts: invoice.sendAttempts, emailStatus: invoice.emailStatus },
     data: {
       emailStatus: "PENDING",
       sendAttempts: { increment: 1 },
-      lastAttemptAt: new Date(),
+      lastAttemptAt,
       lastError: null,
     },
   });
+
+  if (!claimed.count) {
+    return { ok: false, message: "El estado cambió en otra solicitud. Consulta la factura antes de repetir el envío." };
+  }
 
   const email = buildInvoiceEmail({
     invoiceNumber: invoice.invoiceNumber,
@@ -633,6 +711,7 @@ async function deliverInvoice(invoiceId: string) {
     fileName: invoice.fileName,
   });
 
+  let messageId: string;
   try {
     const result = await sendEmail({
       mailAccount: "billing",
@@ -643,6 +722,7 @@ async function deliverInvoice(invoiceId: string) {
       fromEmail: billingEmail(),
       fromName: "Facturación Vialoop",
       replyTo: billingEmail(),
+      signal: AbortSignal.timeout(20_000),
       attachments: [
         {
           filename: invoice.fileName,
@@ -651,96 +731,80 @@ async function deliverInvoice(invoiceId: string) {
         },
       ],
     });
+    if (!result.accepted.length) throw Object.assign(new Error("Destinatario no aceptado."), { code: "EENVELOPE" });
+    messageId = result.messageId;
+  } catch (error) {
+    const failed = smtpRejectedInvoice(error);
+    const message = failed
+      ? "El servidor de correo rechazó este intento. El PDF sigue guardado y puedes volver a enviarlo."
+      : "El correo quedó sin confirmación. Verifica el envío antes de repetirlo.";
 
-    await prisma.salePaymentInvoice.update({
-      where: { id: invoice.id },
-      select: { id: true },
+    try {
+      const updated = await prisma.salePaymentInvoice.update({
+        where: { id: invoice.id, sendAttempts },
+        select: saleInvoiceSummarySelect,
+        data: { emailStatus: failed ? "FAILED" : "PENDING", lastError: message },
+      });
+      return { ok: false, message, invoice: saleInvoiceSummary(updated) };
+    } catch (updateError) {
+      invoiceErrorMessage(updateError);
+      return { ok: false, message, invoice: invoiceState };
+    }
+  }
+
+  try {
+    const updated = await prisma.salePaymentInvoice.update({
+      where: { id: invoice.id, sendAttempts },
+      select: saleInvoiceSummarySelect,
       data: {
         emailStatus: "SENT",
         sentAt: new Date(),
-        messageId: result.messageId,
+        messageId,
         lastError: null,
       },
     });
+    return { ok: true, message: `Factura ${invoice.invoiceNumber} enviada.`, invoice: saleInvoiceSummary(updated) };
   } catch (error) {
-    await prisma.salePaymentInvoice.update({
-      where: { id: invoice.id },
-      select: { id: true },
-      data: {
-        emailStatus: "FAILED",
-        lastError: errorMessage(error).slice(0, 4000),
-      },
-    });
-
-    throw error;
-  }
-}
-
-export async function uploadAndSendSalePaymentInvoice(
-  salePaymentId: string,
-  _previousState: FinancialActionState = EMPTY_STATE,
-  formData: FormData,
-): Promise<FinancialActionState> {
-  void _previousState;
-
-  try {
-    const invoice = await createInvoice(salePaymentId, formData);
-
-    try {
-      await deliverInvoice(invoice.id);
-
-      return {
-        ok: true,
-        message: `Factura ${invoice.invoiceNumber} enviada correctamente.`,
-      };
-    } catch {
-      return {
-        ok: false,
-        message:
-          "La factura quedó guardada, pero el correo no pudo enviarse. Puedes reenviarla sin cargar el PDF nuevamente.",
-      };
-    }
-  } catch (error) {
-    return {
-      ok: false,
-      message: errorMessage(error),
-    };
-  } finally {
-    revalidatePath("/ventas");
-  }
-}
-
-export async function resendSalePaymentInvoice(
-  salePaymentId: string,
-  _previousState: FinancialActionState = EMPTY_STATE,
-  _formData: FormData,
-): Promise<FinancialActionState> {
-  void _previousState;
-  void _formData;
-
-  try {
-    const invoice = await prisma.salePaymentInvoice.findUnique({
-      where: { salePaymentId },
-      select: { id: true, invoiceNumber: true },
-    });
-
-    if (!invoice) {
-      throw new Error("Este pago todavía no tiene una factura vinculada.");
-    }
-
-    await deliverInvoice(invoice.id);
-    revalidatePath("/ventas");
-
+    invoiceErrorMessage(error);
     return {
       ok: true,
-      message: `Factura ${invoice.invoiceNumber} reenviada correctamente.`,
+      message: "El servidor aceptó el correo. El historial quedó por confirmar.",
+      invoice: invoiceState,
     };
-  } catch (error) {
-    revalidatePath("/ventas");
+  }
+}
 
-    return {
-      ok: false,
-      message: errorMessage(error),
-    };
+export async function sendSalePaymentInvoice(
+  salePaymentId: string,
+  confirmRepeat = false,
+): Promise<SaleInvoiceActionState> {
+  try {
+    await verifyInvoiceAccess();
+    const invoice = await prisma.salePaymentInvoice.findUnique({
+      where: { salePaymentId },
+    });
+
+    if (!invoice) return { ok: false, message: "Este pago todavía no tiene una factura vinculada." };
+
+    const pendingAttempt = invoice.emailStatus === "PENDING" && invoice.lastAttemptAt;
+    if (pendingAttempt && Date.now() - pendingAttempt.getTime() < SALE_INVOICE_ATTEMPT_WINDOW) {
+      return {
+        ok: false,
+        message: "Ya se inició el envío de esta factura. Consulta su estado en unos segundos.",
+        invoice: saleInvoiceSummary(invoice),
+      };
+    }
+
+    if (confirmRepeat !== true && (invoice.emailStatus === "SENT" || pendingAttempt)) {
+      return {
+        ok: false,
+        message: "Esta factura ya registra un envío o un intento. Verifica el estado antes de reenviarla.",
+        invoice: saleInvoiceSummary(invoice),
+      };
+    }
+
+    return await deliverInvoice(invoice);
+  } catch (error) {
+    return { ok: false, message: invoiceErrorMessage(error) };
   }
 }

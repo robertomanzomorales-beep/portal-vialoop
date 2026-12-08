@@ -11,6 +11,7 @@ import { prisma } from "@/lib/prisma";
 import { getMonthlySalesGoal } from "@/lib/sales-goal";
 import { updateMonthlyGoal } from "./actions";
 import MonthCloseControl from "./MonthCloseControl";
+import { saleInvoiceSummary, saleInvoiceSummarySelect } from "./invoice-summary";
 import styles from "./ventas.module.css";
 
 export const dynamic = "force-dynamic";
@@ -322,22 +323,7 @@ export default async function SalesPage({
           ],
           include: {
             receipt: true,
-            invoice: {
-              select: {
-                invoiceNumber: true,
-                issueDate: true,
-                recipientName: true,
-                recipientEmail: true,
-                serviceDescription: true,
-                netAmount: true,
-                taxAmount: true,
-                totalAmount: true,
-                paymentCondition: true,
-                fileName: true,
-                emailStatus: true,
-                lastError: true,
-              },
-            },
+            invoice: { select: saleInvoiceSummarySelect },
           },
         },
       },
@@ -521,22 +507,7 @@ export default async function SalesPage({
               lastError: payment.receipt.lastError ?? "",
             }
           : null,
-        invoice: payment.invoice
-          ? {
-              invoiceNumber: payment.invoice.invoiceNumber,
-              issueDate: toDateInputValue(payment.invoice.issueDate),
-              recipientName: payment.invoice.recipientName,
-              recipientEmail: payment.invoice.recipientEmail,
-              serviceDescription: payment.invoice.serviceDescription,
-              netAmount: Number(payment.invoice.netAmount),
-              taxAmount: Number(payment.invoice.taxAmount),
-              totalAmount: Number(payment.invoice.totalAmount),
-              paymentCondition: payment.invoice.paymentCondition ?? "Contado",
-              fileName: payment.invoice.fileName,
-              emailStatus: payment.invoice.emailStatus,
-              lastError: payment.invoice.lastError ?? "",
-            }
-          : null,
+        invoice: payment.invoice ? saleInvoiceSummary(payment.invoice) : null,
       })),
     };
   });

@@ -26,6 +26,7 @@ type SendEmailInput = {
   replyTo?: string;
   mailAccount?: EmailAccount;
   attachments?: EmailAttachment[];
+  signal?: AbortSignal;
 };
 
 type MailConfiguration = {
@@ -337,6 +338,7 @@ export async function sendEmail({
   replyTo,
   mailAccount,
   attachments,
+  signal,
 }: SendEmailInput) {
   const resolvedAccount =
     resolveMailAccount(
@@ -380,8 +382,7 @@ export async function sendEmail({
       }),
     );
 
-  const result =
-    await transporter.sendMail({
+  const message = {
       from: {
         name:
           resolvedFromName,
@@ -409,7 +410,10 @@ export async function sendEmail({
 
       attachments:
         preparedAttachments,
-    });
+      signal,
+  };
+
+  const result = await transporter.sendMail(message);
 
   if (!result.messageId) {
     throw new Error(
