@@ -322,7 +322,22 @@ export default async function SalesPage({
           ],
           include: {
             receipt: true,
-            invoice: true,
+            invoice: {
+              select: {
+                invoiceNumber: true,
+                issueDate: true,
+                recipientName: true,
+                recipientEmail: true,
+                serviceDescription: true,
+                netAmount: true,
+                taxAmount: true,
+                totalAmount: true,
+                paymentCondition: true,
+                fileName: true,
+                emailStatus: true,
+                lastError: true,
+              },
+            },
           },
         },
       },

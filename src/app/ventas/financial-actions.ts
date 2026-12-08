@@ -501,7 +501,7 @@ async function createInvoice(salePaymentId: string, formData: FormData) {
   const payment = await prisma.salePayment.findUnique({
     where: { id: salePaymentId },
     include: {
-      invoice: true,
+      invoice: { select: { id: true } },
       sale: {
         include: {
           client: true,
@@ -580,6 +580,7 @@ async function createInvoice(salePaymentId: string, formData: FormData) {
   });
 
   return prisma.salePaymentInvoice.create({
+    select: { id: true, invoiceNumber: true },
     data: {
       salePaymentId,
       invoiceNumber,
@@ -611,6 +612,7 @@ async function deliverInvoice(invoiceId: string) {
 
   await prisma.salePaymentInvoice.update({
     where: { id: invoice.id },
+    select: { id: true },
     data: {
       emailStatus: "PENDING",
       sendAttempts: { increment: 1 },
@@ -652,6 +654,7 @@ async function deliverInvoice(invoiceId: string) {
 
     await prisma.salePaymentInvoice.update({
       where: { id: invoice.id },
+      select: { id: true },
       data: {
         emailStatus: "SENT",
         sentAt: new Date(),
@@ -662,6 +665,7 @@ async function deliverInvoice(invoiceId: string) {
   } catch (error) {
     await prisma.salePaymentInvoice.update({
       where: { id: invoice.id },
+      select: { id: true },
       data: {
         emailStatus: "FAILED",
         lastError: errorMessage(error).slice(0, 4000),
@@ -717,6 +721,7 @@ export async function resendSalePaymentInvoice(
   try {
     const invoice = await prisma.salePaymentInvoice.findUnique({
       where: { salePaymentId },
+      select: { id: true, invoiceNumber: true },
     });
 
     if (!invoice) {
