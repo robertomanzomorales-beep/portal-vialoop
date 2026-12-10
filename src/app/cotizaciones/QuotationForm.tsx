@@ -70,6 +70,15 @@ export default function QuotationForm({
     initialState,
   );
 
+  const editQuotationId =
+    !state.ok && state.quotationId
+      ? state.quotationId
+      : initialValue?.mode === "EDIT"
+        ? initialValue.id
+        : "";
+  const deliveryUnconfirmed = state.deliveryUnconfirmed ??
+    (initialQuotation?.emailStatus === "PENDING" && Boolean(initialQuotation.lastError));
+
   const [clientId, setClientId] =
     useState(initialQuotation?.clientId ?? defaultClient?.id ?? "");
   const [contactName, setContactName] =
@@ -80,6 +89,18 @@ export default function QuotationForm({
     useState(initialQuotation?.referenceName ?? initialQuotation?.projectName ?? "");
   const [projectName, setProjectName] =
     useState(initialQuotation?.projectName ?? "");
+  const [sender, setSender] =
+    useState(initialQuotation?.senderEmail === "rmanzo@vialoop.cl" ? "roberto" : "doris");
+  const [validDays, setValidDays] = useState(() => {
+    if (!initialQuotation?.issuedAt || !initialQuotation.validUntil) return "15";
+    const issuedAt = Date.parse(`${initialQuotation.issuedAt}T12:00:00Z`);
+    const validUntil = Date.parse(`${initialQuotation.validUntil}T12:00:00Z`);
+    const duration = (validUntil - issuedAt) / 86_400_000;
+    return Number.isFinite(duration) ? String(Math.max(1, Math.round(duration))) : "15";
+  });
+  const [paymentOption, setPaymentOption] =
+    useState<string>(initialQuotation?.paymentOption ?? "TRANSFER");
+  const [notes, setNotes] = useState(initialQuotation?.notes ?? "");
   const [nextItemId, setNextItemId] =
     useState((initialQuotation?.items.length ?? 1) + 1);
   const [items, setItems] =
@@ -200,11 +221,18 @@ export default function QuotationForm({
     <form
       action={formAction}
       className={styles.quotationForm}
+      onSubmit={(event) => {
+        if (deliveryUnconfirmed && !window.confirm(
+          "El intento anterior quedó por confirmar. ¿Quieres reenviar esta cotización?",
+        )) {
+          event.preventDefault();
+        }
+      }}
     >
       <input
         name="editQuotationId"
         type="hidden"
-        value={initialValue?.mode === "EDIT" ? initialValue.id : ""}
+        value={editQuotationId}
       />
       <input
         name="items"
@@ -302,13 +330,10 @@ export default function QuotationForm({
           <label className={styles.field}>
             <span>Enviar de parte de *</span>
             <select
-              defaultValue={
-                initialQuotation?.senderEmail === "rmanzo@vialoop.cl"
-                  ? "roberto"
-                  : "doris"
-              }
               name="sender"
+              onChange={(event) => setSender(event.target.value)}
               required
+              value={sender}
             >
               <option value="doris">
                 Doris Loayza · Ventas
@@ -519,30 +544,21 @@ export default function QuotationForm({
           <label className={styles.field}>
             <span>Vigencia en días</span>
             <input
-              defaultValue={
-                initialQuotation?.issuedAt && initialQuotation.validUntil
-                  ? Math.max(
-                      1,
-                      Math.round(
-                        (new Date(`${initialQuotation.validUntil}T12:00:00Z`).getTime() -
-                          new Date(`${initialQuotation.issuedAt}T12:00:00Z`).getTime()) /
-                          86_400_000,
-                      ),
-                    )
-                  : 15
-              }
               max="90"
               min="1"
               name="validDays"
+              onChange={(event) => setValidDays(event.target.value)}
               type="number"
+              value={validDays}
             />
           </label>
 
           <label className={styles.field}>
             <span>Forma de pago</span>
             <select
-              defaultValue={initialQuotation?.paymentOption ?? "TRANSFER"}
               name="paymentOption"
+              onChange={(event) => setPaymentOption(event.target.value)}
+              value={paymentOption}
             >
               <option value="TRANSFER">Transferencia bancaria</option>
               <option value="TRANSFER_FLOW">
@@ -559,10 +575,11 @@ export default function QuotationForm({
           >
             <span>Condiciones y observaciones</span>
             <textarea
-              defaultValue={initialQuotation?.notes ?? ""}
               name="notes"
+              onChange={(event) => setNotes(event.target.value)}
               placeholder="Forma de pago, plazos, alcance o información adicional."
               rows={5}
+              value={notes}
             />
           </label>
         </div>
@@ -620,6 +637,7 @@ export default function QuotationForm({
 
       {state.message && (
         <div
+          role="status"
           className={
             state.ok
               ? styles.successMessage
@@ -654,7 +672,7 @@ export default function QuotationForm({
         >
           {pending
             ? "Generando y enviando..."
-            : initialValue?.mode === "EDIT"
+            : editQuotationId
               ? "Actualizar y reenviar cotización"
               : initialValue?.mode === "DUPLICATE"
                 ? "Crear y enviar duplicado"

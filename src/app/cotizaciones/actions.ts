@@ -28,6 +28,7 @@ export type QuotationActionState = {
   ok: boolean;
   message: string;
   quotationId?: string;
+  deliveryUnconfirmed?: boolean;
 };
 
 export type DeleteQuotationResult = {
@@ -156,6 +157,76 @@ function errorMessage(error: unknown) {
   return error instanceof Error
     ? error.message
     : "No fue posible enviar la cotización.";
+}
+
+function quotationDeliveryFailure(
+  number: string,
+  error: unknown,
+  mailAttempted: boolean,
+) {
+  const smtp = typeof error === "object" && error !== null
+    ? error as {
+        code?: string;
+        command?: string;
+        responseCode?: number;
+        timeoutType?: string;
+        syscall?: string;
+        rejected?: unknown[];
+      }
+    : {};
+
+  console.error("No se completó el envío de la cotización", {
+    number,
+    stage: mailAttempted ? "smtp" : "pdf",
+    code: smtp.code,
+    command: smtp.command,
+    responseCode: smtp.responseCode,
+    timeoutType: smtp.timeoutType,
+  });
+
+  if (!mailAttempted) {
+    return {
+      message: "La cotización quedó guardada. Ocurrió un error al preparar el PDF. Puedes volver a intentarlo desde este folio.",
+      deliveryUnconfirmed: false,
+    };
+  }
+
+  if (smtp.command === "RCPT TO" || smtp.rejected?.length) {
+    return {
+      message: "La cotización quedó guardada. El servidor rechazó el correo de destino. Revisa la dirección y vuelve a enviarla desde este folio.",
+      deliveryUnconfirmed: false,
+    };
+  }
+
+  if (
+    smtp.syscall === "connect" ||
+    smtp.code === "EDNS" ||
+    ["CONNECT_TIMEOUT", "GREETING_TIMEOUT", "UPGRADE_TIMEOUT"].includes(smtp.timeoutType ?? "")
+  ) {
+    return {
+      message: "La cotización quedó guardada. El servidor de correo no respondió a la conexión. Puedes reintentar desde este folio.",
+      deliveryUnconfirmed: false,
+    };
+  }
+
+  if (smtp.code === "EAUTH" || smtp.code === "ECONFIG") {
+    return {
+      message: "La cotización quedó guardada. La cuenta de correo de Vialoop requiere revisión antes de enviar.",
+      deliveryUnconfirmed: false,
+    };
+  }
+
+  if (smtp.responseCode && smtp.responseCode >= 400 && smtp.responseCode < 600) {
+    return {
+      message: "La cotización quedó guardada. El servidor de correo rechazó el envío. Puedes reintentar desde este folio.",
+      deliveryUnconfirmed: false,
+    };
+  }
+
+  return {
+    message: "La cotización quedó guardada y el envío está por confirmar. Comprueba si el destinatario recibió el correo antes de reenviarlo.",
+    deliveryUnconfirmed: true,
+  };
 }
 
 function appendNote(
@@ -297,11 +368,15 @@ async function createQuotationFlowPayment({
 }
 
 export async function createAndSendQuotation(
-  _previousState: QuotationActionState,
+  previousState: QuotationActionState,
   formData: FormData,
 ): Promise<QuotationActionState> {
   const user = await requireUser();
   const editQuotationId = text(formData, "editQuotationId");
+  const retryState = {
+    quotationId: editQuotationId || undefined,
+    deliveryUnconfirmed: previousState.deliveryUnconfirmed,
+  };
   const clientId = text(formData, "clientId");
   const recipientEmail = text(formData, "recipientEmail").toLowerCase();
   const contactName = text(formData, "contactName");
@@ -333,6 +408,7 @@ export async function createAndSendQuotation(
     items.length === 0
   ) {
     return {
+      ...retryState,
       ok: false,
       message:
         "Selecciona un cliente, indica un correo válido y agrega al menos un servicio con valor.",
@@ -365,6 +441,7 @@ export async function createAndSendQuotation(
 
   if (!client) {
     return {
+      ...retryState,
       ok: false,
       message:
         "El cliente seleccionado ya no existe.",
@@ -510,6 +587,7 @@ export async function createAndSendQuotation(
   }
 
   let messageId = "";
+  let mailAttempted = false;
 
   try {
     const pdf =
@@ -519,6 +597,7 @@ export async function createAndSendQuotation(
 
     const email = buildQuotationEmail(metadata);
 
+    mailAttempted = true;
     const result = await sendEmail({
       to: recipientEmail,
       subject: email.subject,
@@ -528,6 +607,8 @@ export async function createAndSendQuotation(
       fromName: sender.name,
       replyTo: sender.email,
       mailAccount: "default",
+      retryOnSmtpConnectionFailure: true,
+      signal: AbortSignal.timeout(25_000),
       attachments: [
         {
           filename: `Cotizacion-${number}-Vialoop.pdf`,
@@ -537,21 +618,28 @@ export async function createAndSendQuotation(
       ],
     });
 
+    if (!result.accepted.length) {
+      throw Object.assign(new Error("El servidor no aceptó destinatarios."), {
+        code: "EENVELOPE",
+        command: "RCPT TO",
+      });
+    }
+
     messageId = result.messageId;
   } catch (error) {
-    const message = errorMessage(error);
+    const failure = quotationDeliveryFailure(number, error, mailAttempted);
 
     await prisma.activityLog.update({
       where: {
         id: quotationLog.id,
       },
       data: {
-        action: "QUOTATION_SEND_FAILED",
-        description: `${number} quedó registrada, pero el correo no pudo enviarse.`,
+        action: failure.deliveryUnconfirmed ? "QUOTATION_SEND_UNCONFIRMED" : "QUOTATION_SEND_FAILED",
+        description: `${number}. ${failure.message}`,
         metadata: json({
           ...metadata,
-          emailStatus: "FAILED",
-          lastError: message,
+          emailStatus: failure.deliveryUnconfirmed ? "PENDING" : "FAILED",
+          lastError: failure.message,
         }),
       },
     });
@@ -560,7 +648,7 @@ export async function createAndSendQuotation(
 
     return {
       ok: false,
-      message: `La cotización quedó registrada, pero no se pudo enviar: ${message}`,
+      ...failure,
       quotationId: quotationLog.id,
     };
   }

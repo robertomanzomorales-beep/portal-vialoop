@@ -27,6 +27,7 @@ type SendEmailInput = {
   mailAccount?: EmailAccount;
   attachments?: EmailAttachment[];
   signal?: AbortSignal;
+  retryOnSmtpConnectionFailure?: boolean;
 };
 
 type MailConfiguration = {
@@ -280,51 +281,50 @@ function buildEmailHtml(
 }
 
 function createTransporter(
-  account: EmailAccount,
+  configuration: MailConfiguration,
+  port = configuration.port,
+  connectionTimeout?: number,
 ) {
-  const configuration =
-    getMailConfiguration(
-      account,
-    );
+  return nodemailer.createTransport({
+    host: configuration.host,
+    port,
+    secure: port === 465,
+    requireTLS: port === 587 && connectionTimeout !== undefined,
+    connectionTimeout,
+    auth: {
+      user: configuration.user,
+      pass: configuration.password,
+    },
+  });
+}
 
-  const transporter =
-    nodemailer.createTransport({
-      host:
-        configuration.host,
+function connectionFailedBeforeSending(error: unknown) {
+  if (!(error instanceof Error)) return false;
 
-      port:
-        configuration.port,
-
-      secure:
-        configuration.port ===
-        465,
-
-      auth: {
-        user:
-          configuration.user,
-
-        pass:
-          configuration.password,
-      },
-    });
-
-  return {
-    transporter,
-    configuration,
+  const { code, command, originalCode, syscall, timeoutType } = error as Error & {
+    code?: string;
+    command?: string;
+    originalCode?: string;
+    syscall?: string;
+    timeoutType?: string;
   };
+
+  // Nodemailer can report a socket failure as CONN even after connecting.
+  // Require a TCP connect syscall or an explicit connection setup timeout.
+  return command === "CONN" && (
+    (syscall === "connect" &&
+      ["ETIMEDOUT", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(originalCode ?? code ?? "")) ||
+    timeoutType === "CONNECT_TIMEOUT" ||
+    timeoutType === "GREETING_TIMEOUT" ||
+    timeoutType === "UPGRADE_TIMEOUT"
+  );
 }
 
 export async function verifyMailConnection(
   account: EmailAccount =
     "default",
 ) {
-  const {
-    transporter,
-  } =
-    createTransporter(
-      account,
-    );
-
+  const transporter = createTransporter(getMailConfiguration(account));
   await transporter.verify();
 }
 
@@ -339,6 +339,7 @@ export async function sendEmail({
   mailAccount,
   attachments,
   signal,
+  retryOnSmtpConnectionFailure,
 }: SendEmailInput) {
   const resolvedAccount =
     resolveMailAccount(
@@ -346,13 +347,8 @@ export async function sendEmail({
       fromEmail,
     );
 
-  const {
-    transporter,
-    configuration,
-  } =
-    createTransporter(
-      resolvedAccount,
-    );
+  const configuration = getMailConfiguration(resolvedAccount);
+  const connectionTimeout = retryOnSmtpConnectionFailure ? 6_000 : undefined;
 
   const resolvedFromEmail =
     fromEmail?.trim() ||
@@ -413,7 +409,18 @@ export async function sendEmail({
       signal,
   };
 
-  const result = await transporter.sendMail(message);
+  const transporter = createTransporter(configuration, configuration.port, connectionTimeout);
+  const result = await transporter.sendMail(message).catch((error: unknown) => {
+    if (
+      !retryOnSmtpConnectionFailure ||
+      configuration.port !== 465 ||
+      signal?.aborted ||
+      !connectionFailedBeforeSending(error)
+    ) throw error;
+
+    console.warn("SMTP: reintento de conexión por STARTTLS", { account: resolvedAccount });
+    return createTransporter(configuration, 587, connectionTimeout).sendMail(message);
+  });
 
   if (!result.messageId) {
     throw new Error(
