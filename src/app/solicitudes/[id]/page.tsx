@@ -1,13 +1,14 @@
+import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import {
   addSupportComment,
-  sendSupportReply,
   updateSupportRequest,
 } from "../actions";
 import DeleteSupportRequestButton from "../DeleteSupportRequestButton";
+import SupportReplyForm from "../SupportReplyForm";
 import styles from "../solicitudes.module.css";
 
 type SupportRequestDetailPageProps = {
@@ -141,6 +142,14 @@ function getActivityLabel(action: string) {
       "Comentario agregado",
     SUPPORT_REPLY_SENT:
       "Respuesta enviada al cliente",
+    SUPPORT_REPLY_SENDING:
+      "Envío de respuesta iniciado",
+    SUPPORT_REPLY_FAILED:
+      "Falló el envío de la respuesta",
+    SUPPORT_REPLY_UNCONFIRMED:
+      "Envío pendiente de confirmación",
+    SUPPORT_REPLY_ACCEPTED:
+      "Correo aceptado, actualización por registrar",
   };
 
   return labels[action] ?? "Actividad registrada";
@@ -263,12 +272,6 @@ export default async function SupportRequestDetailPage({
 
   const commentAction =
     addSupportComment.bind(
-      null,
-      request.id,
-    );
-
-  const replyAction =
-    sendSupportReply.bind(
       null,
       request.id,
     );
@@ -695,63 +698,13 @@ export default async function SupportRequestDetailPage({
               </div>
             </div>
 
-            <form
-              action={replyAction}
-              className={styles.commentForm}
-            >
-              <label className={styles.field}>
-                <span>Destinatario *</span>
-
-                <input
-                  defaultValue={
-                    request.requesterEmail ??
-                    request.client?.email ??
-                    ""
-                  }
-                  name="recipientEmail"
-                  required
-                  type="email"
-                />
-              </label>
-
-              <label className={styles.field}>
-                <span>Nuevo estado *</span>
-
-                <select
-                  defaultValue={request.status}
-                  name="status"
-                  required
-                >
-                  <option value="RECEIVED">Recibida</option>
-                  <option value="UNDER_REVIEW">En revisión</option>
-                  <option value="WAITING_FOR_CLIENT">Esperando cliente</option>
-                  <option value="APPROVED">Aprobada</option>
-                  <option value="IN_PROGRESS">En proceso</option>
-                  <option value="READY_FOR_REVIEW">Lista para revisión</option>
-                  <option value="COMPLETED">Completada</option>
-                  <option value="REJECTED">Rechazada</option>
-                  <option value="OUT_OF_SCOPE">Fuera de alcance</option>
-                </select>
-              </label>
-
-              <label className={styles.field}>
-                <span>Respuesta *</span>
-
-                <textarea
-                  name="message"
-                  placeholder="Escribe la actualización que recibirá el cliente."
-                  required
-                  rows={7}
-                />
-              </label>
-
-              <button
-                className={styles.primaryButton}
-                type="submit"
-              >
-                Enviar actualización
-              </button>
-            </form>
+            <SupportReplyForm
+              key={request.id}
+              requestId={request.id}
+              initialAttemptId={randomUUID()}
+              initialRecipient={request.requesterEmail ?? request.client?.email ?? ""}
+              initialStatus={request.status}
+            />
           </section>
 
           <section className={styles.panel}>

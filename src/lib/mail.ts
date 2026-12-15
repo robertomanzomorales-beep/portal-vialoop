@@ -298,7 +298,7 @@ function createTransporter(
   });
 }
 
-function connectionFailedBeforeSending(error: unknown) {
+export function connectionFailedBeforeSending(error: unknown) {
   if (!(error instanceof Error)) return false;
 
   const { code, command, originalCode, syscall, timeoutType } = error as Error & {

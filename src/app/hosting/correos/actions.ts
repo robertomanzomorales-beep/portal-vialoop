@@ -12,7 +12,7 @@ import {
   HOSTING_EMAIL_SUBJECT_LIMIT,
   isHostingEmailTemplate,
 } from "@/lib/hosting-email";
-import { sendEmail } from "@/lib/mail";
+import { connectionFailedBeforeSending, sendEmail } from "@/lib/mail";
 import { prisma } from "@/lib/prisma";
 
 export type HostingSendResult = {
@@ -114,6 +114,8 @@ export async function sendHostingEmail(data: FormData): Promise<HostingSendResul
       fromEmail: HOSTING_EMAIL_ADDRESS,
       replyTo: HOSTING_EMAIL_ADDRESS,
       mailAccount: "default",
+      retryOnSmtpConnectionFailure: true,
+      signal: AbortSignal.timeout(25_000),
     });
     if (result.accepted.length === 0) throw new Error("El destinatario no fue aceptado.");
     smtpMessageId = result.messageId;
@@ -122,6 +124,7 @@ export async function sendHostingEmail(data: FormData): Promise<HostingSendResul
     const code = failure?.code;
     const responseCode = failure?.responseCode ?? 0;
     const wasRejected =
+      connectionFailedBeforeSending(error) ||
       !code ||
       (responseCode >= 400 && responseCode < 600) ||
       ["EAUTH", "EDNS", "EENVELOPE", "ETLS"].includes(code);

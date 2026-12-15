@@ -1,9 +1,11 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { Prisma } from "@/generated/prisma/client";
 import { requireAdmin, requireUser } from "@/lib/auth";
-import { sendEmail } from "@/lib/mail";
+import { connectionFailedBeforeSending, sendEmail } from "@/lib/mail";
 import { prisma } from "@/lib/prisma";
 
 type SupportPriority =
@@ -644,68 +646,105 @@ export async function addSupportComment(
   );
 }
 
+export type SupportReplyState = {
+  status: "idle" | "error" | "uncertain" | "sent" | "sentPendingHistory";
+  message: string;
+  attemptId?: string;
+  requestStatus?: SupportStatus;
+};
+
+const replyUncertain: SupportReplyState = {
+  status: "uncertain",
+  message: "El envío está por confirmar. Revisa el historial de la solicitud antes de repetirlo.",
+};
+
+const replyHistoryPending: SupportReplyState = {
+  status: "sentPendingHistory",
+  message: "El servidor aceptó el correo. El historial y el estado de la solicitud están por confirmar.",
+};
+
+function replySent(recipient: string, requestStatus: SupportStatus): SupportReplyState {
+  return {
+    status: "sent",
+    message: `Actualización enviada a ${recipient} y registrada en el historial.`,
+    attemptId: randomUUID(),
+    requestStatus,
+  };
+}
+
 export async function sendSupportReply(
   requestId: string,
+  _previousState: SupportReplyState,
   formData: FormData,
-) {
+): Promise<SupportReplyState> {
   const user = await requireUser();
+  const attemptId = getOptionalString(formData, "attemptId");
+  const recipient = getOptionalString(formData, "recipientEmail")?.toLowerCase();
+  const message = getOptionalString(formData, "message");
+  const status = getOptionalString(formData, "status") as SupportStatus | null;
 
-  const recipientEmail = getRequiredString(
-    formData,
-    "recipientEmail",
-    "El correo del destinatario",
-  ).toLowerCase();
-
-  if (!recipientEmail.includes("@")) {
-    throw new Error(
-      "El correo del destinatario no es válido.",
-    );
+  if (!attemptId || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(attemptId)) {
+    return { status: "error", message: "El formulario debe actualizarse. Copia la respuesta antes de recargar la solicitud." };
+  }
+  if (!recipient || recipient.length > 254 || !/^[^\s@<>,;:"\\]+@[^\s@<>,;:"\\]+\.[a-z]{2,}$/i.test(recipient)) {
+    return { status: "error", message: "Ingresa una única dirección de correo válida." };
+  }
+  if (!message || !status || !allowedStatuses.includes(status)) {
+    return { status: "error", message: "Escribe una respuesta y selecciona un estado válido." };
   }
 
-  const message = getRequiredString(
-    formData,
-    "message",
-    "La respuesta",
-  );
-
-  const status = getStatus(formData);
-
-  const request =
-    await prisma.supportRequest.findUnique({
-      where: {
-        id: requestId,
-      },
-      include: {
-        client: {
-          select: {
-            businessName: true,
-          },
-        },
-      },
+  const logId = `support-reply-${requestId}-${attemptId}`;
+  const metadata = { recipientEmail: recipient, status };
+  let request;
+  try {
+    request = await prisma.supportRequest.findUnique({
+      where: { id: requestId },
+      include: { client: { select: { businessName: true } } },
     });
+    if (!request) return { status: "error", message: "La solicitud seleccionada ya no existe." };
 
-  if (!request) {
-    throw new Error(
-      "La solicitud seleccionada no existe.",
-    );
+    try {
+      await prisma.activityLog.create({
+        data: {
+          id: logId,
+          userId: user.id,
+          clientId: request.clientId,
+          projectId: request.projectId,
+          supportRequestId: request.id,
+          action: "SUPPORT_REPLY_SENDING",
+          entityType: "SupportRequest",
+          entityId: request.id,
+          description: "Envío de actualización iniciado.",
+          metadata,
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) throw error;
+
+      const previous = await prisma.activityLog.findUnique({
+        where: { id: logId },
+        select: { action: true },
+      });
+      if (previous?.action === "SUPPORT_REPLY_SENT") return replySent(recipient, status);
+      if (previous?.action === "SUPPORT_REPLY_ACCEPTED") return replyHistoryPending;
+      if (previous?.action !== "SUPPORT_REPLY_FAILED") return replyUncertain;
+
+      const retried = await prisma.activityLog.updateMany({
+        where: { id: logId, action: "SUPPORT_REPLY_FAILED" },
+        data: { action: "SUPPORT_REPLY_SENDING", description: "Reintento de actualización iniciado.", metadata },
+      });
+      if (retried.count !== 1) return replyUncertain;
+    }
+  } catch (error) {
+    console.error("No se pudo preparar la respuesta de soporte", { requestId, attemptId, errorName: error instanceof Error ? error.name : undefined });
+    return { status: "error", message: "No pudimos preparar el envío. Tu respuesta sigue en el formulario." };
   }
 
-  const requestCode = `#${request.number
-    .toString()
-    .padStart(4, "0")}`;
-
-  const statusLabel =
-    getStatusLabel(status);
-
-  const subject =
-    `[Atención ${requestCode}] ${request.subject}`;
-
+  const requestCode = `#${request.number.toString().padStart(4, "0")}`;
+  const statusLabel = getStatusLabel(status);
+  const subject = `[Atención ${requestCode}] ${request.subject}`;
   const text = [
-    `Estimado/a ${
-      request.requesterName ??
-      request.client?.businessName ??
-      "cliente"
-    }:`,
+    `Estimado/a ${request.requesterName ?? request.client?.businessName ?? "cliente"}:`,
     "",
     message,
     "",
@@ -716,34 +755,75 @@ export async function sendSupportReply(
     "hosting@vialoop.cl",
   ].join("\n");
 
-  const result = await sendEmail({
-    to: recipientEmail,
-    subject,
-    text,
-    fromEmail: "hosting@vialoop.cl",
-    fromName: "Soporte Hosting Vialoop",
-    replyTo: "hosting@vialoop.cl",
-    mailAccount: "default",
-  });
+  let messageId: string;
+  try {
+    const result = await sendEmail({
+      to: recipient,
+      subject,
+      text,
+      fromEmail: "hosting@vialoop.cl",
+      fromName: "Soporte Hosting Vialoop",
+      replyTo: "hosting@vialoop.cl",
+      mailAccount: "default",
+      retryOnSmtpConnectionFailure: true,
+      signal: AbortSignal.timeout(25_000),
+    });
 
-  const completedAt =
-    status === "COMPLETED"
-      ? request.completedAt ?? new Date()
-      : null;
+    if (result.accepted.length === 0) {
+      throw Object.assign(new Error("El servidor no aceptó el destinatario."), { code: "EENVELOPE", command: "RCPT TO" });
+    }
+    messageId = result.messageId;
+  } catch (error) {
+    const smtp = error as { code?: string; command?: string; responseCode?: number; timeoutType?: string } | null;
+    const code = smtp?.code;
+    const responseCode = smtp?.responseCode ?? 0;
+    const connectionFailed = connectionFailedBeforeSending(error) || code === "EDNS";
+    const rejected = connectionFailed || code === "EENVELOPE" || code === "EAUTH" ||
+      (responseCode >= 400 && responseCode < 600);
+    const description = connectionFailed
+      ? "El servidor de correo no respondió. Tu respuesta sigue en el formulario y puedes volver a intentarlo."
+      : smtp?.command === "RCPT TO"
+        ? `El servidor rechazó ${recipient}. Revisa la dirección y vuelve a intentarlo.`
+        : "El servidor de correo rechazó el envío. Tu respuesta sigue en el formulario.";
 
-  await prisma.$transaction(
-    async (transaction) => {
-      await transaction.supportRequest.update({
-        where: {
-          id: request.id,
-        },
+    console.error("Resultado del envío de soporte", {
+      requestId, attemptId, code, command: smtp?.command, responseCode, timeoutType: smtp?.timeoutType,
+    });
+
+    try {
+      await prisma.activityLog.update({
+        where: { id: logId },
         data: {
-          status,
-          completedAt,
+          action: rejected ? "SUPPORT_REPLY_FAILED" : "SUPPORT_REPLY_UNCONFIRMED",
+          description: rejected ? description : replyUncertain.message,
         },
       });
+    } catch {
+      console.error("No se pudo registrar el resultado del envío de soporte", { requestId, attemptId });
+      return replyUncertain;
+    }
 
-      await transaction.supportComment.create({
+    return rejected ? { status: "error", message: description } : replyUncertain;
+  }
+
+  try {
+    await prisma.$transaction([
+      prisma.activityLog.update({
+        where: { id: logId, action: "SUPPORT_REPLY_SENDING" },
+        data: {
+          action: "SUPPORT_REPLY_SENT",
+          description: `${user.name} respondió al cliente y actualizó el estado a ${statusLabel}.`,
+          metadata: { ...metadata, messageId },
+        },
+      }),
+      prisma.supportRequest.update({
+        where: { id: request.id },
+        data: {
+          status,
+          completedAt: status === "COMPLETED" ? request.completedAt ?? new Date() : null,
+        },
+      }),
+      prisma.supportComment.create({
         data: {
           supportRequestId: request.id,
           authorName: user.name,
@@ -751,55 +831,39 @@ export async function sendSupportReply(
           message,
           internal: false,
         },
-      });
-
-      await transaction.supportEmailMessage.create({
+      }),
+      prisma.supportEmailMessage.create({
         data: {
           supportRequestId: request.id,
-          providerMessageId: result.messageId,
-          internetMessageId: result.messageId,
+          providerMessageId: messageId,
+          internetMessageId: messageId,
           direction: "OUTBOUND",
           fromEmail: "hosting@vialoop.cl",
-          toEmail: recipientEmail,
+          toEmail: recipient,
           subject,
           automaticReplyRequired: false,
           receivedAt: new Date(),
         },
-      });
-
-      await transaction.activityLog.create({
+      }),
+    ]);
+  } catch {
+    console.error("Correo de soporte aceptado con historial pendiente", { requestId, attemptId });
+    try {
+      await prisma.activityLog.updateMany({
+        where: { id: logId, action: "SUPPORT_REPLY_SENDING" },
         data: {
-          userId: user.id,
-          clientId: request.clientId,
-          projectId: request.projectId,
-          supportRequestId: request.id,
-          action: "SUPPORT_REPLY_SENT",
-          entityType: "SupportRequest",
-          entityId: request.id,
-          description: `${user.name} respondió al cliente y actualizó el estado a ${statusLabel}.`,
-          metadata: {
-            recipientEmail,
-            status,
-            messageId: result.messageId,
-          },
+          action: "SUPPORT_REPLY_ACCEPTED",
+          description: replyHistoryPending.message,
+          metadata: { ...metadata, messageId },
         },
       });
-    },
-  );
-
-  revalidatePath("/");
-  revalidatePath("/solicitudes");
-  revalidatePath(`/solicitudes/${request.id}`);
-
-  if (request.clientId) {
-    revalidatePath(
-      `/clientes/${request.clientId}`,
-    );
+    } catch {
+      console.error("No se pudo registrar la aceptación del correo de soporte", { requestId, attemptId });
+    }
+    return replyHistoryPending;
   }
 
-  redirect(
-    `/solicitudes/${request.id}?resultado=respuesta-enviada`,
-  );
+  return replySent(recipient, status);
 }
 
 export async function deleteSupportRequest(

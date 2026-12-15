@@ -726,6 +726,38 @@
   padding: 22px;
 }
 
+.replyFeedback {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid;
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.replyError {
+  border-color: var(--portal-danger-border);
+  background: var(--portal-danger-soft);
+  color: var(--portal-danger);
+}
+
+.replyAttention {
+  border-color: var(--portal-warning-border);
+  background: var(--portal-warning-soft);
+  color: var(--portal-warning);
+}
+
+.replySuccess {
+  border-color: var(--portal-success-border);
+  background: var(--portal-success-soft);
+  color: var(--portal-success);
+}
+
+.commentForm .primaryButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
 .checkboxField {
   display: flex;
   align-items: flex-start;
