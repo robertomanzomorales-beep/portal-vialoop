@@ -1,4 +1,4 @@
-import nodemailer from "nodemailer";
+import nodemailer, { type SendMailOptions } from "nodemailer";
 import {
   buildVialoopEmailLayout,
   normalizeVialoopEmailHtml,
@@ -30,11 +30,15 @@ type SendEmailInput = {
   retryOnSmtpConnectionFailure?: boolean;
 };
 
-type MailConfiguration = {
+type SmtpConnection = {
   host: string;
   port: number;
   user: string;
   password: string;
+  secure?: boolean;
+};
+
+type MailConfiguration = SmtpConnection & {
   fromEmail: string;
   fromName: string;
   replyTo: string;
@@ -281,15 +285,16 @@ function buildEmailHtml(
 }
 
 function createTransporter(
-  configuration: MailConfiguration,
+  configuration: SmtpConnection,
   port = configuration.port,
-  connectionTimeout?: number,
+  connectionTimeout = 6_000,
 ) {
+  const secure = port === configuration.port ? configuration.secure ?? (port === 465) : port === 465;
   return nodemailer.createTransport({
     host: configuration.host,
     port,
-    secure: port === 465,
-    requireTLS: port === 587 && connectionTimeout !== undefined,
+    secure,
+    requireTLS: port === 587 && !secure,
     connectionTimeout,
     auth: {
       user: configuration.user,
@@ -320,6 +325,48 @@ export function connectionFailedBeforeSending(error: unknown) {
   );
 }
 
+export async function deliverVialoopMail(
+  configuration: SmtpConnection,
+  message: SendMailOptions & { signal?: AbortSignal },
+  retryOnSmtpConnectionFailure = true,
+) {
+  const signal = message.signal
+    ? AbortSignal.any([message.signal, AbortSignal.timeout(25_000)])
+    : AbortSignal.timeout(25_000);
+
+  try {
+    const result = await createTransporter(configuration)
+      .sendMail({ ...message, signal })
+      .catch((error: unknown) => {
+        if (
+          !retryOnSmtpConnectionFailure ||
+          configuration.port !== 465 ||
+          signal.aborted ||
+          !connectionFailedBeforeSending(error)
+        ) throw error;
+
+        console.warn("Correo Vialoop: reintento SMTP por STARTTLS", { region: process.env.VERCEL_REGION });
+        return createTransporter(configuration, 587).sendMail({ ...message, signal });
+      });
+
+    console.info("Correo Vialoop: transporte completado", {
+      region: process.env.VERCEL_REGION,
+      accepted: result.accepted.length,
+    });
+    return result;
+  } catch (error) {
+    const details = error as { code?: string; command?: string; timeoutType?: string; responseCode?: number } | null;
+    console.error("Correo Vialoop: transporte fallido", {
+      region: process.env.VERCEL_REGION,
+      code: details?.code,
+      command: details?.command,
+      timeoutType: details?.timeoutType,
+      responseCode: details?.responseCode,
+    });
+    throw error;
+  }
+}
+
 export async function verifyMailConnection(
   account: EmailAccount =
     "default",
@@ -348,7 +395,6 @@ export async function sendEmail({
     );
 
   const configuration = getMailConfiguration(resolvedAccount);
-  const connectionTimeout = retryOnSmtpConnectionFailure ? 6_000 : undefined;
 
   const resolvedFromEmail =
     fromEmail?.trim() ||
@@ -409,18 +455,7 @@ export async function sendEmail({
       signal,
   };
 
-  const transporter = createTransporter(configuration, configuration.port, connectionTimeout);
-  const result = await transporter.sendMail(message).catch((error: unknown) => {
-    if (
-      !retryOnSmtpConnectionFailure ||
-      configuration.port !== 465 ||
-      signal?.aborted ||
-      !connectionFailedBeforeSending(error)
-    ) throw error;
-
-    console.warn("SMTP: reintento de conexión por STARTTLS", { account: resolvedAccount });
-    return createTransporter(configuration, 587, connectionTimeout).sendMail(message);
-  });
+  const result = await deliverVialoopMail(configuration, message, retryOnSmtpConnectionFailure);
 
   if (!result.messageId) {
     throw new Error(

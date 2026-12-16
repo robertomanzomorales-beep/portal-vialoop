@@ -123,8 +123,9 @@ export async function sendHostingEmail(data: FormData): Promise<HostingSendResul
     const failure = error as { code?: string; responseCode?: number } | null;
     const code = failure?.code;
     const responseCode = failure?.responseCode ?? 0;
+    const connectionFailed = connectionFailedBeforeSending(error) || code === "EDNS";
     const wasRejected =
-      connectionFailedBeforeSending(error) ||
+      connectionFailed ||
       !code ||
       (responseCode >= 400 && responseCode < 600) ||
       ["EAUTH", "EDNS", "EENVELOPE", "ETLS"].includes(code);
@@ -138,7 +139,9 @@ export async function sendHostingEmail(data: FormData): Promise<HostingSendResul
     }
     revalidatePath("/hosting/correos");
     return wasRejected
-      ? failed("No se pudo enviar el correo. Revisa la dirección de destino o vuelve a intentarlo.")
+      ? failed(connectionFailed
+          ? "La conexión con el servidor de correo falló antes del envío. El borrador sigue disponible."
+          : "El servidor rechazó el envío. El borrador sigue disponible.")
       : pending;
   }
 

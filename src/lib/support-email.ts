@@ -1,4 +1,4 @@
-import nodemailer from "nodemailer";
+import { deliverVialoopMail } from "@/lib/mail";
 import { buildVialoopEmailLayout } from "@/lib/vialoop-email";
 
 type SupportAcknowledgementInput = {
@@ -39,7 +39,7 @@ function formatRequestNumber(number: number) {
   return `#${number.toString().padStart(4, "0")}`;
 }
 
-function getTransporter() {
+function getSupportSmtpConnection() {
   const host = getEnvironmentVariable(
     "SUPPORT_SMTP_HOST",
     "SMTP_HOST",
@@ -75,17 +75,15 @@ function getTransporter() {
       .toLowerCase() ||
     process.env.SMTP_SECURE?.trim().toLowerCase();
 
-  return nodemailer.createTransport({
+  return {
     host,
     port,
     secure:
       secureValue === "true" ||
       (secureValue !== "false" && port === 465),
-    auth: {
-      user,
-      pass: password,
-    },
-  });
+    user,
+    password,
+  };
 }
 
 export async function sendSupportAcknowledgement({
@@ -159,7 +157,7 @@ export async function sendSupportAcknowledgement({
     footer: `<strong style="color:#172033;">Soporte Hosting Vialoop</strong><br />${escapeHtml(supportEmail)} · Lunes a viernes, de 08:00 a 20:00 horas.`,
   });
 
-  return getTransporter().sendMail({
+  return deliverVialoopMail(getSupportSmtpConnection(), {
     from: `Vialoop Soporte <${supportEmail}>`,
     to,
     replyTo: supportEmail,
