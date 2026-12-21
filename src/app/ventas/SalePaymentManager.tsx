@@ -641,6 +641,11 @@ export default function SalePaymentManager({
 
         {sale.financialStatus !== "PAID" ? (
           <RegisterPaymentForm sale={sale} />
+        ) : sale.paidAmount > sale.grossAmount ? (
+          <p role="alert" className={styles.formError}>
+            Los abonos superan la venta en ${(sale.paidAmount - sale.grossAmount).toLocaleString("es-CL")}.
+            El excedente se incluye en caja y el total de la venta se conserva.
+          </p>
         ) : (
           <div className={styles.paidNotice}>
             Esta venta se encuentra pagada.

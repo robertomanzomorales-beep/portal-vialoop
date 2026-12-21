@@ -178,11 +178,14 @@ export async function lockRenewal(tx: Prisma.TransactionClient, renewalId: strin
 export function salePaymentForRenewalWhere(clientId: string, amount: number): Prisma.SalePaymentWhereInput {
   return {
     amount,
-    manualChargeId: null,
-    OR: [{ reference: null }, { reference: { not: { startsWith: "payment:" } } }],
+    AND: [
+      { OR: [{ manualChargeId: null }, { manualCharge: { status: "PAID", amount } }] },
+      { OR: [{ reference: null }, { reference: { not: { startsWith: "payment:" } } }] },
+    ],
     sale: {
       clientId,
       status: "ACTIVE",
+      payments: { none: { reference: { startsWith: "payment:" } } },
       OR: [{ notes: null }, { notes: { not: { contains: "[quotation:" } } }],
     },
   };
@@ -508,6 +511,16 @@ export async function linkSalePayment(
 ) {
   if (!Number.isSafeInteger(amount) || amount <= 0 || Number(salePayment.amount) !== amount) {
     throw new InvalidRenewalPayment();
+  }
+
+  // A sale with an overpayment still represents only one service cycle.
+  await tx.$queryRaw`SELECT id FROM "Sale" WHERE id = ${salePayment.saleId} FOR UPDATE`;
+  if (salePayment.manualChargeId) {
+    const charge = await tx.manualCharge.findFirst({
+      where: { id: salePayment.manualChargeId, saleId: salePayment.saleId, status: "PAID", amount },
+      select: { id: true },
+    });
+    if (!charge) throw new InvalidRenewalPayment();
   }
 
   // Serialize competing links to the same payment. The conditional write

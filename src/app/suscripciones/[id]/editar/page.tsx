@@ -494,6 +494,7 @@ export default async function EditSubscriptionPage({
                     <input type="checkbox" name="paidSale" value={row.version} />
                     <span>Venta #{row.sale.number} · {row.sale.service}
                       <small>Venta del {formatDate(salePaymentDate({ paidAt: row.sale.saleDate }))} · Pagada el {formatDate(salePaymentDate(row))}</small>
+                      {row.excess > 0 && <small>El excedente de {formatCurrency(row.excess)} queda en la venta original.</small>}
                     </span>
                     <strong>{formatCurrency(row.amount)}</strong>
                   </label>

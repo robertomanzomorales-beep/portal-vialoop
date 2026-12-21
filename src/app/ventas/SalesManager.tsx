@@ -395,6 +395,11 @@ export default function SalesManager({
                   <td>
                     {"status" in sale && sale.status === "CANCELLED" ? (
                       <span className={`${styles.statusBadge} ${styles.statusCancelled}`}>Anulada</span>
+                    ) : "paidAmount" in sale && sale.paidAmount > sale.grossAmount ? (
+                      <>
+                        <span className={`${styles.statusBadge} ${styles.statusPartial}`}>Pagada con excedente</span>
+                        <small>Excedente ${(sale.paidAmount - sale.grossAmount).toLocaleString("es-CL")}</small>
+                      </>
                     ) : "source" in sale || sale.financialStatus === "PAID" ? (
                       <span className={`${styles.statusBadge} ${styles.statusPaid}`}>Pagada</span>
                     ) : sale.financialStatus === "PARTIAL" ? (

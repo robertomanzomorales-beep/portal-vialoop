@@ -47,14 +47,22 @@ export async function subscriptionSales(db: Prisma.TransactionClient, plan: Subs
       paidAt: { lte: paidThrough },
     },
     include: { sale: { select: {
-      number: true, service: true, saleDate: true, updatedAt: true, _count: { select: { payments: true } },
+      number: true, service: true, saleDate: true, updatedAt: true,
+      payments: {
+        orderBy: [{ paidAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+        select: { id: true, amount: true },
+      },
     } } },
     orderBy: { sale: { saleDate: "asc" } },
   });
   const candidates = sales.flatMap(row => {
     const month = saleDay(row.sale.saleDate).slice(0, 7);
-    if (row.sale._count.payments !== 1 || month > end || occupied.has(month)) return [];
-    return [{ ...row, month, version: [row.id, row.updatedAt.getTime(), row.sale.updatedAt.getTime()].join(":") }];
+    // Use the first full settlement. Leave any excess cash on the original sale.
+    const [first, ...additional] = row.sale.payments;
+    if (first?.id !== row.id || month > end || occupied.has(month)) return [];
+    const excess = additional.reduce((sum, entry) => sum + Number(entry.amount), 0);
+    const version = [row.id, row.updatedAt.getTime(), row.sale.updatedAt.getTime(), excess].join(":");
+    return [{ ...row, month, version, excess }];
   });
   return { paid, candidates, canClose };
 }

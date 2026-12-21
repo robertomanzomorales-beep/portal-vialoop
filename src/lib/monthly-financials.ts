@@ -229,14 +229,14 @@ export async function getMonthlyFinancials(year: number, month: number) {
     }),
   ]);
 
-  // A sale explicitly matched to a single full service payment keeps its
-  // original date and documents. Only its revenue category changes.
+  // Classify a fully linked sale once. Extra deposits contribute to cash
+  // on their original dates, but never increase service revenue.
   const fullPaymentIds = new Map<string, string>();
   for (const sale of manualSales) {
-    const payment = sale.payments[0];
-    if (sale.payments.length === 1 && payment.reference?.startsWith("payment:") &&
-        Number(payment.amount) === grossFromNet(Number(sale.netAmount))) {
-      fullPaymentIds.set(sale.id, payment.reference.slice("payment:".length));
+    const linked = sale.payments.filter(payment => payment.reference?.startsWith("payment:"));
+    if (linked.length === 1 && linked[0].reference &&
+        Number(linked[0].amount) === grossFromNet(Number(sale.netAmount))) {
+      fullPaymentIds.set(sale.id, linked[0].reference.slice("payment:".length));
     }
   }
   const { recurringSales, linkedKinds } = await getRecurringSales(

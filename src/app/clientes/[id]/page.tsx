@@ -243,7 +243,8 @@ async function ClientSales({ clientId }: { clientId: string }) {
         name: `Venta ${sale.number} · ${sale.service}`,
         href: `/ventas?periodo=${sale.saleDate.toISOString().slice(0, 7)}`,
         net, total,
-        status: sale.status === "CANCELLED" ? "Anulada" : balance <= 0 ? "Pagada" : `Saldo ${money.format(balance)}`,
+        status: sale.status === "CANCELLED" ? "Anulada" : balance < 0 ? `Excedente ${money.format(-balance)}` :
+          balance === 0 ? "Pagada" : `Saldo ${money.format(balance)}`,
       };
     }),
     ...servicePayments.map((payment) => {
