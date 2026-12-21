@@ -177,6 +177,7 @@ function SaleEditor({
                 defaultValue={sale?.netAmount ?? ""}
                 inputMode="numeric"
                 min="1"
+                max="9999999999"
                 name="netAmount"
                 placeholder="350000"
                 required
@@ -198,35 +199,14 @@ function SaleEditor({
           </label>
 
           {state.message && !state.ok ? (
-            <p className={styles.formError}>{state.message}</p>
+            <p role="alert" className={styles.formError}>{state.message}</p>
           ) : null}
 
           {deleteState.message && !deleteState.ok ? (
-            <p className={styles.formError}>{deleteState.message}</p>
+            <p role="alert" className={styles.formError}>{deleteState.message}</p>
           ) : null}
 
           <div className={styles.formActions}>
-            {sale && !hasDocuments(sale) ? (
-              <button
-                className={styles.deleteButton}
-                disabled={pending || deletePending}
-                formAction={deleteAction}
-                formNoValidate
-                onClick={(event) => {
-                  const confirmed = window.confirm(
-                    `¿Eliminar definitivamente la venta N.º ${sale.number} y sus abonos manuales? Esta acción no se puede deshacer.`,
-                  );
-
-                  if (!confirmed) {
-                    event.preventDefault();
-                  }
-                }}
-                type="submit"
-              >
-                {deletePending ? "Eliminando..." : "Eliminar venta"}
-              </button>
-            ) : null}
-
             <div className={styles.formActionGroup}>
               <button
                 className={styles.secondaryButton}
@@ -249,10 +229,61 @@ function SaleEditor({
                     : "Registrar venta"}
               </button>
             </div>
+
+            {sale && !hasDocuments(sale) ? (
+              <button
+                className={styles.deleteButton}
+                disabled={pending || deletePending}
+                formAction={deleteAction}
+                formNoValidate
+                onClick={(event) => {
+                  const confirmed = window.confirm(
+                    `¿Eliminar definitivamente la venta N.º ${sale.number} y sus abonos manuales? Esta acción no se puede deshacer.`,
+                  );
+
+                  if (!confirmed) {
+                    event.preventDefault();
+                  }
+                }}
+                type="submit"
+              >
+                {deletePending ? "Eliminando..." : "Eliminar venta"}
+              </button>
+            ) : null}
           </div>
         </form>
       </div>
     </SalesDialog>
+  );
+}
+
+function CancelSaleButton({ saleId }: { saleId: string }) {
+  const [result, submit, pending] = useActionState(
+    async (_: SaleActionState, data: FormData) => {
+      try {
+        return await cancelSale(data);
+      } catch {
+        return { ok: false, message: "No se pudo confirmar la anulación. Actualiza el historial para verificar el estado." };
+      }
+    },
+    initialSaleActionState,
+  );
+
+  return (
+    <form
+      action={submit}
+      onSubmit={(event) => {
+        if (pending || !window.confirm("¿Anular la venta y su cobro pendiente de cotización, si corresponde? Dejará de sumar en los indicadores.")) {
+          event.preventDefault();
+        }
+      }}
+    >
+      <input name="saleId" type="hidden" value={saleId} />
+      <button className={styles.dangerButton} disabled={pending} type="submit">
+        {pending ? "Anulando…" : "Anular"}
+      </button>
+      {!result.ok && result.message && <span role="alert" className={styles.formError}>{result.message}</span>}
+    </form>
   );
 }
 
@@ -264,7 +295,6 @@ export default function SalesManager({
   sales,
   today,
 }: SalesManagerProps) {
-  const [cancelError, setCancelError] = useState<{ id: string; message: string } | null>(null);
   const [editorOpen, setEditorOpen] = useState(Boolean(defaultClientId));
   const [selectedSale, setSelectedSale] =
     useState<SaleListItem | null>(null);
@@ -485,36 +515,7 @@ export default function SalesManager({
                         </button>}
 
                         {sale.payments.length === 0 && !sale.openCharges.length ? (
-                          <form
-                            action={async data => {
-                              const result = await cancelSale(data);
-                              setCancelError(result.ok ? null : { id: sale.id, message: result.message });
-                            }}
-                            onSubmit={(event) => {
-                              if (
-                                !window.confirm(
-                                  "¿Anular la venta y su cobro pendiente de cotización, si corresponde? Dejará de sumar en los indicadores.",
-                                )
-                              ) {
-                                event.preventDefault();
-                              }
-                            }}
-                          >
-                            <input
-                              name="saleId"
-                              type="hidden"
-                              value={sale.id}
-                            />
-                            <button
-                              className={styles.dangerButton}
-                              type="submit"
-                            >
-                              Anular
-                            </button>
-                            {cancelError?.id === sale.id && (
-                              <span role="alert" className={styles.formError}>{cancelError.message}</span>
-                            )}
-                          </form>
+                          <CancelSaleButton saleId={sale.id} />
                         ) : null}
                       </div>
                     ) : (

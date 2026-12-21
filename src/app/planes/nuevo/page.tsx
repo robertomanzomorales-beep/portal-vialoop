@@ -1,4 +1,8 @@
 import Link from "next/link";
+import { requireUser } from "@/lib/auth";
+import { redirect } from "next/navigation";
+import { prisma } from "@/lib/prisma";
+import PlanTypeField, { planTypeLabels } from "../PlanTypeField";
 import { createPlan } from "../actions";
 import styles from "../planes.module.css";
 
@@ -11,8 +15,12 @@ type NewPlanPageProps = {
 export default async function NewPlanPage({
   searchParams,
 }: NewPlanPageProps) {
-  const resolvedSearchParams =
-    await searchParams;
+  await requireUser();
+  const resolvedSearchParams = await searchParams;
+  const plans = await prisma.plan.findMany({ select: { type: true, name: true } });
+  if (plans.length >= Object.keys(planTypeLabels).length) {
+    redirect("/planes");
+  }
 
   return (
     <main className={styles.page}>
@@ -79,39 +87,7 @@ export default async function NewPlanPage({
               />
             </label>
 
-            <label className={styles.field}>
-              <span>Tipo de plan *</span>
-
-              <select
-                defaultValue=""
-                name="type"
-                required
-              >
-                <option disabled value="">
-                  Seleccionar tipo
-                </option>
-
-                <option value="ESSENTIAL">
-                  Esencial
-                </option>
-
-                <option value="MANAGEMENT">
-                  Gestión
-                </option>
-
-                <option value="ACTIVE">
-                  Activo
-                </option>
-
-                <option value="CUSTOM">
-                  Personalizado
-                </option>
-              </select>
-
-              <small>
-                El catálogo permite un único plan por cada tipo.
-              </small>
-            </label>
+            <PlanTypeField plans={plans} />
 
             <label className={styles.field}>
               <span>Precio mensual neto *</span>

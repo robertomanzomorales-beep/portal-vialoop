@@ -20,21 +20,6 @@ import {
   createFlowPayment,
 } from "@/lib/flow";
 
-function getRequiredAppUrl() {
-  const value =
-    process.env.FLOW_APP_URL
-      ?.trim()
-      .replace(/\/+$/, "");
-
-  if (!value) {
-    throw new Error(
-      "Falta configurar FLOW_APP_URL.",
-    );
-  }
-
-  return value;
-}
-
 function isValidEmail(
   value: string,
 ) {
@@ -107,21 +92,9 @@ export async function createFlowOrderForPayment(
       },
     });
 
-  if (!payment || payment.notes?.includes("[PRUEBA]")) {
-    throw new Error(
-      "El cobro seleccionado no existe.",
-    );
-  }
-
-  if (
-    payment.status !==
-      "PENDING" &&
-    payment.status !==
-      "OVERDUE"
-  ) {
-    throw new Error(
-      "Solo se puede generar un enlace Flow para cobros pendientes o vencidos.",
-    );
+  if (!payment || payment.notes?.includes("[PRUEBA]") ||
+      (payment.status !== "PENDING" && payment.status !== "OVERDUE")) {
+    redirect("/pagos?resultado=cobro-modificado");
   }
 
   const review = await reviewOpenCharges([payment]);
@@ -183,8 +156,10 @@ export async function createFlowOrderForPayment(
     );
   }
 
-  const appUrl =
-    getRequiredAppUrl();
+  const appUrl = process.env.FLOW_APP_URL?.trim().replace(/\/+$/, "");
+  if (!appUrl || !URL.canParse(appUrl)) {
+    redirect(`/pagos?resultado=flow-configuracion&cobro=${payment.id}`);
+  }
 
   const commerceOrder =
     createCommerceOrder(

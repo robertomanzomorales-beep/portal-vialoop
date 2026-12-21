@@ -23,6 +23,11 @@
   min-width: 130px;
 }
 
+.search input[type="month"] {
+  flex: 0 1 175px;
+  max-width: 100%;
+}
+
 .search button,
 .search a {
   font-weight: var(--portal-weight-label);

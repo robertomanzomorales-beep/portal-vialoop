@@ -1,6 +1,8 @@
 import Link from "next/link";
+import { requireUser } from "@/lib/auth";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import PlanTypeField from "../../PlanTypeField";
 import { updatePlan } from "../../actions";
 import styles from "../../planes.module.css";
 
@@ -29,24 +31,19 @@ export default async function EditPlanPage({
   params,
   searchParams,
 }: EditPlanPageProps) {
+  await requireUser();
   const { id } = await params;
 
   const resolvedSearchParams =
     await searchParams;
 
-  const plan =
-    await prisma.plan.findUnique({
-      where: {
-        id,
-      },
-      include: {
-        _count: {
-          select: {
-            subscriptions: true,
-          },
-        },
-      },
-    });
+  const [plan, plans] = await Promise.all([
+    prisma.plan.findUnique({
+      where: { id },
+      include: { _count: { select: { subscriptions: true } } },
+    }),
+    prisma.plan.findMany({ select: { type: true, name: true } }),
+  ]);
 
   if (!plan) {
     notFound();
@@ -193,36 +190,7 @@ export default async function EditPlanPage({
               />
             </label>
 
-            <label className={styles.field}>
-              <span>Tipo de plan *</span>
-
-              <select
-                defaultValue={plan.type}
-                name="type"
-                required
-              >
-                <option value="ESSENTIAL">
-                  Esencial
-                </option>
-
-                <option value="MANAGEMENT">
-                  Gestión
-                </option>
-
-                <option value="ACTIVE">
-                  Activo
-                </option>
-
-                <option value="CUSTOM">
-                  Personalizado
-                </option>
-              </select>
-
-              <small>
-                Solo puede existir un plan registrado por cada
-                tipo.
-              </small>
-            </label>
+            <PlanTypeField plans={plans} current={plan.type} />
 
             <label className={styles.field}>
               <span>Precio mensual neto *</span>

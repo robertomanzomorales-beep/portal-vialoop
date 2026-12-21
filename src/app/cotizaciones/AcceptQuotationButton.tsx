@@ -8,10 +8,14 @@ import styles from "./cotizaciones.module.css";
 export default function AcceptQuotationButton({
   quotationId,
   quotationNumber,
+  version,
+  expired,
   repairOnly = false,
 }: {
   quotationId: string;
   quotationNumber: string;
+  version: string;
+  expired: boolean;
   repairOnly?: boolean;
 }) {
   const router = useRouter();
@@ -23,7 +27,8 @@ export default function AcceptQuotationButton({
       !window.confirm(
         repairOnly
           ? `¿Completar el vínculo comercial de ${quotationNumber}? Se conciliará con su venta y cobro sin duplicar registros.`
-          : `¿Confirmas que ${quotationNumber} fue aceptada? Se creará la venta, el cobro pendiente y la oportunidad quedará ganada.`,
+          : (expired ? "La vigencia de la propuesta terminó. " : "") +
+            `¿Confirmas que ${quotationNumber} fue aceptada? Se crearán la venta y el cobro pendiente.`,
       )
     ) {
       return;
@@ -32,7 +37,7 @@ export default function AcceptQuotationButton({
     setError("");
     startTransition(async () => {
       try {
-        const result = await acceptQuotation(quotationId);
+        const result = await acceptQuotation(quotationId, version);
 
         if (!result.ok) {
           setError(result.message);

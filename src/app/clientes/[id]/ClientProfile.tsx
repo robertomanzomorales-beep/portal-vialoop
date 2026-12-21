@@ -60,8 +60,9 @@ const renewalResults: Record<string, [string, string]> = {
 const currency = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
 
 export default async function ClientProfile({
-  client, service, result,
+  client, service, result, directory,
 }: {
+  directory: string;
   client: Client;
   service?: string;
   result?: string;
@@ -101,6 +102,8 @@ export default async function ClientProfile({
   const today = chileDateKey();
   const name = client.tradeName || client.businessName;
   const ficha = `/clientes/${clientId}`;
+  const editor = `${ficha}/editar${directory}`;
+  const editWith = editor + (directory ? "&" : "?");
   const pending = await getPendingRenewalIds(renewals, { includeEndedPlans: true });
   const open = renewals.filter(({ id }) => pending.has(id));
   const previous = renewals.filter(({ id }) => !pending.has(id)).reverse();
@@ -121,7 +124,7 @@ export default async function ClientProfile({
           <div>
             <div className={styles.sectionHeading}>
               <h2>Empresa</h2>
-              <Link className={styles.textLink} href={`${ficha}/editar`}>Editar ficha</Link>
+              <Link className={styles.textLink} href={editor}>Editar ficha</Link>
             </div>
             <dl className={styles.detailList}>
               <div><dt>Razón social</dt><dd>{client.businessName}</dd></div>
@@ -138,7 +141,7 @@ export default async function ClientProfile({
                 <dt>Correo</dt>
                 <dd>{client.email ? (
                   <Link href={`/hosting/correos?cliente=${clientId}`} className={styles.textLink}>{client.email}</Link>
-                ) : <Link className={styles.textLink} href={`${ficha}/editar`}>Agregar correo</Link>}</dd>
+                ) : <Link className={styles.textLink} href={`${editor}#contacto`}>Agregar correo</Link>}</dd>
               </div>
               <div>
                 <dt>Teléfono</dt>
@@ -157,7 +160,7 @@ export default async function ClientProfile({
       <section className={styles.detailPanel}>
         <div className={styles.sectionHeading}>
           <h2>Servicios contratados</h2>
-          <Link className={styles.textLink} href={`${ficha}/editar?proyecto=nuevo#servicio`}>Agregar servicio</Link>
+          <Link className={styles.textLink} href={`${editWith}proyecto=nuevo#servicio`}>Agregar servicio</Link>
         </div>
         {showContract && <p className={styles.contract}>{service}</p>}
         {!showContract && !projects.length && !subscriptions.length && (
@@ -165,7 +168,7 @@ export default async function ClientProfile({
         )}
         {projects.map((project) => {
           const access = parseHostingAccessMetadata(project.activityLogs[0]?.metadata);
-          const edit = `${ficha}/editar?proyecto=${project.id}`;
+          const edit = `${editWith}proyecto=${project.id}`;
           const hosting = open.find((item) => item.projectId === project.id && item.type === "HOSTING");
           const hostingInfo = [project.hostingProvider, project.hostingCapacity].filter(Boolean).join(" · ");
           return (
@@ -246,7 +249,7 @@ export default async function ClientProfile({
       <section className={styles.detailPanel} id="renovaciones">
         <div className={styles.sectionHeading}>
           <h2>Renovaciones</h2>
-          <Link className={styles.textLink} href={`${ficha}/editar?renovacion=nueva#renovacion`}>Agregar renovación</Link>
+          <Link className={styles.textLink} href={`${editWith}renovacion=nueva#renovacion`}>Agregar renovación</Link>
         </div>
         {!open.length && <p className={styles.inlineEmpty}>Sin renovaciones pendientes.</p>}
         {open.map((renewal) => {
@@ -261,7 +264,7 @@ export default async function ClientProfile({
           const amount = renewal.amount ? currency.format(Number(renewal.amount)) : "Sin monto";
           const edit = subscription
             ? `/suscripciones/${subscription.id}/editar`
-            : `${ficha}/editar?renovacion=${renewal.id}#renovacion`;
+            : `${editWith}renovacion=${renewal.id}#renovacion`;
           return (
             <article key={renewal.id} id={`renewal-${renewal.id}`} className={styles.renewal}>
               <div>

@@ -5,16 +5,17 @@ type SearchProps = {
   path: "/pagos" | "/renovaciones";
   filter: string;
   query: string;
+  month?: string;
 };
 
 export function searchKey(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 }
 
-export default function RecordSearch({ path, filter, query }: SearchProps) {
+export default function RecordSearch({ path, filter, query, month }: SearchProps) {
   const placeholder = path === "/pagos" ? "Cliente, servicio o factura" : "Cliente, servicio o dominio";
   return (
-    <form action={path} className={styles.search} role="search" key={query}>
+    <form action={path} className={styles.search} role="search" key={`${month}-${query}`}>
       <input type="hidden" name="filtro" value={filter} />
       <input
         type="search"
@@ -24,8 +25,9 @@ export default function RecordSearch({ path, filter, query }: SearchProps) {
         defaultValue={query}
         maxLength={120}
       />
+      {path === "/pagos" && <input type="month" aria-label="Mes de pago o vencimiento" name="mes" defaultValue={month} />}
       <button type="submit">Buscar</button>
-      {query && <Link href={`${path}?filtro=${filter}`}>Limpiar</Link>}
+      {(query || month) && <Link href={`${path}?filtro=${filter}`}>Limpiar</Link>}
     </form>
   );
 }

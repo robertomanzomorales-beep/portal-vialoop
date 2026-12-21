@@ -27,6 +27,8 @@ type SupportStatus =
   | "REJECTED"
   | "OUT_OF_SCOPE";
 
+const validAttemptId = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+
 const allowedPriorities: SupportPriority[] = [
   "LOW",
   "NORMAL",
@@ -46,23 +48,6 @@ const allowedStatuses: SupportStatus[] = [
   "OUT_OF_SCOPE",
 ];
 
-function getRequiredString(
-  formData: FormData,
-  field: string,
-  label: string,
-) {
-  const value = formData.get(field);
-
-  if (
-    typeof value !== "string" ||
-    value.trim().length === 0
-  ) {
-    throw new Error(`${label} es obligatorio.`);
-  }
-
-  return value.trim();
-}
-
 function getOptionalString(
   formData: FormData,
   field: string,
@@ -80,62 +65,14 @@ function getOptionalString(
     : null;
 }
 
-function parseOptionalDate(value: string | null) {
-  if (!value) {
-    return null;
+function deliveryDate(formData: FormData) {
+  const value = getOptionalString(formData, "estimatedDelivery");
+  if (!value) return null;
+  const date = new Date(value + "T12:00:00.000Z");
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    return "Indica una fecha de entrega válida.";
   }
-
-  const date = new Date(`${value}T12:00:00`);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new Error("La fecha ingresada no es válida.");
-  }
-
   return date;
-}
-
-function getPriority(
-  formData: FormData,
-): SupportPriority {
-  const value = getRequiredString(
-    formData,
-    "priority",
-    "La prioridad",
-  );
-
-  if (
-    !allowedPriorities.includes(
-      value as SupportPriority,
-    )
-  ) {
-    throw new Error(
-      "La prioridad seleccionada no es válida.",
-    );
-  }
-
-  return value as SupportPriority;
-}
-
-function getStatus(
-  formData: FormData,
-): SupportStatus {
-  const value = getRequiredString(
-    formData,
-    "status",
-    "El estado",
-  );
-
-  if (
-    !allowedStatuses.includes(
-      value as SupportStatus,
-    )
-  ) {
-    throw new Error(
-      "El estado seleccionado no es válido.",
-    );
-  }
-
-  return value as SupportStatus;
 }
 
 function getStatusLabel(status: string) {
@@ -166,46 +103,24 @@ function getPriorityLabel(priority: string) {
 }
 
 export async function createSupportRequest(
+  submissionId: string,
   formData: FormData,
 ) {
   const user = await requireUser();
 
-  const clientId = getRequiredString(
-    formData,
-    "clientId",
-    "El cliente",
-  );
-
-  const projectId = getOptionalString(
-    formData,
-    "projectId",
-  );
-
-  const subject = getRequiredString(
-    formData,
-    "subject",
-    "El asunto",
-  );
-
-  const description = getRequiredString(
-    formData,
-    "description",
-    "La descripción",
-  );
-
-  const priority = getPriority(formData);
-
-  const estimatedDelivery = parseOptionalDate(
-    getOptionalString(
-      formData,
-      "estimatedDelivery",
-    ),
-  );
-
-  const internalNotes = getOptionalString(
-    formData,
-    "internalNotes",
-  );
+  if (!validAttemptId.test(submissionId)) return "Actualiza la página para crear la solicitud.";
+  const clientId = getOptionalString(formData, "clientId");
+  const projectId = getOptionalString(formData, "projectId");
+  const subject = getOptionalString(formData, "subject");
+  const description = getOptionalString(formData, "description");
+  const priority = getOptionalString(formData, "priority") as SupportPriority;
+  const estimatedDelivery = deliveryDate(formData);
+  const internalNotes = getOptionalString(formData, "internalNotes");
+  if (!clientId) return "Selecciona un cliente.";
+  if (!subject || subject.length > 160) return "Escribe un asunto de hasta 160 caracteres.";
+  if (!description) return "Escribe una descripción de la solicitud.";
+  if (!allowedPriorities.includes(priority)) return "Selecciona una prioridad válida.";
+  if (typeof estimatedDelivery === "string") return estimatedDelivery;
 
   const client = await prisma.client.findUnique({
     where: {
@@ -218,9 +133,7 @@ export async function createSupportRequest(
   });
 
   if (!client) {
-    throw new Error(
-      "El cliente seleccionado no existe.",
-    );
+    return "El cliente seleccionado no existe.";
   }
 
   if (projectId) {
@@ -235,15 +148,11 @@ export async function createSupportRequest(
     });
 
     if (!project) {
-      throw new Error(
-        "El proyecto seleccionado no existe.",
-      );
+      return "El proyecto seleccionado no existe.";
     }
 
     if (project.clientId !== clientId) {
-      throw new Error(
-        "El proyecto seleccionado no pertenece al cliente indicado.",
-      );
+      return "El proyecto seleccionado no pertenece al cliente indicado.";
     }
   }
 
@@ -252,6 +161,7 @@ export async function createSupportRequest(
       const createdRequest =
         await transaction.supportRequest.create({
           data: {
+            id: submissionId,
             createdById: user.id,
             clientId,
             projectId,
@@ -286,7 +196,15 @@ export async function createSupportRequest(
 
       return createdRequest;
     },
-  );
+  ).catch(async (error) => {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) throw error;
+    const saved = await prisma.supportRequest.findFirst({
+      where: { id: submissionId, createdById: user.id, clientId },
+      select: { id: true },
+    });
+    if (!saved) throw error;
+    return saved;
+  });
 
   revalidatePath("/");
   revalidatePath("/solicitudes");
@@ -329,17 +247,17 @@ export async function updateSupportRequest(
     });
 
   if (!existingRequest) {
-    throw new Error(
-      "La solicitud seleccionada no existe.",
-    );
+    return "La solicitud seleccionada no existe.";
   }
 
   const version = getOptionalString(formData, "version");
   const conflict = "/solicitudes/" + encodeURIComponent(requestId) + "?resultado=cambio-reciente";
   if (version && version !== existingRequest.updatedAt.toISOString()) redirect(conflict);
 
-  const status = getStatus(formData);
-  const priority = getPriority(formData);
+  const status = getOptionalString(formData, "status") as SupportStatus;
+  const priority = getOptionalString(formData, "priority") as SupportPriority;
+  if (!allowedStatuses.includes(status)) return "Selecciona un estado válido.";
+  if (!allowedPriorities.includes(priority)) return "Selecciona una prioridad válida.";
 
   const clientId = getOptionalString(
     formData,
@@ -356,12 +274,8 @@ export async function updateSupportRequest(
     "assignedToId",
   );
 
-  const estimatedDelivery = parseOptionalDate(
-    getOptionalString(
-      formData,
-      "estimatedDelivery",
-    ),
-  );
+  const estimatedDelivery = deliveryDate(formData);
+  if (typeof estimatedDelivery === "string") return estimatedDelivery;
 
   const internalNotes = getOptionalString(
     formData,
@@ -391,9 +305,7 @@ export async function updateSupportRequest(
     });
 
     if (!assignedUser) {
-      throw new Error(
-        "El responsable seleccionado no existe o no está activo.",
-      );
+      return "El responsable seleccionado no existe o no está activo.";
     }
   }
 
@@ -408,9 +320,7 @@ export async function updateSupportRequest(
     });
 
     if (!client) {
-      throw new Error(
-        "El cliente seleccionado no existe.",
-      );
+      return "El cliente seleccionado no existe.";
     }
   }
 
@@ -426,15 +336,11 @@ export async function updateSupportRequest(
     });
 
     if (!project) {
-      throw new Error(
-        "El proyecto seleccionado no existe.",
-      );
+      return "El proyecto seleccionado no existe.";
     }
 
     if (!clientId || project.clientId !== clientId) {
-      throw new Error(
-        "El proyecto seleccionado no pertenece al cliente indicado.",
-      );
+      return "El proyecto seleccionado no pertenece al cliente indicado.";
     }
   }
 
@@ -497,10 +403,8 @@ export async function updateSupportRequest(
     changes.push("Notas internas actualizadas");
   }
 
-  const description =
-    changes.length > 0
-      ? changes.join(". ")
-      : "La solicitud fue guardada sin cambios operativos.";
+  if (!changes.length) return "La solicitud ya tiene estos datos. No hay cambios para guardar.";
+  const description = changes.join(". ");
 
   const saved = await prisma.$transaction(
     async (transaction) => {
@@ -581,16 +485,15 @@ export async function updateSupportRequest(
 }
 
 export async function addSupportComment(
+  submissionId: string,
   requestId: string,
   formData: FormData,
 ) {
   const user = await requireUser();
 
-  const message = getRequiredString(
-    formData,
-    "message",
-    "El comentario",
-  );
+  if (!validAttemptId.test(submissionId)) return "Actualiza la página para agregar el comentario.";
+  const message = getOptionalString(formData, "message");
+  if (!message) return "Escribe un comentario antes de guardarlo.";
 
   const authorName =
     getOptionalString(formData, "authorName") ??
@@ -612,15 +515,14 @@ export async function addSupportComment(
     });
 
   if (!request) {
-    throw new Error(
-      "La solicitud seleccionada no existe.",
-    );
+    return "La solicitud seleccionada no existe.";
   }
 
   await prisma.$transaction(
     async (transaction) => {
       await transaction.supportComment.create({
         data: {
+          id: submissionId,
           supportRequestId: requestId,
           authorName,
           authorType: user.role,
@@ -647,7 +549,11 @@ export async function addSupportComment(
         },
       });
     },
-  );
+  ).catch(async (error) => {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) throw error;
+    const saved = await prisma.supportComment.count({ where: { id: submissionId, supportRequestId: requestId } });
+    if (!saved) throw error;
+  });
 
   revalidatePath("/");
   revalidatePath("/solicitudes");
@@ -711,7 +617,10 @@ export async function recoverSupportReply(requestId: string, logId: string) {
   const end = text.lastIndexOf("\n\nEstado de la solicitud:");
   if (start < 0 || end <= start + 2) return null;
 
+  const prefix = "support-reply-" + requestId + "-";
+  const originalId = logId.startsWith(prefix) ? logId.slice(prefix.length) : "";
   return {
+    attemptId: validAttemptId.test(originalId) ? originalId : undefined,
     recipient: metadata.recipientEmail,
     status: metadata.status,
     body: maskMailCredentials(text.slice(start + 2, end)),
@@ -749,7 +658,7 @@ export async function sendSupportReply(
   const message = getOptionalString(formData, "message");
   const status = getOptionalString(formData, "status") as SupportStatus | null;
 
-  if (!attemptId || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(attemptId)) {
+  if (!attemptId || !validAttemptId.test(attemptId)) {
     return { status: "error", message: "El formulario debe actualizarse. Copia la respuesta antes de recargar la solicitud." };
   }
   if (!recipient || recipient.length > 254 || !/^[^\s@<>,;:"\\]+@[^\s@<>,;:"\\]+\.[a-z]{2,}$/i.test(recipient)) {
@@ -826,7 +735,7 @@ export async function sendSupportReply(
       if (previous?.action !== "SUPPORT_REPLY_FAILED") return { ...replyUncertain, attemptId };
 
       const retried = await prisma.activityLog.updateMany({
-        where: { id: logId, action: "SUPPORT_REPLY_FAILED" },
+        where: { id: logId, action: "SUPPORT_REPLY_FAILED", userId: user.id, clientId: request.clientId },
         data: {
           userId: user.id,
           clientId: request.clientId,
@@ -972,7 +881,7 @@ export async function sendSupportReply(
 
 export async function deleteSupportRequest(
   requestId: string,
-) {
+): Promise<never> {
   const user = await requireAdmin();
 
   const request =

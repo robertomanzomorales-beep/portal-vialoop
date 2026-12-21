@@ -12,8 +12,8 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 30px;
-  margin-bottom: 30px;
+  gap: 16px;
+  margin-bottom: 20px;
 }
 
 .headerActions,
@@ -133,21 +133,30 @@
 .summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 18px;
+  overflow: hidden;
   margin-bottom: 18px;
-}
-
-.summary article {
   border: 1px solid var(--portal-border);
   border-radius: var(--portal-radius-lg);
-  background: var(--portal-surface);
-  padding: 22px;
-  box-shadow: var(--portal-shadow-sm);
+  background: var(--portal-border);
+  gap: 1px;
 }
 
-.summary article.alertCard {
-  border-color: var(--portal-danger-border);
-  background: var(--portal-danger-soft);
+.summary a {
+  color: inherit;
+  min-width: 0;
+  text-decoration: none;
+  padding: 16px 18px;
+  background: var(--portal-surface);
+}
+
+.summary a:hover,
+.summary a:focus-visible {
+  background: var(--portal-accent-soft);
+  outline-offset: -2px;
+}
+
+.alertCard strong {
+  color: var(--portal-danger);
 }
 
 .summary span {
@@ -159,8 +168,8 @@
 
 .summary strong {
   display: block;
-  margin: 12px 0 8px;
-  font-size: var(--portal-font-metric);
+  margin: 8px 0 4px;
+  font-size: clamp(19px, 1.7vw, 27px);
   font-variant-numeric: tabular-nums;
   font-weight: var(--portal-weight-value);
   letter-spacing: -0.035em;
@@ -185,8 +194,7 @@
   display: flex;
   gap: 8px;
   margin-bottom: 18px;
-  overflow-x: auto;
-  padding-bottom: 3px;
+  flex-wrap: wrap;
 }
 
 .filterButton {
@@ -243,6 +251,10 @@
   gap: 14px;
   padding: 24px;
   border-bottom: 1px solid var(--portal-border);
+}
+
+.panelHeader form {
+  width: min(100%, 560px);
 }
 
 .panelHeader h2 {
@@ -424,21 +436,18 @@
   line-height: 1.6;
 }
 
-.modalBackdrop {
-  position: fixed;
-  z-index: 1000;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  overflow-y: auto;
+.modal::backdrop {
   background: var(--portal-overlay);
-  padding: 24px;
-  backdrop-filter: blur(4px);
 }
 
 .modal {
-  width: min(720px, 100%);
-  max-height: calc(100vh - 48px);
+  margin: auto;
+  color: var(--portal-text);
+  width: min(700px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
   overflow-y: auto;
   border: 1px solid var(--portal-border);
   border-radius: 16px;
@@ -650,7 +659,11 @@
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  padding-top: 3px;
+  position: sticky;
+  bottom: -14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--portal-border);
+  background: var(--portal-surface);
 }
 
 .cancelModalButton,
@@ -1005,6 +1018,29 @@
   white-space: normal;
 }
 
+.documentChoices {
+  display: flex;
+  gap: 6px;
+}
+
+.documentChoices button {
+  flex: 1;
+  min-height: 36px;
+  font: inherit;
+  background: var(--portal-surface);
+  border: 1px solid var(--portal-border);
+  border-radius: 8px;
+  color: var(--portal-text);
+  cursor: pointer;
+}
+
+.documentChoices button[aria-pressed="true"] {
+  background: var(--portal-accent-soft);
+  border-color: var(--portal-accent-border);
+  color: var(--portal-accent);
+  font-weight: var(--portal-weight-heading);
+}
+
 .emailCard {
   min-width: 0;
   white-space: normal;
@@ -1229,36 +1265,76 @@
     flex-direction: column;
   }
 
-  .headerActions {
-    width: 100%;
-    flex-direction: column;
-  }
-
-  .secondaryButton {
+  .headerActions,
+  .table .actions {
+    flex-wrap: wrap;
     width: 100%;
   }
 
-  .summary {
-    grid-template-columns: 1fr;
+  .secondaryButton,
+  .table .actions > form,
+  .table .actions > button,
+  .table .actions > a {
+    flex: 1 1 118px;
+    min-width: 0;
+    padding-inline: 6px;
+    white-space: normal;
+    text-align: center;
   }
 
-  .filters {
-    margin-right: -18px;
+  .table .actions > form {
+    padding: 0;
   }
 
-  .modalBackdrop {
-    align-items: flex-start;
+  .table .actions > form button {
+    width: 100%;
+    white-space: normal;
+    padding-inline: 6px;
+  }
+
+  .summary a,
+  .panelHeader {
     padding: 12px;
   }
 
+  .summary strong {
+    font-size: clamp(15px, 4.25vw, 20px);
+    overflow-wrap: anywhere;
+  }
+
+  .filters {
+    gap: 6px;
+  }
+
+  .filterButton {
+    flex: 1 1 120px;
+    justify-content: space-between;
+    padding: 6px 8px;
+  }
+
   .modal {
-    max-height: none;
-    padding: 21px;
+    padding: 16px;
+  }
+
+  .emailManagerPanel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .emailCardHeader {
+    flex-wrap: wrap;
+  }
+
+  .emailFormGrid label,
+  .emailFormGrid input,
+  .emailFormGrid select,
+  .formGrid input {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .paymentSummary,
   .formGrid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .fullWidth {
@@ -1266,12 +1342,13 @@
   }
 
   .modalFooter {
-    flex-direction: column-reverse;
+    bottom: -16px;
   }
 
   .cancelModalButton,
   .submitButton {
-    width: 100%;
+    flex: 1;
+    padding-inline: 6px;
   }
 
   .documentsPanel {
@@ -1286,7 +1363,7 @@
   }
 
   .emailFormGrid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .emailFullWidth {

@@ -519,6 +519,7 @@ export async function markManualChargeAsPaid(
     const paidAt = parseOptionalDate(text(formData, "paidAt") || today);
 
     if (!paidAt) throw new Error("Ingresa la fecha de pago.");
+    if (paidAt.toISOString().slice(0, 10) > today) throw new Error("La fecha del pago no puede ser futura.");
     await prisma.$transaction(async (transaction) => {
       await lockSaleCharge(transaction, chargeId);
       const charge = await transaction.manualCharge.findUnique({

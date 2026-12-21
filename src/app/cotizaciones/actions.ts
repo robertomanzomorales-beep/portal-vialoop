@@ -572,11 +572,11 @@ export async function createAndSendQuotation(
     }
     if (existingQuotation?.flowPaymentId) {
       const replaced = await tx.payment.updateMany({
-        where: { id: existingQuotation.flowPaymentId, status: { in: ["PENDING", "OVERDUE"] } },
+        where: { id: existingQuotation.flowPaymentId, clientId: existingQuotation.clientId, status: { in: ["PENDING", "OVERDUE"] } },
         data: { status: "CANCELLED", notes: "Cobro reemplazado al reenviar " + number + "." },
       });
       if (!replaced.count && await tx.payment.findFirst({
-        where: { id: existingQuotation.flowPaymentId, status: "PAID" },
+        where: { id: existingQuotation.flowPaymentId, clientId: existingQuotation.clientId, status: "PAID" },
       })) throw new Error("La cotización ya fue pagada.");
     }
 
@@ -741,6 +741,7 @@ export async function createAndSendQuotation(
 
 export async function acceptQuotation(
   quotationId: string,
+  version?: string,
 ): Promise<AcceptQuotationResult> {
   const user = await requireUser();
   const quotationLog = await prisma.activityLog.findFirst({
@@ -760,6 +761,9 @@ export async function acceptQuotation(
     };
   }
 
+  if (version !== undefined && version !== (quotation.deliveryAttemptAt ?? "")) {
+    return { ok: false, message: "El folio cambió en otra ventana. Actualiza la página para revisar la versión vigente." };
+  }
   if (deliveryInProgress(quotation) || accepting(quotationLog)) {
     return { ok: false, message: "Ya se está procesando esta cotización. Espera a que termine." };
   }
@@ -1150,6 +1154,7 @@ function removeQuotationFromProspect(
 
 export async function deleteQuotation(
   quotationId: string,
+  version?: string,
 ): Promise<DeleteQuotationResult> {
   const user = await requireUser();
 
@@ -1181,6 +1186,9 @@ export async function deleteQuotation(
     };
   }
 
+  if (version !== undefined && version !== (quotation.deliveryAttemptAt ?? "")) {
+    return { ok: false, message: "El folio cambió en otra ventana. Actualiza la página para revisar la versión vigente." };
+  }
   if (deliveryInProgress(quotation) || accepting(quotationLog)) {
     return { ok: false, message: "El folio está en proceso. Espera a que termine antes de eliminarlo." };
   }

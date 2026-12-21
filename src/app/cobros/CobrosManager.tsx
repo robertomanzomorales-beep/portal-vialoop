@@ -308,7 +308,7 @@ function ChargeDialog({
             <>
               <label className={styles.field}>
                 <span>Fecha del pago</span>
-                <input type="date" name="paidAt" value={paidAt} onChange={(event) => setPaidAt(event.target.value)} required />
+                <input type="date" name="paidAt" max={today()} value={paidAt} onChange={(event) => setPaidAt(event.target.value)} required />
               </label>
               <label className={styles.field}>
                 <span>N.º de operación</span>
@@ -317,7 +317,9 @@ function ChargeDialog({
             </>
           )}
           {!done && kind === "cancel" && (
-            <p className={styles.fullWidth}>El monto volverá a estar disponible para cobrar en la venta.</p>
+            <p className={styles.fullWidth}>{charge.open
+              ? "El monto volverá a estar disponible para cobrar en la venta."
+              : "Se cerrará la solicitud de cobro sin registrar un pago."}</p>
           )}
           {!done && kind === "verify" && (
             <p className={styles.fullWidth}>Se consultará el estado del pago sin enviar otro correo.</p>
@@ -360,23 +362,23 @@ function normalize(value: string) {
 }
 
 export default function CobrosManager({
-  sales, charges, saleId, saleNumber,
+  sales, charges, saleId, saleNumber, saleLink,
 }: {
   sales: ChargeSaleOption[];
   charges: ChargeListItem[];
   saleId?: string;
   saleNumber?: number;
+  saleLink: string;
 }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [operation, setOperation] = useState<ChargeOperation | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
-  const options = saleId ? sales.filter((sale) => sale.id === saleId) : sales;
   const search = normalize(query.trim());
   const filtered = charges.filter((charge) => {
-    if (saleId && charge.saleId !== saleId) return false;
     if (filter === "open" && !charge.open) return false;
     if (filter === "paid" && charge.status !== "PAID") return false;
+    if (filter === "cancelled" && charge.status !== "CANCELLED") return false;
     if (filter === "review" && (["PAID", "CANCELLED"].includes(charge.status) ||
        (charge.open && charge.emailStatus === "SENT"))) return false;
     return !search || normalize([
@@ -417,15 +419,15 @@ export default function CobrosManager({
           <h2>{saleId ? `Cobros de la venta #${saleNumber}` : "Historial de cobros"}</h2>
           {saleId && <Link className={styles.textLink} href="/cobros">Ver todos los cobros</Link>}
         </div>
-        <button className={styles.primaryButton} disabled={!options.length} onClick={() => setModalOpen(true)} type="button">
+        <button className={styles.primaryButton} disabled={!sales.length} onClick={() => setModalOpen(true)} type="button">
           Nuevo cobro
         </button>
       </div>
 
-      {!options.length && (
+      {!sales.length && (
         <div className={styles.infoBanner}>
-          El saldo está pagado o ya tiene una solicitud abierta.{" "}
-          <Link className={styles.textLink} href="/ventas">Ver ventas</Link>
+          {saleId ? "Esta venta no tiene saldo disponible para otro cobro." : "No hay ventas con saldo disponible para cobrar."}{" "}
+          <Link className={styles.textLink} href={saleLink}>{saleId ? "Ver venta" : "Ver ventas"}</Link>
         </div>
       )}
       {charges.length > 0 && (
@@ -437,14 +439,15 @@ export default function CobrosManager({
             <option value="open">Por cobrar</option>
             <option value="paid">Pagados</option>
             <option value="review">Requieren revisión</option>
+            <option value="cancelled">Cancelados</option>
           </select>
+          {(query || filter !== "all") && <button type="button" className={styles.textButton} onClick={clearFilters}>Limpiar filtros</button>}
           <span aria-live="polite">{filtered.length} {filtered.length === 1 ? "resultado" : "resultados"}</span>
         </div>
       )}
       {!filtered.length ? (
         <div className={styles.emptyState}>
           <strong>{query || filter !== "all" ? "Sin coincidencias" : "Sin cobros registrados"}</strong>
-          {(query || filter !== "all") && <button type="button" className={styles.textButton} onClick={clearFilters}>Limpiar filtros</button>}
         </div>
       ) : (
         <div className={styles.tableWrap}>
@@ -534,7 +537,7 @@ export default function CobrosManager({
           </table>
         </div>
       )}
-      {modalOpen && <NewChargeModal onClose={() => setModalOpen(false)} onLocate={locateCharge} sales={options} />}
+      {modalOpen && <NewChargeModal onClose={() => setModalOpen(false)} onLocate={locateCharge} sales={sales} />}
       {operation && <ChargeDialog operation={operation} onClose={() => setOperation(null)} />}
     </>
   );

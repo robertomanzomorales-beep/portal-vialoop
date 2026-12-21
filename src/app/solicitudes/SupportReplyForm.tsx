@@ -33,14 +33,16 @@ export default function SupportReplyForm({
   const [draft, setDraft] = useState("");
   const [reply, formAction, pending] = useActionState(
     async (previous: SupportReplyState, formData: FormData): Promise<SupportReplyState> => {
+      if (previous.status === "sent" && formData.get("attemptId") !== previous.attemptId) return previous;
       if (previous.status === "sentPendingHistory") return previous;
-      if (formData.get("recover") && failedId && !draft && previous.status === "idle") {
+      if (formData.get("recover")) {
+        if (!failedId || draft || previous.status !== "idle") return previous;
         const saved = await recoverSupportReply(requestId, failedId).catch(() => null);
         if (!saved) return { ...previous, message: "El borrador ya no está disponible. Consulta el historial." };
         setRecipient(saved.recipient);
         setDraft(saved.body);
         setRequestStatus(saved.status);
-        return { ...previous, message: "Borrador recuperado. Revisa el contenido y el destinatario antes de enviar." };
+        return { ...previous, attemptId: saved.attemptId || initialAttemptId, message: "Borrador recuperado. Revisa el contenido y el destinatario antes de enviar." };
       }
 
       const attemptId = previous.attemptId || initialAttemptId;
@@ -91,6 +93,7 @@ export default function SupportReplyForm({
       <label className={styles.field}>
         <span>Destinatario *</span>
         <input
+          maxLength={254}
           name="recipientEmail"
           type="email"
           required

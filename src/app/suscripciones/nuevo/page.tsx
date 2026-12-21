@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createSubscription } from "../actions";
 import SubscriptionForm from "../SubscriptionForm";
@@ -31,6 +32,7 @@ function formatDateInput(
 export default async function NewSubscriptionPage({
   searchParams,
 }: NewSubscriptionPageProps) {
+  await requireUser();
   const resolvedSearchParams =
     await searchParams;
 

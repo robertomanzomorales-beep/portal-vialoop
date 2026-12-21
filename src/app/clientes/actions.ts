@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { Prisma, type RenewalType } from "@/generated/prisma/client";
-import { openRenewals, serviceLabels } from "./client-view";
+import { directoryQuery, openRenewals, serviceLabels } from "./client-view";
 import {
   requireAdmin,
   requireUser,
@@ -88,7 +88,13 @@ function getRequiredString(formData: FormData, field: string) {
   const value = getOptionalString(formData, field);
 
   if (!value) {
-    throw new ClientInputError(`El campo ${field} es obligatorio.`);
+    const fieldLabels: Record<string, string> = {
+      businessName: "razón social", serviceType: "tipo de servicio",
+      serviceName: "servicio contratado", operationTargetDate: "fecha objetivo",
+      requirements: "requisitos", recipient: "destinatario", subject: "asunto",
+      productName: "producto", welcomeMessage: "mensaje de bienvenida",
+    };
+    throw new ClientInputError(`Completa el campo «${fieldLabels[field] ?? field}».`);
   }
 
   return value;
@@ -103,8 +109,8 @@ function getOptionalDate(formData: FormData, field: string) {
 
   const date = new Date(value + "T12:00:00Z");
 
-  if (Number.isNaN(date.getTime())) {
-    throw new ClientInputError(`La fecha ingresada en ${field} no es válida.`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    throw new ClientInputError("Revisa la fecha de vencimiento ingresada.");
   }
 
   return date;
@@ -149,7 +155,7 @@ function validDateKey(value: string | null) {
   }
 
   const parsed = new Date(`${value}T12:00:00.000Z`);
-  return Number.isNaN(parsed.getTime()) ? null : value;
+  return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value ? null : value;
 }
 
 async function getClientOperationInput(
@@ -650,15 +656,17 @@ async function editClient(
   const renewalAmount = getOptionalAmount(formData, "renewalAmount");
   const renewalType = getOptionalString(formData, "renewalType") || "HOSTING";
   const renewalStatus = getOptionalString(formData, "renewalStatus") || "UPCOMING";
-  const conflictPath = `/clientes/${clientId}?resultado=ciclo-modificado`;
+  if (!renewalDueDate && (renewalId || renewalAmount !== null ||
+    getOptionalString(formData, "renewalDescription") || getOptionalString(formData, "renewalNotes"))) {
+    throw new ClientInputError("Indica la fecha de vencimiento para guardar la renovación.");
+  }
   if (
     !Object.hasOwn(serviceLabels, renewalType) ||
     (renewalType === "SUBSCRIPTION" && !renewalId) ||
     (renewalStatus !== "UPCOMING" && renewalStatus !== "EXPIRED" &&
-      renewalStatus !== "NOTIFIED" && renewalStatus !== "CANCELLED") ||
-    ((renewalId || renewalAmount !== null) && !renewalDueDate)
+      renewalStatus !== "NOTIFIED" && renewalStatus !== "CANCELLED")
   ) {
-    redirect(conflictPath);
+    throw new ClientInputError("La renovación cambió durante la edición. Abre la ficha para consultar la versión vigente.", clientId);
   }
   const type = renewalType as RenewalType;
   const scheduledDate = renewalStatus === "CANCELLED" ? undefined : renewalDueDate ?? undefined;
@@ -763,7 +771,7 @@ async function editClient(
         select: { amount: true, dueDate: true, updatedAt: true },
       });
       if (!previous || previous.updatedAt.toISOString() !== getOptionalString(formData, "renewalVersion")) {
-        redirect(conflictPath);
+        throw new ClientInputError("La renovación cambió durante la edición. Abre la ficha para consultar la versión vigente.", clientId);
       }
       const billingChanged =
         Number(previous.amount) !== Number(renewalAmount) ||
@@ -778,7 +786,9 @@ async function editClient(
           },
           select: { id: true },
         });
-        if (payment) redirect(`/clientes/${clientId}?resultado=cobro-vigente`);
+        if (payment) {
+          throw new ClientInputError("Hay un cobro asociado. Revisa Pagos antes de cambiar la fecha, el monto o el estado.", clientId);
+        }
       }
     }
 
@@ -883,7 +893,7 @@ async function editClient(
           },
           select: { id: true },
         });
-        if (duplicate) redirect(conflictPath);
+        if (duplicate) throw new ClientInputError("Ya existe una renovación abierta para este servicio. Revisa la ficha antes de crear otra.", clientId);
         await transaction.renewal.create({ data: renewalData });
       }
     }
@@ -896,7 +906,8 @@ async function editClient(
   revalidatePath("/renovaciones");
   revalidatePath("/seguimiento");
 
-  redirect(`/clientes/${clientId}`);
+  const query = new URLSearchParams(getOptionalString(formData, "directoryQuery") ?? "");
+  redirect(`/clientes/${clientId}${directoryQuery(Object.fromEntries(query))}`);
 }
 
 export async function deleteClient(

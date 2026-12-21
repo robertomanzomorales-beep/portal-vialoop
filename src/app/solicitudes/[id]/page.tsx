@@ -1,3 +1,4 @@
+import RequestForm from "../RequestForm";
 import { formatDate, formatDateTime, getPriorityClass, getPriorityLabel, getStatusClass, getStatusLabel } from "../request-view";
 import MailReader from "@/app/hosting/correos/MailReader";
 import ClientProjectSelector from "../nuevo/ClientProjectSelector";
@@ -200,6 +201,7 @@ export default async function SupportRequestDetailPage({
   const commentAction =
     addSupportComment.bind(
       null,
+      randomUUID(),
       request.id,
     );
 
@@ -254,14 +256,14 @@ export default async function SupportRequestDetailPage({
       </header>
 
       {resolvedSearchParams.resultado === "cambio-reciente" && (
-        <p role="alert" className={styles.replyAttention}>
+        <p role="alert" className={styles.replyFeedback + " " + styles.replyAttention}>
           La solicitud cambió mientras la editabas. Revisa la versión actual antes de volver a guardar.
         </p>
       )}
 
       {resolvedSearchParams.resultado ===
         "actualizada" && (
-        <div className={styles.successMessage}>
+        <div role="status" className={styles.successMessage}>
           La solicitud fue actualizada y el cambio quedó
           registrado en el historial.
         </div>
@@ -269,21 +271,21 @@ export default async function SupportRequestDetailPage({
 
       {resolvedSearchParams.resultado ===
         "creada" && (
-        <div className={styles.successMessage}>
+        <div role="status" className={styles.successMessage}>
           La solicitud fue creada correctamente.
         </div>
       )}
 
       {resolvedSearchParams.resultado ===
         "comentario" && (
-        <div className={styles.successMessage}>
+        <div role="status" className={styles.successMessage}>
           El comentario fue agregado correctamente.
         </div>
       )}
 
       {resolvedSearchParams.resultado ===
         "respuesta-enviada" && (
-        <div className={styles.successMessage}>
+        <div role="status" className={styles.successMessage}>
           La respuesta fue enviada desde Soporte Hosting Vialoop y el estado quedó actualizado.
         </div>
       )}
@@ -409,7 +411,7 @@ export default async function SupportRequestDetailPage({
               </div>
             </section>
 
-            <form action={updateAction} key={request.updatedAt.toISOString()}>
+            <RequestForm action={updateAction} key={request.updatedAt.toISOString()}>
               <input type="hidden" name="version" value={request.updatedAt.toISOString()} />
               <section className={styles.formSection}>
                 <div className={styles.sectionHeader}>
@@ -581,7 +583,7 @@ export default async function SupportRequestDetailPage({
                   Guardar cambios
                 </button>
               </footer>
-            </form>
+            </RequestForm>
           </section>
         </div>
 
@@ -621,7 +623,8 @@ export default async function SupportRequestDetailPage({
               </div>
             </div>
 
-            <form
+            <RequestForm
+              key={request._count.comments}
               action={commentAction}
               className={styles.commentForm}
             >
@@ -666,7 +669,7 @@ export default async function SupportRequestDetailPage({
               >
                 Agregar comentario
               </button>
-            </form>
+            </RequestForm>
           </section>
 
           <section className={styles.panel} id="historial">

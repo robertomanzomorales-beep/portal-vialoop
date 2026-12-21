@@ -6,6 +6,7 @@ import {
   useActionState,
   useEffect,
   useMemo,
+  useOptimistic,
   useState,
   useTransition,
 } from "react";
@@ -92,11 +93,14 @@ export default function ClientOperationBoard({
     initialState,
   );
   const [isPending, startTransition] = useTransition();
-  const [pendingId, setPendingId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState("");
-  const [statusOverrides, setStatusOverrides] = useState<
-    Record<string, ScheduledTaskStatus>
-  >({});
+  const [feedback, setFeedback] = useState<{ taskId: string; ok: boolean; message: string } | null>(null);
+  const [optimisticTasks, changeStage] = useOptimistic(
+    tasks,
+    (current, update: { taskId: string; status: ScheduledTaskStatus }) =>
+      current.map((task) => task.id === update.taskId
+        ? { ...task, metadata: { ...task.metadata, status: update.status } }
+        : task),
+  );
 
   useEffect(() => {
     if (startState.ok) {
@@ -105,43 +109,22 @@ export default function ClientOperationBoard({
   }, [router, startState.ok]);
 
   const summary = useMemo(
-    () => getClientOperationSummary(tasks, today),
-    [tasks, today],
+    () => getClientOperationSummary(optimisticTasks, today),
+    [optimisticTasks, today],
   );
   const operationHealth = health(summary);
 
   function changeStatus(taskId: string, nextStatus: ScheduledTaskStatus) {
-    const task = tasks.find((item) => item.id === taskId);
-    const previousStatus =
-      statusOverrides[taskId] ?? task?.metadata.status ?? "PENDING";
-    setStatusOverrides((current) => ({
-      ...current,
-      [taskId]: nextStatus,
-    }));
-    setPendingId(taskId);
-    setFeedback("");
-
+    if (isPending) return;
+    setFeedback(null);
     startTransition(async () => {
+      changeStage({ taskId, status: nextStatus });
       try {
         const result = await setTaskStatus(taskId, nextStatus);
-        setFeedback(result.message);
-
-        if (result.ok) {
-          router.refresh();
-        } else {
-          setStatusOverrides((current) => ({
-            ...current,
-            [taskId]: previousStatus,
-          }));
-        }
+        setFeedback({ taskId, ok: result.ok, message: result.message });
+        if (result.ok) router.refresh();
       } catch {
-        setStatusOverrides((current) => ({
-          ...current,
-          [taskId]: previousStatus,
-        }));
-        setFeedback("No fue posible actualizar la etapa.");
-      } finally {
-        setPendingId(null);
+        setFeedback({ taskId, ok: false, message: "No fue posible confirmar el cambio de estado." });
       }
     });
   }
@@ -150,10 +133,9 @@ export default function ClientOperationBoard({
     return (
       <section className={styles.operationBoardEmpty}>
         <div>
-          <span className={styles.eyebrow}>Control operativo</span>
-          <h2>Activa un flujo de implementación</h2>
+          <h2>Iniciar implementación</h2>
           <p>
-            Indica el responsable y la fecha de entrega para crear las tareas del servicio.
+            Define el servicio, el responsable y la fecha de entrega para programar las etapas.
           </p>
         </div>
 
@@ -199,6 +181,7 @@ export default function ClientOperationBoard({
           </label>
           {startState.message ? (
             <p
+              role={startState.ok ? "status" : "alert"}
               className={
                 startState.ok
                   ? styles.operationFeedbackSuccess
@@ -220,7 +203,6 @@ export default function ClientOperationBoard({
     <section className={styles.operationBoard}>
       <header className={styles.operationBoardHeader}>
         <div>
-          <span className={styles.eyebrow}>Control operativo</span>
           <h2>{summary.serviceName}</h2>
           <p>
             {summary.serviceType} · Responsable actual: {summary.responsible}
@@ -240,8 +222,8 @@ export default function ClientOperationBoard({
       </div>
 
       <div className={styles.operationStageList}>
-        {tasks.map((task) => {
-          const status = statusOverrides[task.id] ?? task.metadata.status;
+        {optimisticTasks.map((task) => {
+          const status = task.metadata.status;
           const overdue = status !== "COMPLETED" && task.metadata.dueDate < today;
 
           return (
@@ -253,6 +235,12 @@ export default function ClientOperationBoard({
               <div className={styles.operationStageMain}>
                 <strong>{task.metadata.title}</strong>
                 <small>{task.metadata.notes}</small>
+                {feedback?.taskId === task.id && (
+                  <span role={feedback.ok ? "status" : "alert"}
+                    className={feedback.ok ? styles.operationFeedbackSuccess : styles.operationFeedbackError}>
+                    {feedback.message}
+                  </span>
+                )}
               </div>
               <div className={overdue ? styles.operationStageLate : styles.operationStageDate}>
                 <span>{overdue ? "Atrasada" : "Fecha límite"}</span>
@@ -262,7 +250,7 @@ export default function ClientOperationBoard({
                 <span className={styles.srOnly}>Estado de {task.metadata.title}</span>
                 <select
                   aria-label={`Estado de ${task.metadata.title}`}
-                  disabled={isPending && pendingId === task.id}
+                  disabled={isPending}
                   onChange={(event) =>
                     changeStatus(
                       task.id,
@@ -288,7 +276,6 @@ export default function ClientOperationBoard({
           <strong>Etapa actual: {summary.currentTitle}</strong>
           <span>
             {summary.completed} de {summary.total} hitos completados
-            {feedback ? ` · ${feedback}` : ""}
           </span>
         </div>
         <Link className={styles.secondaryButton} href="#task-editor">

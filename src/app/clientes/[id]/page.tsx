@@ -85,7 +85,7 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
             <Link href={`/solicitudes/nuevo?cliente=${id}`}>Crear solicitud</Link>
             <Link href={`${tab("tareas")}#task-editor`}>Programar tarea</Link>
             <Link href={`/suscripciones/nuevo?cliente=${id}`}>Asignar plan</Link>
-            {view !== "ficha" && <Link href={`${ficha}/editar`}>Editar ficha</Link>}
+            {view !== "ficha" && <Link href={`${ficha}/editar${directoryQuery(filters)}`}>Editar ficha</Link>}
             {user.role === "ADMIN" && (
               <DeleteClientButton clientId={client.id} clientName={client.businessName} />
             )}
@@ -104,7 +104,7 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
         </Link>
       </nav>
 
-      {view === "ficha" && <ClientProfile client={client} service={service} result={resultado} />}
+      {view === "ficha" && <ClientProfile directory={directoryQuery(filters)} client={client} service={service} result={resultado} />}
       {view === "correos" && (
         <div className={styles.clientPanels}>
           <ClientWelcome

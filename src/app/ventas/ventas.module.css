@@ -928,6 +928,10 @@
   padding-top: 18px;
 }
 
+.formActions .deleteButton {
+  order: -1;
+}
+
 .formActionGroup {
   align-items: center;
   display: flex;

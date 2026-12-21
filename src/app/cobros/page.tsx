@@ -1,4 +1,5 @@
 import { requireUser } from "@/lib/auth";
+import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { chargeBalances } from "./balance";
 import CobrosManager, { type ChargeListItem, type ChargeSaleOption } from "./CobrosManager";
@@ -19,7 +20,9 @@ export default async function ChargesPage({
   await requireUser();
   const { venta } = await searchParams;
   const sales = await prisma.sale.findMany({
-    where: { OR: [{ status: "ACTIVE" }, { manualCharges: { some: {} } }] },
+    where: venta ? { id: typeof venta === "string" ? venta : "" } : {
+      OR: [{ status: "ACTIVE" }, { manualCharges: { some: {} } }],
+    },
     orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }],
     select: {
       id: true, saleDate: true, number: true, service: true, status: true, netAmount: true,
@@ -91,39 +94,55 @@ export default async function ChargesPage({
   }
   charges.sort((a, b) => b.number - a.number);
   const selectedSale = sales.find((sale) => sale.id === venta);
+  const saleLink = selectedSale
+    ? `/ventas?periodo=${selectedSale.saleDate.toISOString().slice(0, 7)}#venta-${selectedSale.id}`
+    : "/ventas";
 
   return (
     <main className={styles.content}>
       <header className={styles.pageHeader}>
         <h1>Cobros</h1>
-        <p>Solicitudes de pago por transferencia y Flow vinculadas a ventas.</p>
+        {selectedSale ? (
+          <Link className={styles.saleLink} href={saleLink}>
+            Venta #{selectedSale.number} · {selectedSale.client.tradeName || selectedSale.client.businessName} · {selectedSale.service}
+          </Link>
+        ) : <p>Solicitudes de pago por transferencia y Flow vinculadas a ventas.</p>}
       </header>
-      <section className={styles.metrics} aria-label="Resumen de cobros">
-        <article>
-          <span>Cobros abiertos</span>
-          <strong>{currency.format(openAmount)}</strong>
-          <small>{openCount === 1 ? "1 solicitud pendiente" : `${openCount} solicitudes pendientes`}</small>
-        </article>
-        <article>
-          <span>Cobros pagados</span>
-          <strong>{currency.format(paidAmount)}</strong>
-          <small>{paidCount === 1 ? "1 cobro confirmado" : `${paidCount} cobros confirmados`}</small>
-        </article>
-        <article>
-          <span>Ventas disponibles</span>
-          <strong>{saleOptions.length}</strong>
-          <small>Con saldo por solicitar</small>
-        </article>
-      </section>
-      <section className={styles.listPanel}>
-        <CobrosManager
-          key={selectedSale?.id}
-          charges={charges}
-          sales={saleOptions}
-          saleId={selectedSale?.id}
-          saleNumber={selectedSale?.number}
-        />
-      </section>
+      {venta && !selectedSale ? (
+        <div className={styles.infoBanner}>
+          No se encontró la venta indicada. <Link href="/cobros">Ver todos los cobros</Link>
+        </div>
+      ) : (
+        <>
+          <section className={styles.metrics} aria-label="Resumen de cobros">
+            <article>
+              <span>Cobros abiertos</span>
+              <strong>{currency.format(openAmount)}</strong>
+              <small>{openCount === 1 ? "1 solicitud pendiente" : `${openCount} solicitudes pendientes`}</small>
+            </article>
+            <article>
+              <span>Cobros pagados</span>
+              <strong>{currency.format(paidAmount)}</strong>
+              <small>{paidCount === 1 ? "1 cobro confirmado" : `${paidCount} cobros confirmados`}</small>
+            </article>
+            <article>
+              <span>{selectedSale ? "Disponible para cobrar" : "Ventas disponibles"}</span>
+              <strong>{selectedSale ? saleOptions[0]?.formattedBalance ?? currency.format(0) : saleOptions.length}</strong>
+              <small>{selectedSale ? "Saldo sin solicitar" : "Con saldo por solicitar"}</small>
+            </article>
+          </section>
+          <section className={styles.listPanel}>
+            <CobrosManager
+              key={selectedSale?.id}
+              charges={charges}
+              sales={saleOptions}
+              saleId={selectedSale?.id}
+              saleNumber={selectedSale?.number}
+              saleLink={saleLink}
+            />
+          </section>
+        </>
+      )}
     </main>
   );
 }

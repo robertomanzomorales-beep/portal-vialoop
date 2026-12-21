@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import RequestForm from "../RequestForm";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { createSupportRequest } from "../actions";
@@ -24,7 +26,6 @@ export default async function NewSupportRequestPage({
           id: true,
           businessName: true,
           tradeName: true,
-          email: true,
         },
     }),
 
@@ -57,6 +58,9 @@ export default async function NewSupportRequestPage({
     }),
   ]);
 
+  const selectedClient = clients.find((client) => client.id === cliente);
+  const back = selectedClient ? "/clientes/" + selectedClient.id + "?vista=solicitudes" : "/solicitudes";
+
   return (
     <main
       className={styles.page}
@@ -78,8 +82,7 @@ export default async function NewSupportRequestPage({
           </h1>
 
           <p>
-            Registra el requerimiento directamente en la ficha del cliente.
-            El proyecto solo se asocia cuando realmente aporta contexto.
+            Al guardar podrás responder al cliente por correo desde la solicitud.
           </p>
         </div>
 
@@ -87,9 +90,9 @@ export default async function NewSupportRequestPage({
           className={
             styles.secondaryButton
           }
-          href="/solicitudes"
+          href={back}
         >
-          Volver a solicitudes
+          {selectedClient ? "Volver al cliente" : "Volver a solicitudes"}
         </Link>
       </header>
 
@@ -132,10 +135,8 @@ export default async function NewSupportRequestPage({
           </div>
         </section>
       ) : (
-        <form
-          action={
-            createSupportRequest
-          }
+        <RequestForm
+          action={createSupportRequest.bind(null, randomUUID())}
           className={
             styles.formPanel
           }
@@ -153,13 +154,6 @@ export default async function NewSupportRequestPage({
               <h2>
                 Cliente y proyecto
               </h2>
-
-              <p>
-                Selecciona la empresa
-                responsable y, cuando
-                corresponda, el
-                proyecto asociado.
-              </p>
             </div>
 
             <div
@@ -173,7 +167,7 @@ export default async function NewSupportRequestPage({
                   name: client.tradeName || client.businessName,
                 }))}
                 initialClientId={
-                  clients.some((client) => client.id === cliente) ? cliente! : ""
+                  selectedClient?.id ?? ""
                 }
                 projects={projects.map((project) => ({
                   id: project.id,
@@ -197,13 +191,6 @@ export default async function NewSupportRequestPage({
               <h2>
                 Detalle de la solicitud
               </h2>
-
-              <p>
-                Describe claramente el
-                requerimiento para
-                facilitar su revisión
-                y seguimiento.
-              </p>
             </div>
 
             <div
@@ -238,7 +225,7 @@ export default async function NewSupportRequestPage({
                   name="description"
                   placeholder="Explica qué necesita el cliente, qué debe modificarse y cualquier antecedente relevante."
                   required
-                  rows={7}
+                  rows={4}
                 />
               </label>
             </div>
@@ -257,14 +244,6 @@ export default async function NewSupportRequestPage({
               <h2>
                 Prioridad y plazo
               </h2>
-
-              <p>
-                Define el nivel de
-                atención y una fecha
-                estimada cuando exista
-                un compromiso de
-                entrega.
-              </p>
             </div>
 
             <div
@@ -334,14 +313,6 @@ export default async function NewSupportRequestPage({
               <h2>
                 Información interna
               </h2>
-
-              <p>
-                Estas observaciones son
-                de uso interno y no
-                corresponden a la
-                descripción pública de
-                la solicitud.
-              </p>
             </div>
 
             <label
@@ -356,7 +327,7 @@ export default async function NewSupportRequestPage({
               <textarea
                 name="internalNotes"
                 placeholder="Acuerdos comerciales, antecedentes técnicos, restricciones o instrucciones para el equipo."
-                rows={5}
+                rows={3}
               />
             </label>
           </section>
@@ -370,7 +341,7 @@ export default async function NewSupportRequestPage({
               className={
                 styles.secondaryButton
               }
-              href="/solicitudes"
+              href={back}
             >
               Cancelar
             </Link>
@@ -384,7 +355,7 @@ export default async function NewSupportRequestPage({
               Guardar solicitud
             </button>
           </footer>
-        </form>
+        </RequestForm>
       )}
     </main>
   );

@@ -81,6 +81,7 @@ export default function QuotationForm({
           ...previous,
           ok: false,
           deliveryUnconfirmed: true,
+          revisionKey: draftId.current,
           message: "Se interrumpió la conexión. Revisa el historial antes de reintentar para evitar un envío doble.",
         };
       }
@@ -101,6 +102,8 @@ export default function QuotationForm({
         : "El último envío falló. Corrige los datos y reintenta con el mismo folio."
     : "";
   const failure = state.message || previousFailure;
+  const pendingId = editQuotationId || (state.revisionKey ? "q-" + state.revisionKey : "");
+  const inactiveClient = initialQuotation && !clients.some(client => client.id === initialQuotation.clientId);
 
   // A reload after a failed first send must reopen the saved folio, even for duplicates.
   useEffect(() => {
@@ -110,11 +113,11 @@ export default function QuotationForm({
   }, [editing, router, state]);
 
   const [clientId, setClientId] =
-    useState(initialQuotation?.clientId ?? defaultClient?.id ?? "");
+    useState(inactiveClient ? "" : initialQuotation?.clientId ?? defaultClient?.id ?? "");
   const [contactName, setContactName] =
-    useState(initialQuotation?.contactName ?? defaultClient?.contactName ?? "");
+    useState(inactiveClient ? "" : initialQuotation?.contactName ?? defaultClient?.contactName ?? "");
   const [recipientEmail, setRecipientEmail] =
-    useState(recipientAddress(initialQuotation?.recipientEmail ?? defaultClient?.email ?? ""));
+    useState(inactiveClient ? "" : recipientAddress(initialQuotation?.recipientEmail ?? defaultClient?.email ?? ""));
   const [referenceName, setReferenceName] =
     useState(initialQuotation?.referenceName ?? initialQuotation?.projectName ?? "");
   const [projectName, setProjectName] =
@@ -253,7 +256,7 @@ export default function QuotationForm({
         <span>{state.message}</span>
         <div className={styles.historyActions}>
           <Link href={"/api/cotizaciones/" + state.quotationId + "/pdf"} target="_blank">Ver PDF</Link>
-          <Link href={"/cotizaciones?nueva=" + state.quotationId}>Nueva cotización</Link>
+          <Link href={"/cotizaciones?cliente=" + clientId + "&nueva=" + state.quotationId}>Nueva cotización</Link>
         </div>
       </section>
     );
@@ -262,6 +265,7 @@ export default function QuotationForm({
   return (
     <form
       action={formAction}
+      onReset={(event) => event.preventDefault()}
       className={styles.quotationForm}
       onSubmit={(event) => {
         if (pending || state.blocked) {
@@ -311,9 +315,16 @@ export default function QuotationForm({
           <div>
             <h2>Cliente y envío</h2>
             <p>
-              La cotización se enviará por correo con el PDF adjunto.
+              {inactiveClient && !clientId
+                ? "El cliente original ya no está activo. Selecciona un cliente para continuar."
+                : "La cotización se enviará por correo con el PDF adjunto."}
             </p>
           </div>
+          {selectedClient ? (
+            <Link className={styles.historyLink} href={"/clientes/" + selectedClient.id} target="_blank">Abrir ficha</Link>
+          ) : (
+            <Link className={styles.historyLink} href="/clientes/nuevo" target="_blank">Crear cliente</Link>
+          )}
         </div>
 
         <div className={styles.formGrid}>
@@ -358,8 +369,8 @@ export default function QuotationForm({
             />
           </label>
 
-          <label className={styles.field}>
-            <span>Correo de destino *</span>
+          <div className={styles.field}>
+            <label htmlFor="correo-destino">Correo de destino *</label>
             <input
               id="correo-destino"
               maxLength={254}
@@ -380,10 +391,17 @@ export default function QuotationForm({
             {selectedClient?.email && recipientEmail &&
               recipientAddress(selectedClient.email).toLowerCase() !== recipientEmail.toLowerCase() && (
                 <small className={styles.changedContact}>
-                  En la ficha figura {selectedClient.email}. El envío usará la dirección de este formulario.
+                  Se enviará al correo indicado.{" "}
+                  <button
+                    type="button"
+                    className={styles.restoreEmail}
+                    onClick={() => setRecipientEmail(recipientAddress(selectedClient.email))}
+                  >
+                    Usar {selectedClient.email} de la ficha
+                  </button>
                 </small>
               )}
-          </label>
+          </div>
 
           <label className={styles.field}>
             <span>Enviar de parte de *</span>
@@ -605,6 +623,7 @@ export default function QuotationForm({
               max="90"
               min="1"
               name="validDays"
+              required
               onChange={(event) => setValidDays(event.target.value)}
               type="number"
               value={validDays}
@@ -698,9 +717,13 @@ export default function QuotationForm({
                 <Link href={"/cotizaciones?editar=" + editQuotationId + "&revisar=" + state.revisionKey}>
                   Abrir versión actual
                 </Link>
-              ) : (
+              ) : deliveryUnconfirmed && pendingId ? (
+                <Link href={"/cotizaciones?folio=" + pendingId + "#cotizacion-" + pendingId} target="_blank">
+                  Comprobar envío
+                </Link>
+              ) : /destino|destinatario|dirección/i.test(failure) ? (
                 <a href="#correo-destino">Revisar destinatario</a>
-              )}
+              ) : null}
               {editQuotationId && (
                 <Link href={"/api/cotizaciones/" + editQuotationId + "/pdf"} target="_blank">
                   Abrir PDF
@@ -715,7 +738,7 @@ export default function QuotationForm({
           </span>
         )}
         {!state.blocked && <button
-          disabled={pending || clients.length === 0 || totals.net <= 0}
+          disabled={pending || clients.length === 0}
           type="submit"
         >
           {pending

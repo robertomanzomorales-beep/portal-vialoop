@@ -19,7 +19,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import { chargeBalances } from "../cobros/balance";
 import { getMonthlySalesGoal } from "@/lib/sales-goal";
-import { updateMonthlyGoal } from "./actions";
+import MonthlyGoalForm from "./MonthlyGoalForm";
 import MonthCloseControl from "./MonthCloseControl";
 import { pendingChargeWhere, saleInvoiceSummary, saleInvoiceSummarySelect } from "./invoice-summary";
 import styles from "./ventas.module.css";
@@ -507,14 +507,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
               ? "Meta mensual cumplida"
               : `${formatCurrency(remaining)} para alcanzar la meta`}
           </p>
-          <form action={updateMonthlyGoal} className={styles.periodForm} key={period}>
-            <input name="period" type="hidden" value={period} />
-            <label>
-              <span>Meta neta</span>
-              <input defaultValue={monthlyGoal} min="1" name="goal" required step="1" type="number" />
-            </label>
-            <button type="submit">Guardar meta</button>
-          </form>
+          <MonthlyGoalForm key={period} period={period} goal={monthlyGoal} />
         </div>
         <div className={styles.progressTrack}>
           <span

@@ -5,18 +5,16 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { serviceDay } from "@/lib/subscription-renewals";
 import RecordSearch, { searchKey } from "./RecordSearch";
-import {
-  cancelPayment,
-} from "./actions";
 import FlowPaymentButton from "./FlowPaymentButton";
 import PaymentEmailManager from "./PaymentEmailManager";
-import PaymentForm from "./PaymentForm";
+import PaymentForm, { CancelPaymentForm } from "./PaymentForm";
 import styles from "./pagos.module.css";
 
 type PaymentsPageProps = {
   searchParams: Promise<{
     filtro?: string;
     buscar?: string;
+    mes?: string;
     resultado?: string;
     correo?: string;
     cobro?: string;
@@ -31,12 +29,18 @@ const filterLabels = {
   vencidos: "Vencidos",
   pendientes: "Pendientes",
   pagados: "Pagados",
+  documentos: "Envíos por revisar",
   cancelados: "Cancelados",
   reembolsados: "Reembolsados",
   pruebas: "Pruebas",
 };
 
 type PaymentFilter = keyof typeof filterLabels;
+
+function documentStatus(status: string) {
+  if (status === "FAILED") return "Error de envío";
+  return status === "SENT" ? "Correo enviado" : "Por confirmar";
+}
 
 function formatDate(
   date: Date | null | undefined,
@@ -207,6 +211,11 @@ export default async function PaymentsPage({
     ? requestedFilter as PaymentFilter
     : "todos";
   const query = typeof resolvedSearchParams.buscar === "string" ? resolvedSearchParams.buscar.trim().slice(0, 120) : "";
+  const month = typeof resolvedSearchParams.mes === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(resolvedSearchParams.mes)
+    ? resolvedSearchParams.mes : "";
+  const filterUrl = (filtro: PaymentFilter) => ({
+    pathname: "/pagos", query: { filtro, ...(query && { buscar: query }), ...(month && { mes: month }) },
+  });
   const term = searchKey(query);
   const today = serviceDay(new Date());
 
@@ -214,7 +223,7 @@ export default async function PaymentsPage({
   const records = await prisma.payment.findMany({
     orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
     include: {
-      client: { select: { status: true, businessName: true, tradeName: true, email: true } },
+      client: { select: { status: true, businessName: true, rut: true, tradeName: true, email: true } },
       subscription: { select: { ...collectionFields.subscription.select, plan: { select: { name: true } } } },
       _count: collectionFields._count,
       flowOrders: {
@@ -230,7 +239,10 @@ export default async function PaymentsPage({
   const actual = records.filter(row => !isTestPayment(row.notes));
   const [balances, review] = await Promise.all([getQuotationBalances(prisma, actual), reviewOpenCharges(actual)]);
   const payments = records.flatMap((payment) => {
+    if (month && !serviceDay(payment.paidAt ?? payment.dueDate ?? payment.createdAt).startsWith(month)) return [];
     if (term && !searchKey([
+      payment.client.rut, payment.invoice?.recipientEmail, payment.receipt?.recipientEmail,
+      payment.receipt?.paymentReference, payment.invoice?.fileName, payment.reference,
       payment.client.businessName, payment.client.tradeName, payment.client.email, payment.description,
       payment.subscription?.plan.name, payment.invoice?.invoiceNumber, payment.receipt?.number,
       payment.flowOrders[0]?.flowOrder,
@@ -258,12 +270,17 @@ export default async function PaymentsPage({
   function byFilter(filter: PaymentFilter) {
     if (filter === "todos") return realPayments;
     if (filter === "abiertos") return realPayments.filter(row => row.open);
+    if (filter === "documentos") {
+      return realPayments.filter(row => row.status === "PAID" &&
+        [row.invoice, row.receipt].some(document => document && document.emailStatus !== "SENT"));
+    }
     return payments.filter(row => row.group === filter);
   }
   const count = (group: PaymentFilter) => byFilter(group).length;
   const filters = (Object.keys(filterLabels) as PaymentFilter[])
     .map(value => ({ value, label: filterLabels[value], count: count(value) }))
-    .filter(item => !["reembolsados", "revision"].includes(item.value) || item.count || activeFilter === item.value);
+    .filter(item => !["reembolsados", "revision", "documentos"].includes(item.value) || item.count || activeFilter === item.value);
+  const amounts = (filter: PaymentFilter) => byFilter(filter).reduce((sum, row) => sum + row.amount, 0);
   const pendingCount = count("pendientes");
   const overdueCount = count("vencidos");
   const pendingAmount = realPayments.reduce((sum, row) => row.open ? sum + Number(row.amount) : sum, 0);
@@ -289,7 +306,7 @@ export default async function PaymentsPage({
       >
         <div>
           <h1>Pagos y hosting</h1>
-          <p>Los cobros abiertos aparecen primero, seguidos de los pagos más recientes.</p>
+          <p>El filtro de mes usa la fecha de pago o, si está pendiente, el vencimiento.</p>
         </div>
 
         <div
@@ -318,15 +335,21 @@ export default async function PaymentsPage({
       </header>
 
       {resolvedSearchParams.resultado === "revisar-vigencia" && (
-        <div className={styles.noticeMessage} role="status">El cobro requiere revisión antes de generar un enlace de pago.</div>
+        <div className={styles.noticeMessage} role="status">Revisa el estado y el importe del cobro en Renovaciones o en la ficha del cliente antes de continuar.</div>
       )}
       {resolvedSearchParams.resultado === "fecha-invalida" && (
         <div role="alert" className={styles.noticeMessage}>La fecha del pago debe ser hoy o anterior.</div>
       )}
+      {resolvedSearchParams.resultado === "flow-configuracion" && (
+        <div role="alert" className={styles.noticeMessage}>Falta configurar la URL de retorno de Flow. El cobro sigue pendiente.</div>
+      )}
+      {resolvedSearchParams.resultado === "monto-invalido" && (
+        <div role="alert" className={styles.noticeMessage}>Ingresa el importe completo del cobro en pesos. Puedes registrar abonos parciales en una venta vinculada.</div>
+      )}
       {selected && (
         <div className={styles.noticeMessage}>
           {selected.client.businessName} · {selected.description} · {formatCurrency(selected.amount)}{" "}
-          <Link href={`#pago-${selected.id}`}>Ir al cobro</Link>
+          <Link href={filteredPayments.includes(selected) ? `#pago-${selected.id}` : `/pagos?filtro=${selected.group}#pago-${selected.id}`}>Ir al cobro</Link>
         </div>
       )}
 
@@ -643,84 +666,27 @@ export default async function PaymentsPage({
         </div>
       )}
 
-      <section
-        className={
-          styles.summary
-        }
-      >
-        <article>
-          <span>
-            Cobros pendientes
-          </span>
-
-          <strong>
-            {pendingCount}
-          </strong>
-
-          <p>
-            Pagos dentro de su plazo
-          </p>
-        </article>
-
-        <article
-          className={
-            overdueCount > 0
-              ? styles.alertCard
-              : ""
-          }
-        >
-          <span>
-            Cobros vencidos
-          </span>
-
-          <strong>
-            {overdueCount}
-          </strong>
-
-          <p>
-            Requieren seguimiento
-          </p>
-        </article>
-
-        <article>
-          <span>
-            Monto por cobrar
-          </span>
-
-          <strong
-            className={
-              styles.amount
-            }
-          >
-            {formatCurrency(
-              pendingAmount,
-            )}
-          </strong>
-
-          <p>
-            Pendientes y vencidos activos
-          </p>
-        </article>
-
-        <article>
-          <span>
-            Total pagado
-          </span>
-
-          <strong
-            className={
-              styles.paidAmount
-            }
-          >
-            {formatCurrency(
-              paidAmount,
-            )}
-          </strong>
-
-          <p>
-            Acumulado de los cobros registrados
-          </p>
-        </article>
+      <section className={styles.summary} aria-label="Resumen de cobros">
+        <Link prefetch={false} href={filterUrl("abiertos")}>
+          <span>Por cobrar</span>
+          <strong>{formatCurrency(pendingAmount)}</strong>
+          <p>{count("abiertos")} abiertos</p>
+        </Link>
+        <Link prefetch={false} href={filterUrl("vencidos")} className={overdueCount ? styles.alertCard : undefined}>
+          <span>Vencidos</span>
+          <strong>{formatCurrency(amounts("vencidos"))}</strong>
+          <p>{overdueCount} fuera de plazo</p>
+        </Link>
+        <Link prefetch={false} href={filterUrl("pendientes")}>
+          <span>Pendientes</span>
+          <strong>{formatCurrency(amounts("pendientes"))}</strong>
+          <p>{pendingCount} en plazo</p>
+        </Link>
+        <Link prefetch={false} href={filterUrl("pagados")}>
+          <span>Total pagado</span>
+          <strong className={styles.paidAmount}>{formatCurrency(paidAmount)}</strong>
+          <p>{count("pagados")} pagados</p>
+        </Link>
       </section>
 
       <nav
@@ -742,7 +708,7 @@ export default async function PaymentsPage({
               }`}
               aria-current={activeFilter === filter.value ? "page" : undefined}
               prefetch={false}
-              href={{ pathname: "/pagos", query: { filtro: filter.value, ...(query && { buscar: query }) } }}
+              href={filterUrl(filter.value)}
               key={
                 filter.value
               }
@@ -768,10 +734,10 @@ export default async function PaymentsPage({
           }
         >
           <div>
-            <h2>Registro financiero</h2>
+            <h2>{activeFilter === "todos" ? "Registro financiero" : filterLabels[activeFilter]}</h2>
             <p>{filteredPayments.length} {filteredPayments.length === 1 ? "registro" : "registros"}{query && ` para “${query}”`}</p>
           </div>
-          <RecordSearch path="/pagos" filter={activeFilter} query={query} />
+          <RecordSearch path="/pagos" filter={activeFilter} query={query} month={month} />
         </div>
 
         {filteredPayments.length ===
@@ -841,12 +807,6 @@ export default async function PaymentsPage({
                           .paymentUrl,
                       );
 
-                    const cancelPaymentWithId =
-                      cancelPayment.bind(
-                        null,
-                        payment.id,
-                      );
-
                     const canManage = payment.open && !isTest && !payment.reserved && !payment.staleLink;
                     const canCorrect = Boolean(payment.reason && !payment._count.flowOrders && !isTest);
                     const canRecord = canManage || (canCorrect && !payment.linked &&
@@ -862,6 +822,7 @@ export default async function PaymentsPage({
                             className={
                               styles.clientLink
                             }
+                            prefetch={false}
                             href={`/clientes/${payment.clientId}`}
                           >
                             <strong>
@@ -906,6 +867,12 @@ export default async function PaymentsPage({
                             )}
                           </span>
 
+                          {payment.receipt && <span className={styles.secondaryText}>
+                            Comprobante N.º {payment.receipt.number} · {documentStatus(payment.receipt.emailStatus)}
+                          </span>}
+                          {payment.invoice && <span className={styles.secondaryText}>
+                            Factura N.º {payment.invoice.invoiceNumber} · {documentStatus(payment.invoice.emailStatus)}
+                          </span>}
                           {latestFlowOrder && (
                             <span
                               className={
@@ -1020,6 +987,9 @@ export default async function PaymentsPage({
                             )}
                             {canRecord && (
                               <PaymentForm
+                                version={payment.updatedAt.toISOString()}
+                                allowsPartial={Boolean(payment.linked)}
+                                pendingFlow={latestFlowOrder?.status === "PENDING"}
                                 renewalId={payment.reference?.startsWith("renewal:") ? payment.reference.slice("renewal:".length) : null}
                                 recipient={payment.client.email}
                                 amount={Number(
@@ -1038,20 +1008,13 @@ export default async function PaymentsPage({
                               />
                             )}
                             {(canManage || canCorrect) && (
-                              <form
-                                action={
-                                  cancelPaymentWithId
-                                }
-                              >
-                                <button
-                                  className={
-                                    styles.dangerAction
-                                  }
-                                  type="submit"
-                                >
-                                  Cancelar
-                                </button>
-                              </form>
+                              <CancelPaymentForm
+                                version={payment.updatedAt.toISOString()}
+                                paymentId={payment.id}
+                                clientName={payment.client.businessName}
+                                amount={payment.amount}
+                                pendingFlow={latestFlowOrder?.status === "PENDING"}
+                              />
                             )}
 
                             {payment.reference?.startsWith("sale:") && payment.dueDate && (
@@ -1112,6 +1075,7 @@ export default async function PaymentsPage({
                               className={
                                 styles.viewButton
                               }
+                              prefetch={false}
                               href={`/clientes/${payment.clientId}`}
                             >
                               Ver cliente

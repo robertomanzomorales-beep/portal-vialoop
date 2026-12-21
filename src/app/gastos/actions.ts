@@ -31,12 +31,25 @@ function text(formData: FormData, field: string) {
 }
 
 function dateKey(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+  const date = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value) ? value : "";
 }
 
 function amount(value: string) {
-  const parsed = Math.round(Number(value.replace(/[^\d]/g, "")));
-  return Number.isFinite(parsed) ? parsed : 0;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : 0;
+}
+
+function refreshExpenses() {
+  revalidatePath("/");
+  revalidatePath("/gastos");
+  revalidatePath("/ventas");
+}
+
+function staleExpense() {
+  refreshExpenses();
+  return { ok: false, message: "El gasto cambió. Cierra esta ventana y vuelve a abrirlo para ver el estado actual." };
 }
 
 export async function saveExpense(
@@ -78,6 +91,7 @@ export async function saveExpense(
   if (id && !previous) {
     return { ok: false, message: "El gasto ya no existe." };
   }
+  if (previous && text(formData, "version") !== previous.updatedAt) return staleExpense();
 
   const metadata: ExpenseMetadata = {
     concept,
@@ -86,49 +100,53 @@ export async function saveExpense(
     taxTreatment,
     frequency,
     nextDueDate,
-    active: true,
+    active: previous?.active !== false || frequency !== "ONE_TIME",
     notes,
     lastPaidAt: previous?.lastPaidAt ?? "",
     payments: previous?.payments ?? [],
     updatedAt: new Date().toISOString(),
   };
 
-  const saved = existing
-    ? await prisma.activityLog.update({
-        where: { id: existing.id },
-        data: {
-          userId: user.id,
-          action: "EXPENSE_UPDATED",
-          entityId: concept,
-          description: `${concept} actualizado.`,
-          metadata: json(metadata),
-        },
-      })
-    : await prisma.activityLog.create({
-        data: {
-          userId: user.id,
-          action: "EXPENSE_CREATED",
-          entityType: "Expense",
-          entityId: concept,
-          description: `${concept} agregado al control de gastos.`,
-          metadata: json(metadata),
-        },
-      });
+  let savedId = id;
+  if (existing) {
+    const saved = await prisma.activityLog.updateMany({
+      where: { id, metadata: { equals: json(existing.metadata) } },
+      data: {
+        userId: user.id,
+        action: "EXPENSE_UPDATED",
+        entityId: concept,
+        description: `${concept} actualizado.`,
+        metadata: json(metadata),
+      },
+    });
+    if (!saved.count) return staleExpense();
+  } else {
+    const saved = await prisma.activityLog.create({
+      data: {
+        userId: user.id,
+        action: "EXPENSE_CREATED",
+        entityType: "Expense",
+        entityId: concept,
+        description: `${concept} agregado al control de gastos.`,
+        metadata: json(metadata),
+      },
+    });
+    savedId = saved.id;
+  }
 
-  revalidatePath("/");
-  revalidatePath("/gastos");
-  revalidatePath("/seguimiento");
+  refreshExpenses();
 
   return {
     ok: true,
     message: `${concept} ${existing ? "actualizado" : "registrado"} correctamente.`,
-    savedId: saved.id,
+    savedId,
   };
 }
 
 export async function markExpensePaid(
   id: string,
   paidAtValue: string,
+  version: string,
 ): Promise<ExpenseActionState> {
   const user = await requireUser();
   const existing = await prisma.activityLog.findFirst({
@@ -141,11 +159,16 @@ export async function markExpensePaid(
     return { ok: false, message: "El gasto ya no existe." };
   }
 
+  if (!expense.active || version !== expense.updatedAt) return staleExpense();
   const paidAt = dateKey(paidAtValue);
-  if (!paidAt) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago" }).format(new Date());
+  if (!paidAt || paidAt > today) {
     return { ok: false, message: "La fecha real de pago no es válida." };
   }
   const recurring = expense.frequency !== "ONE_TIME";
+  if (recurring && !dateKey(expense.nextDueDate)) {
+    return { ok: false, message: "Edita el gasto para indicar un vencimiento válido antes de registrar el pago." };
+  }
   const metadata: ExpenseMetadata = {
     ...expense,
     active: recurring,
@@ -160,8 +183,8 @@ export async function markExpensePaid(
     updatedAt: new Date().toISOString(),
   };
 
-  await prisma.activityLog.update({
-    where: { id },
+  const saved = await prisma.activityLog.updateMany({
+    where: { id, metadata: { equals: json(existing.metadata) } },
     data: {
       userId: user.id,
       action: "EXPENSE_PAID",
@@ -170,32 +193,34 @@ export async function markExpensePaid(
     },
   });
 
-  revalidatePath("/");
-  revalidatePath("/gastos");
-  revalidatePath("/seguimiento");
+  if (!saved.count) return staleExpense();
+  refreshExpenses();
 
   return {
     ok: true,
     message: recurring
-      ? `${expense.concept} pagado; próximo vencimiento programado.`
+      ? `${expense.concept} pagado. Próximo vencimiento el ${metadata.nextDueDate.split("-").reverse().join("-")}.`
       : `${expense.concept} pagado y cerrado.`,
     savedId: id,
   };
 }
 
-export async function deleteExpense(id: string): Promise<ExpenseActionState> {
+export async function deleteExpense(id: string, version: string): Promise<ExpenseActionState> {
   await requireUser();
-  const deleted = await prisma.activityLog.deleteMany({
+  const existing = await prisma.activityLog.findFirst({
     where: { id, entityType: "Expense" },
+    select: { metadata: true },
+  });
+  if (!existing || parseExpenseMetadata(existing.metadata)?.updatedAt !== version) return staleExpense();
+  const deleted = await prisma.activityLog.deleteMany({
+    where: { id, entityType: "Expense", metadata: { equals: json(existing.metadata) } },
   });
 
   if (deleted.count !== 1) {
     return { ok: false, message: "El gasto ya no existe." };
   }
 
-  revalidatePath("/");
-  revalidatePath("/gastos");
-  revalidatePath("/seguimiento");
+  refreshExpenses();
 
   return {
     ok: true,

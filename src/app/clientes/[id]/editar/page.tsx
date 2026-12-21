@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { openRenewals, serviceLabels } from "../../client-view";
+import ClientIcon from "../../ClientIcon";
+import { directoryQuery, type DirectoryFilters, openRenewals, serviceLabels } from "../../client-view";
 import { parseHostingAccessMetadata } from "@/lib/hosting-access";
 import { prisma } from "@/lib/prisma";
 import ClientEditor from "../../ClientEditor";
@@ -9,19 +10,11 @@ import styles from "../../clientes.module.css";
 
 type EditClientPageProps = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ proyecto?: string; renovacion?: string }>;
+  searchParams: Promise<DirectoryFilters & { proyecto?: string; renovacion?: string }>;
 };
 
 function formatDateForInput(date: Date | null | undefined) {
-  if (!date) {
-    return "";
-  }
-
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-
-  return `${year}-${month}-${day}`;
+  return date?.toISOString().slice(0, 10) ?? "";
 }
 
 function formatAmountForInput(value: unknown) {
@@ -38,7 +31,7 @@ export default async function EditClientPage({
   params, searchParams,
 }: EditClientPageProps) {
   await requireUser();
-  const [{ id }, { proyecto, renovacion }] = await Promise.all([params, searchParams]);
+  const [{ id }, { proyecto, renovacion, ...filters }] = await Promise.all([params, searchParams]);
   const client = await prisma.client.findUnique({
     where: { id },
     include: {
@@ -76,31 +69,29 @@ export default async function EditClientPage({
     : null;
   const hostingAccess = parseHostingAccessMetadata(hostingAccessLog?.metadata);
 
+  const query = directoryQuery(filters);
+  const back = `/clientes/${client.id}${query}`;
   return (
-    <main className={styles.page}>
-      <header className={styles.header}>
-        <div>
-          <span className={styles.eyebrow}>Edición de cliente</span>
-
-          <h1>{client.businessName}</h1>
-
-          <p>
-            Actualiza los datos comerciales, contacto, hosting y próxima
-            renovación.
-          </p>
-        </div>
-
-        <div className={styles.headerActions}>
-          <Link
-            className={styles.secondaryButton}
-            href={`/clientes/${client.id}`}
-          >
-            Volver a la ficha
-          </Link>
-        </div>
+    <main className={`${styles.page} ${styles.editPage}`}>
+      <header className={styles.editHeader}>
+        <Link className={styles.directoryLink} href={back}>
+          <ClientIcon name="back" />Volver a la ficha
+        </Link>
+        <h1>{client.businessName}</h1>
+        <nav aria-label="Edición de cliente" className={styles.editNav}>
+          <span>Edición de cliente</span>
+          <a href="#empresa">Empresa</a>
+          <a href="#contacto">Contacto</a>
+          <a href="#servicio">Servicio</a>
+          <a href="#acceso">Hosting</a>
+          <a href="#renovacion">Renovación</a>
+          <a href="#notas">Notas</a>
+          <a href="#guardar">Ir al final</a>
+        </nav>
       </header>
 
       <ClientEditor clientId={id} key={[id, projectId, renovacion, client.updatedAt.toISOString()].join("-")}>
+        <input type="hidden" name="directoryQuery" value={query} />
         <input type="hidden" name="clientVersion" value={client.updatedAt.toISOString()} />
         <input
           type="hidden"
@@ -122,11 +113,11 @@ export default async function EditClientPage({
           value={hostingAccessLog ? "1" : ""}
         />
 
-        <section className={styles.formSection}>
+        <section className={styles.formSection} id="empresa">
           <div className={styles.sectionHeader}>
-            <h2>Información de la empresa</h2>
+            <h2>Empresa</h2>
 
-            <p>Antecedentes generales y estado comercial del cliente.</p>
+            <p>El estado de la ficha determina si el cliente recibe avisos de renovación.</p>
           </div>
 
           <div className={styles.formGrid}>
@@ -197,12 +188,12 @@ export default async function EditClientPage({
           </div>
         </section>
 
-        <section className={styles.formSection}>
+        <section className={styles.formSection} id="contacto">
           <div className={styles.sectionHeader}>
             <h2>Contacto principal</h2>
 
             <p>
-              Persona responsable de comunicaciones, coordinación y cobros.
+              Este correo se propone como destinatario al escribir al cliente.
             </p>
           </div>
 
@@ -380,18 +371,15 @@ export default async function EditClientPage({
           <div className={styles.accessBlock} id="acceso">
             <div className={styles.accessHeader}>
               <div>
-                <span>Acceso técnico</span>
                 <h3>Cuenta de hosting</h3>
                 <p>
-                  Centraliza los datos operativos que Doris y el equipo necesitan
-                  para administrar el servicio.
+                  Acceso técnico para el equipo de Vialoop.
                 </p>
               </div>
               <div className={styles.securityNote}>
-                <strong>Credenciales protegidas</strong>
+                <strong>Referencia de acceso</strong>
                 <span>
-                  Guarda aquí la referencia de 1Password, Bitwarden o tu bóveda;
-                  nunca la contraseña en texto visible.
+                  Indica dónde encontrar la clave en la bóveda. Evita escribir la contraseña en la ficha.
                 </span>
               </div>
             </div>
@@ -468,14 +456,17 @@ export default async function EditClientPage({
         <section className={styles.formSection} id="renovacion">
           <div className={styles.sectionHeader}>
             <h2>{mainRenewal ? "Próxima renovación" : "Agregar renovación"}</h2>
-            <p>Registra el pago desde Renovaciones para actualizar la vigencia y notificar al cliente.</p>
+            <p>{mainProject?.domain || mainProject?.name || "Sin servicio asociado"}</p>
+            <p>{mainRenewal
+              ? "El pago y la confirmación se gestionan en la ficha del cliente."
+              : "La fecha de vencimiento programa el próximo cobro."}</p>
             {renovacion === "nueva" && client.projects.length > 1 && (
               <div className={styles.rowActions}>
                 {client.projects.map((project) => (
                   <Link
                     className={project.id === mainProject?.id ? styles.viewButton : styles.textLink}
                     key={project.id}
-                    href={`/clientes/${id}/editar?proyecto=${project.id}&renovacion=nueva#renovacion`}
+                    href={`/clientes/${id}/editar?proyecto=${project.id}&renovacion=nueva${query.replace("?", "&")}#renovacion`}
                   >
                     {project.domain || project.name}
                   </Link>
@@ -560,7 +551,7 @@ export default async function EditClientPage({
           </div>
         </section>
 
-        <section className={styles.formSection}>
+        <section className={styles.formSection} id="notas">
           <div className={styles.sectionHeader}>
             <h2>Observaciones internas</h2>
 
@@ -581,10 +572,10 @@ export default async function EditClientPage({
           </label>
         </section>
 
-        <footer className={styles.formFooter}>
+        <footer id="guardar" className={styles.formFooter}>
           <Link
             className={styles.secondaryButton}
-            href={`/clientes/${client.id}`}
+            href={back}
           >
             Cancelar
           </Link>

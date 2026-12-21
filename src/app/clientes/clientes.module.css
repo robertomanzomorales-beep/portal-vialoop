@@ -609,17 +609,75 @@
   text-underline-offset: 3px;
 }
 
+.editPage {
+  max-width: 1190px;
+}
+
+.editHeader { margin-bottom: 20px; }
+.editHeader h1 {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.editNav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-top: 10px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-body);
+}
+
+.editNav a {
+  padding-block: 6px;
+  color: var(--portal-accent);
+  font-weight: var(--portal-weight-label);
+}
+.editNav a:hover { text-decoration: underline; }
+
 .formPanel {
-  overflow: hidden;
+  overflow: clip;
+  box-shadow: none;
 }
 
 .formSection {
-  padding: 22px;
+  display: grid;
+  grid-template-columns: minmax(170px, .36fr) minmax(0, 1fr);
+  gap: 18px 32px;
+  padding: 24px;
   border-bottom: 1px solid var(--portal-border);
+  scroll-margin-top: 90px;
 }
 
-.formSection:last-of-type {
-  border-bottom: 0;
+.formSection > * { min-width: 0; }
+.formSection:target, .accessBlock:target {
+  box-shadow: inset 3px 0 var(--portal-accent);
+}
+
+.formSection .sectionHeader {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.formSection .sectionHeader h2 {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+
+.formSection .sectionHeader p {
+  font-size: var(--portal-font-label);
+  margin-top: 5px;
+}
+
+.sectionHeader .rowActions {
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.sectionHeader .viewButton {
+  min-width: 0;
+  white-space: normal;
 }
 
 .sectionHeader {
@@ -633,11 +691,11 @@
 }
 
 .accessBlock {
-  margin-top: 20px;
-  border: 1px solid var(--portal-border);
-  border-radius: 12px;
+  grid-column: 2;
+  scroll-margin-top: 90px;
+  border-top: 1px solid var(--portal-border);
+  padding: 16px;
   background: var(--portal-surface-soft);
-  padding: 17px;
 }
 
 .accessHeader {
@@ -645,14 +703,6 @@
   grid-template-columns: minmax(0, 1fr) minmax(260px, 0.7fr);
   gap: 18px;
   margin-bottom: 16px;
-}
-
-.accessHeader > div:first-child > span {
-  color: var(--portal-accent);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 .accessHeader h3 {
@@ -666,7 +716,7 @@
 .securityNote span {
   margin: 0;
   color: var(--portal-muted);
-  font-size: 11px;
+  font-size: var(--portal-font-label);
   line-height: 1.5;
 }
 
@@ -674,18 +724,18 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  border-left: 3px solid var(--portal-accent);
-  background: var(--portal-accent-soft);
-  padding: 10px 12px;
+  border-left: 1px solid var(--portal-border-strong);
+  padding-inline-start: 14px;
 }
 
 .securityNote strong {
   margin-bottom: 3px;
   color: var(--portal-text);
-  font-size: 10px;
+  font-size: var(--portal-font-label);
 }
 
 .field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -701,10 +751,13 @@
 .field textarea,
 .field select {
   width: 100%;
+  min-width: 0;
+  min-height: 40px;
   border: 1px solid var(--portal-border-strong);
-  border-radius: 9px;
+  border-radius: 6px;
   background: var(--portal-surface);
-  padding: 10px 12px;
+  padding: 8px 11px;
+  font-size: var(--portal-font-body);
   color: var(--portal-text);
   outline: none;
   transition:
@@ -734,6 +787,8 @@
 
 .formFooter {
   display: flex;
+  flex-wrap: wrap;
+  font-size: var(--portal-font-body);
   justify-content: flex-end;
   gap: 12px;
   padding: 16px 22px;
@@ -804,153 +859,48 @@
 
 /* Alta y bienvenida de clientes */
 
-.newClientLayout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 340px);
-  gap: 14px;
-  align-items: start;
-}
-
-.formSection .sectionHeader {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.sectionNumber {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 30px;
-  place-items: center;
-  border: 1px solid var(--portal-accent-border);
-  border-radius: 8px;
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-}
-
 .formFooterActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
-.operationFormNote {
-  align-self: end;
-  border-left: 3px solid var(--portal-accent);
-  background: var(--portal-accent-soft);
-  padding: 10px 12px;
-  color: var(--portal-text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.operationPanel {
-  position: sticky;
-  top: 20px;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
-  background: var(--portal-contrast-bg);
-  box-shadow: var(--portal-shadow-sm);
-  padding: 22px;
-  color: var(--portal-contrast-text);
-}
-
-.operationPanel .eyebrow {
-  color: #8bb3ff;
-}
-
-.operationPanel h2 {
-  margin: 8px 0 7px;
-  color: var(--portal-contrast-text);
-  letter-spacing: -0.025em;
-}
-
-.operationPanel > p {
-  margin: 0;
-  color: var(--portal-contrast-muted);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
 .operationSteps {
-  display: grid;
-  gap: 0;
-  margin: 20px 0 0;
+  margin-top: 16px;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-font-body);
+}
+
+.operationSteps summary {
+  color: var(--portal-accent);
+  cursor: pointer;
+  padding-block: 6px;
+  font-weight: var(--portal-weight-label);
+}
+
+.operationSteps ol {
   padding: 0;
-  list-style: none;
+  margin: 4px 0 0;
 }
 
 .operationSteps li {
-  position: relative;
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
-  gap: 11px;
-  padding: 0 0 17px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--portal-border);
+  padding: 9px 0;
 }
 
-.operationSteps li:not(:last-child)::after {
-  position: absolute;
-  top: 27px;
-  bottom: 2px;
-  left: 14px;
-  width: 1px;
-  background: rgb(139 179 255 / 28%);
-  content: "";
+.operationSteps span, .operationStageMain, .operationBoardHeader h2, .operationStartForm button {
+  overflow-wrap: anywhere;
 }
 
-.operationSteps li > span {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border: 1px solid rgb(139 179 255 / 35%);
-  border-radius: 50%;
-  background: rgb(111 159 255 / 12%);
+.operationSteps time {
+  flex-shrink: 0;
+  color: var(--portal-muted);
+  font-variant-numeric: tabular-nums;
 }
-
-.operationSteps li > span::after {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #b8d0ff;
-  content: "";
-}
-
-.operationSteps strong,
-.operationSteps small {
-  display: block;
-}
-
-.operationSteps strong {
-  padding-top: 1px;
-  color: var(--portal-contrast-text);
-  font-size: 13px;
-}
-
-.operationSteps small {
-  margin-top: 3px;
-  color: var(--portal-contrast-muted);
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.operationNote {
-  border-top: 1px solid rgb(255 255 255 / 12%);
-  padding-top: 15px;
-  color: var(--portal-contrast-muted);
-  font-size: 11px;
-  line-height: 1.55;
-}
-
-.operationNote strong {
-  color: var(--portal-contrast-text);
-}
-
-/* Flujo real de implementación, conectado a Agenda operativa */
 
 .operationBoard,
 .operationBoardEmpty {
@@ -1186,7 +1136,7 @@
 .operationStageMain small {
   overflow: hidden;
   color: var(--portal-muted);
-  font-size: 10.5px;
+  font-size: var(--portal-font-caption);
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1201,13 +1151,13 @@
 .operationStageDate span,
 .operationStageLate span {
   color: var(--portal-muted);
-  font-size: 9px;
+  font-size: var(--portal-font-caption);
 }
 
 .operationStageDate strong,
 .operationStageLate strong {
   color: var(--portal-text-secondary);
-  font-size: 11px;
+  font-size: var(--portal-font-label);
 }
 
 .operationStageLate span,
@@ -1435,17 +1385,6 @@
   opacity: 0.65;
 }
 
-@media (max-width: 1180px) {
-  .newClientLayout {
-    grid-template-columns: 1fr;
-  }
-
-  .operationPanel {
-    position: static;
-  }
-
-}
-
 @media (max-width: 1050px) {
   .detailGrid {
     grid-template-columns: 1fr;
@@ -1457,8 +1396,19 @@
 
   .operationStageDate,
   .operationStageLate {
-    display: none;
+    grid-column: 2;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
   }
+
+  .operationStageStatus {
+    grid-row: 1;
+    grid-column: 3;
+  }
+
+  .formSection { grid-template-columns: minmax(0, 1fr); }
+  .accessBlock { grid-column: 1; }
 }
 
 @media (max-width: 800px) {
@@ -1503,7 +1453,13 @@
     padding: 13px 17px;
   }
 
+  .formSection { padding: 18px 16px; gap: 12px; }
+  .editNav span { flex-basis: 100%; }
+  .editNav a { padding-block: 8px; }
+  .accessBlock { padding: 12px; }
+  .operationStartForm label, .operationStartForm input, .operationStartForm select { min-width: 0; }
   .operationStageStatus {
+    grid-row: auto;
     grid-column: 2;
   }
 
@@ -1943,12 +1899,14 @@ a.overdue:hover {
 }
 
 .implementationSwitch {
+  flex-wrap: nowrap;
   margin: 0 0 16px;
   color: var(--portal-text-secondary);
   cursor: pointer;
 }
 
 .implementationSwitch input {
+  flex-shrink: 0;
   accent-color: var(--portal-accent);
   width: 16px;
   height: 16px;
@@ -1960,4 +1918,9 @@ a.overdue:hover {
   background: var(--portal-surface-soft);
 }
 
-.formNotice[role="alert"] { color: var(--portal-danger); }
+.formNotice[role="alert"] {
+  color: var(--portal-danger);
+  background: var(--portal-danger-soft);
+  outline-offset: -3px;
+  overflow-wrap: anywhere;
+}

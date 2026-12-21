@@ -86,6 +86,10 @@ export function getSupportSmtpConnection() {
   };
 }
 
+export function supportFromAddress() {
+  return process.env.SUPPORT_FROM_EMAIL?.trim() || "hosting@vialoop.cl";
+}
+
 export async function sendSupportAcknowledgement({
   to,
   recipientName,
@@ -93,9 +97,7 @@ export async function sendSupportAcknowledgement({
   requestSubject,
   originalMessageId,
 }: SupportAcknowledgementInput) {
-  const supportEmail =
-    process.env.SUPPORT_FROM_EMAIL?.trim() ||
-    "hosting@vialoop.cl";
+  const supportEmail = supportFromAddress();
   const requestCode = formatRequestNumber(requestNumber);
   const safeName = escapeHtml(recipientName?.trim() || "Cliente");
   const safeSubject = escapeHtml(requestSubject);

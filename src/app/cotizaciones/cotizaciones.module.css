@@ -170,6 +170,9 @@
 
 .sectionHeading {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
   align-items: flex-start;
 }
 
@@ -198,6 +201,7 @@
 }
 
 .field > span,
+.field > label,
 .itemRow label > span,
 .itemSubtotal > span {
   color: var(--portal-text-secondary);
@@ -645,7 +649,19 @@
   flex: 1 1 420px;
 }
 
+.restoreEmail {
+  border: 0;
+  background: transparent;
+  color: var(--portal-accent);
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font: inherit;
+}
+
 .field .changedContact {
+  font-size: var(--portal-font-caption);
   color: var(--portal-warning);
 }
 
@@ -702,8 +718,63 @@
   contain-intrinsic-size: 520px;
 }
 
+.historyHeader,
+.search,
+.pages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .historyHeader {
-  padding: 23px 25px;
+  padding: 20px 24px;
+  justify-content: space-between;
+}
+
+.search {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.search input,
+.search button {
+  min-height: 36px;
+  border: 1px solid var(--portal-border-strong);
+  border-radius: 7px;
+  padding: 0 12px;
+  color: var(--portal-text);
+  background: var(--portal-surface);
+  font: inherit;
+  font-size: var(--portal-font-label);
+}
+
+.search input {
+  flex: 1 1 230px;
+  min-width: 0;
+  width: 255px;
+}
+
+.search button {
+  background: var(--portal-surface-soft);
+  cursor: pointer;
+  font-weight: var(--portal-weight-label);
+}
+
+.search button:hover {
+  border-color: var(--portal-accent);
+}
+
+.pages {
+  justify-content: center;
+  padding: 16px;
+  gap: 20px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
+}
+
+.tableWrap td .expired {
+  color: var(--portal-warning);
 }
 
 .historyHeader h2 {
@@ -836,8 +907,8 @@
   padding: 0 10px;
   color: #ffffff;
   font: inherit;
-  font-size: 0.66rem;
-  font-weight: 760;
+  font-size: var(--portal-font-caption);
+  font-weight: var(--portal-weight-label);
   line-height: 28px;
   text-decoration: none;
   white-space: nowrap;
@@ -928,6 +999,63 @@
 }
 
 @container portal-content (max-width: 1050px) {
+  .tableWrap table,
+  .tableWrap tbody {
+    display: block;
+    min-width: 0;
+  }
+
+  .tableWrap thead {
+    display: none;
+  }
+
+  .tableWrap tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 10px;
+    padding: 18px;
+    border-bottom: 1px solid var(--portal-border);
+  }
+
+  .tableWrap td {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+
+  .tableWrap td:nth-child(2),
+  .tableWrap td:nth-child(6) {
+    text-align: right;
+  }
+
+  .tableWrap td:nth-child(3),
+  .tableWrap td:nth-child(4),
+  .tableWrap td:nth-child(7),
+  .tableWrap td:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .tableWrap .historyActions {
+    justify-content: flex-start;
+    border-top: 1px solid var(--portal-border);
+    padding-top: 10px;
+    gap: 6px 16px;
+  }
+
+  .historyActions a,
+  .historyActions button {
+    font-size: var(--portal-font-label);
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    white-space: normal;
+  }
+
+  .historyHeader {
+    padding: 18px;
+  }
+
   .quotationWorkspace {
   border: 0;
   margin: 0;
@@ -974,6 +1102,14 @@
 @container portal-content (max-width: 760px) {
   .page {
     gap: 16px;
+  }
+
+  .search {
+    width: 100%;
+  }
+
+  .search input {
+    flex-basis: 155px;
   }
 
   .formGrid {

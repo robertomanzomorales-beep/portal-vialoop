@@ -4,7 +4,7 @@
   margin: 0 auto;
   min-height: 100vh;
   background: var(--portal-bg);
-  padding: 38px clamp(24px, 4vw, 48px) 54px;
+  padding: 28px clamp(20px, 3vw, 36px) 42px;
   color: var(--portal-text);
 }
 
@@ -32,6 +32,7 @@
 }
 
 .header h1 {
+  overflow-wrap: anywhere;
   margin: 8px 0;
 }
 
@@ -216,6 +217,10 @@
   border-radius: var(--portal-radius-lg);
   background: var(--portal-surface);
   box-shadow: var(--portal-shadow-sm);
+}
+
+.page > .formPanel {
+  max-width: 950px;
 }
 
 .panelHeader {
@@ -452,7 +457,7 @@
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  padding: 22px 28px;
+  padding: 14px 20px;
   background: var(--portal-surface-soft);
 }
 
@@ -478,10 +483,8 @@
 
 .infoBlock {
   min-width: 0;
-  border: 1px solid var(--portal-border);
-  border-radius: 10px;
-  background: var(--portal-surface-soft);
-  padding: 16px;
+  overflow-wrap: anywhere;
+  padding: 4px 0;
 }
 
 .infoBlock strong {
@@ -502,11 +505,9 @@
 }
 
 .descriptionBox {
-  margin-top: 20px;
-  border: 1px solid var(--portal-border);
-  border-radius: 10px;
-  background: var(--portal-surface);
-  padding: 18px;
+  margin-top: 18px;
+  border-top: 1px solid var(--portal-border);
+  padding-top: 16px;
 }
 
 .descriptionBox p {
@@ -551,8 +552,19 @@
   color: var(--portal-success);
 }
 
-.commentForm .primaryButton:disabled {
-  cursor: not-allowed;
+.requestFields {
+  display: contents;
+}
+
+.progress {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-caption);
+}
+
+.page button:disabled {
+  cursor: wait;
   opacity: 0.65;
 }
 
@@ -777,6 +789,8 @@
 }
 
 @container portal-content (max-width: 540px) {
+  .page { padding: 18px 14px 32px; }
+
   .headerActions {
     gap: 8px;
   }

@@ -6,6 +6,8 @@ import { mailClasses, recoverHostingDraft, type MailClass } from "@/lib/mail-his
 import { prisma } from "@/lib/prisma";
 import ClientMailHistory from "./ClientMailHistory";
 import MailWorkspace from "./MailWorkspace";
+import MailTest from "./MailTest";
+import { testSenders } from "@/lib/mail-test";
 import MailConnectionCheck from "./MailConnectionCheck";
 import HostingEmailComposer from "./HostingEmailComposer";
 import styles from "./correos.module.css";
@@ -58,7 +60,12 @@ export default async function HostingEmailsPage({
           </Link>
           <h1>Correos de hosting</h1>
         </div>
-        {user.role === "ADMIN" && <MailConnectionCheck />}
+        {user.role === "ADMIN" && (
+          <div className={styles.mailTools}>
+            <MailConnectionCheck />
+            <MailTest email={user.email} senders={testSenders} />
+          </div>
+        )}
       </header>
       <MailWorkspace
         initialHistory={Boolean(!draftId && (filter || mailClass || search || before || allClients))}

@@ -11,11 +11,12 @@
   margin-bottom: 15px;
 }
 
-.connection [role="status"] {
+.mailTools {
   display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 16px;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px 16px;
 }
 
 .connection {
@@ -24,28 +25,17 @@
 }
 
 .connection [role="status"] {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px 14px;
-}
-
-.connection button:disabled {
-  color: var(--portal-muted);
-  cursor: progress;
-}
-
-.connection button {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.connection [role="status"] {
   font-size: 12px;
   color: var(--portal-muted);
 }
 
-.connection [role="status"]:not(:empty) { margin-top: 6px; }
+.connection button { min-height: 34px; }
+.connection button:disabled { color: var(--portal-muted); cursor: progress; }
 .connection [data-ok="false"] { color: var(--portal-danger); }
 
 .header h1 {
@@ -574,6 +564,7 @@ button.textLink {
 
 @container portal-content (max-width: 490px) {
   .header { align-items: flex-start; flex-direction: column; }
+  .mailTools { justify-content: flex-start; }
   .connection { justify-items: start; }
   .connection [role="status"] { justify-content: flex-start; }
   .viewLinks a { padding: 10px 3px; }
@@ -597,3 +588,51 @@ button.textLink {
   .status { grid-column: 2; grid-row: 1; justify-self: end; }
   .historyRow > .readButton { grid-column: 2; grid-row: 2 / 4; min-height: 40px; }
 }
+
+.dialog.testDialog { width: min(460px, calc(100vw - 24px)); font-size: 13px; }
+.testDialog .dialogContent { padding: clamp(16px, 4vw, 24px); }
+.testHeader { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.testHeader h2 { margin: 0; font-size: 19px; }
+.testHeader button {
+  width: 34px;
+  height: 34px;
+  font-size: 23px;
+  line-height: 1;
+  color: var(--portal-muted);
+  border-radius: var(--portal-radius-md);
+  cursor: pointer;
+}
+.testHeader button:hover { background: var(--portal-surface); color: var(--portal-text); }
+.testDialog p { line-height: 1.5; font-size: 13px; }
+.testFields { margin: 18px 0; min-width: 0; }
+.testFields legend, .testFields > label { font-weight: var(--portal-weight-label); }
+.testFields input[type="email"] {
+  display: block;
+  width: 100%;
+  margin: 6px 0 15px;
+  border: 1px solid var(--portal-border-strong);
+  background: var(--portal-surface);
+  padding: 9px;
+  font-size: 14px;
+  font-weight: normal;
+  border-radius: var(--portal-radius-sm);
+}
+.testFields fieldset label, .testResults div {
+  min-height: 39px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--portal-border);
+}
+.testFields fieldset label { cursor: pointer; }
+.testFields input[type="checkbox"] { accent-color: var(--portal-action); width: 16px; height: 16px; }
+.testFields label small { margin-left: auto; color: var(--portal-muted); font-size: 12px; }
+.testDialog .dialogActions { flex-wrap: wrap; align-items: center; margin-top: 12px; }
+.testDialog .textLink { margin-right: auto; }
+.testResults { margin: 20px 0; overflow-wrap: anywhere; }
+.testResults div { padding-block: 9px; }
+.testResults div span:last-child { margin-left: auto; max-width: 60%; text-align: right; }
+.testResults [data-result="accepted"] { color: var(--portal-success); }
+.testResults [data-result="unknown"] { color: var(--portal-warning); }
+.testResults p, .testDialog .testError { margin-top: 12px; }
+.testDialog .testError, .testResults [data-result="failed"] { color: var(--portal-danger); }

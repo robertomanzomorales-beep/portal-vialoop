@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
+import { planTypeLabels } from "./PlanTypeField";
 import { togglePlanStatus } from "./actions";
 import { searchKey } from "@/app/pagos/RecordSearch";
 import { requireUser } from "@/lib/auth";
@@ -22,17 +23,6 @@ function formatCurrency(
     currency: "CLP",
     maximumFractionDigits: 0,
   }).format(value);
-}
-
-function getTypeLabel(type: string) {
-  const labels: Record<string, string> = {
-    ESSENTIAL: "Esencial",
-    MANAGEMENT: "Gestión",
-    ACTIVE: "Activo",
-    CUSTOM: "Personalizado",
-  };
-
-  return labels[type] ?? type;
 }
 
 function getResultMessage(
@@ -62,8 +52,9 @@ export default async function PlansPage({
     orderBy: [{ active: "desc" }, { monthlyPrice: "asc" }],
     include: { _count: { select: { subscriptions: true } } },
   });
+  const full = plans.length >= Object.keys(planTypeLabels).length;
   const matching = plans.filter(plan => !term ||
-    searchKey([plan.name, getTypeLabel(plan.type), plan.description].join(" ")).includes(term));
+    searchKey([plan.name, planTypeLabels[plan.type], plan.description].join(" ")).includes(term));
   const active = matching.filter(plan => plan.active);
   const filtered = activeStatus === "todos" ? matching : matching.filter(plan => plan.active === (activeStatus === "activos"));
   const average = active.length
@@ -83,9 +74,17 @@ export default async function PlansPage({
         <h1>Planes</h1>
         <div className={styles.actions}>
           <Link className={styles.secondary} href="/suscripciones">Suscripciones</Link>
-          <Link className={styles.primary} href="/planes/nuevo">Nuevo plan</Link>
+          {!full && <Link className={styles.primary} href="/planes/nuevo">Nuevo plan</Link>}
+          {full && plans.some(plan => plan.active) && (
+            <Link className={styles.primary} href="/suscripciones/nuevo">Asignar plan</Link>
+          )}
         </div>
       </header>
+      {full && (
+        <p role="status" className={styles.notice}>
+          Todos los tipos de plan están en uso. Edita o activa un plan del catálogo para asignarlo a otro cliente.
+        </p>
+      )}
       {resultMessage && <div role="status" className={styles.success}>{resultMessage}</div>}
       <nav className={styles.summary} aria-label="Filtros de planes">
         {filters.map(filter => (
@@ -123,10 +122,10 @@ export default async function PlansPage({
                     <strong>{plan.name}</strong>
                     {plan.description ? (
                       <details>
-                        <summary>{getTypeLabel(plan.type)}</summary>
+                        <summary>{planTypeLabels[plan.type]}</summary>
                         <small>{plan.description}</small>
                       </details>
-                    ) : <small>{getTypeLabel(plan.type)}</small>}
+                    ) : <small>{planTypeLabels[plan.type]}</small>}
                   </td>
                   <td className={styles.amount} data-label="Mensual neto">
                     <strong>{formatCurrency(Number(plan.monthlyPrice))}</strong>

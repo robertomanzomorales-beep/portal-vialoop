@@ -4,7 +4,7 @@
   margin: 0 auto;
   min-height: 100vh;
   background: var(--portal-bg);
-  padding: 38px clamp(24px, 4vw, 48px) 54px;
+  padding: 28px clamp(20px, 3vw, 36px) 42px;
   color: var(--portal-text);
 }
 
@@ -12,22 +12,16 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 30px;
-  margin-bottom: 30px;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 20px;
 }
 
 .headerActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
-}
-
-.eyebrow {
-  color: var(--portal-muted);
-  font-size: var(--portal-font-caption);
-  font-weight: var(--portal-weight-label);
-  letter-spacing: 0.045em;
-  text-transform: uppercase;
 }
 
 .header h1 {
@@ -35,8 +29,8 @@
 }
 
 .header p,
-.panelHeader p,
-.sectionHeader p {
+.formPanel p,
+.field small {
   max-width: 760px;
   margin: 0;
   color: var(--portal-muted);
@@ -44,18 +38,16 @@
 }
 
 .primaryButton,
-.secondaryButton,
-.activateButton,
-.deactivateButton {
+.secondaryButton {
   display: inline-flex;
-  min-height: 42px;
+  min-height: 36px;
   align-items: center;
   justify-content: center;
-  border-radius: 9px;
-  padding: 0 17px;
+  border-radius: var(--portal-radius-sm);
+  padding: 0 12px;
   font-family: inherit;
   font-size: 13px;
-  font-weight: 700;
+  font-weight: var(--portal-weight-label);
   text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
@@ -108,407 +100,164 @@
   color: var(--portal-warning);
 }
 
-.summary {
-  display: grid;
-  grid-template-columns:
-    repeat(4, minmax(0, 1fr));
-  gap: 18px;
-  margin-bottom: 18px;
-}
-
-.summary article {
-  min-width: 0;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
-  background: var(--portal-surface);
-  padding: 22px;
-  box-shadow:
-    0 8px 24px var(--portal-shadow-color);
-}
-
-.summary span {
-  display: block;
-  color: var(--portal-muted);
-  font-size: 13px;
-  font-weight: 650;
-}
-
-.summary strong {
-  display: block;
-  margin: 12px 0 8px;
-  font-size: 30px;
-  letter-spacing: -0.04em;
-}
-
-.summary p {
-  margin: 0;
-  color: var(--portal-text-tertiary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
 .panel,
 .formPanel {
-  overflow: hidden;
   border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
+  border-radius: var(--portal-radius-md);
+  overflow: hidden;
   background: var(--portal-surface);
-  box-shadow:
-    0 8px 24px var(--portal-shadow-color);
+  font-size: var(--portal-font-body);
 }
 
-.panelHeader {
-  padding: 24px;
-  border-bottom: 1px solid var(--portal-border);
+.panelHeader,
+.formFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 16px 20px;
+  gap: 12px;
 }
 
-.panelHeader h2,
-.sectionHeader h2 {
-  margin: 0 0 6px;
-  font-size: 20px;
+.panelHeader h2 {
+  font-size: var(--portal-font-section);
+  margin: 0;
 }
 
-.tableWrapper {
-  overflow-x: auto;
+.panelHeader a {
+  color: var(--portal-accent);
 }
 
 .table {
   width: 100%;
-  min-width: 1040px;
   border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
 }
 
 .table th,
 .table td {
-  padding: 16px 18px;
-  border-bottom:
-    1px solid var(--portal-border);
+  padding: 14px;
+  border-top: 1px solid var(--portal-border);
   text-align: left;
-  vertical-align: middle;
+  color: var(--portal-text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .table th {
+  font-size: var(--portal-font-caption);
   background: var(--portal-surface-soft);
-  color: var(--portal-muted);
-  font-size: 11px;
-  font-weight: 750;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-weight: var(--portal-weight-label);
 }
 
-.table td {
-  color: var(--portal-text-secondary);
-  font-size: 13px;
-}
-
-.table tbody tr {
-  transition:
-    background-color 160ms ease;
-}
-
-.table tbody tr:hover {
-  background: var(--portal-surface-soft);
-}
-
-.table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.memberCell {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.avatar {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  flex: 0 0 40px;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-  font-size: 12px;
-  font-weight: 800;
+.table td:last-child {
+  text-align: right;
 }
 
 .memberCell strong {
   display: block;
   color: var(--portal-text);
-  font-size: 13px;
+  margin-bottom: 3px;
 }
 
-.memberCell span {
-  display: block;
-  margin-top: 4px;
-  color: var(--portal-text-tertiary);
-  font-size: 11px;
-}
-
-.role,
-.status {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  padding: 6px 10px;
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.roleAdmin {
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-}
-
-.roleCollaborator {
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-}
-
-.statusActive {
-  background: var(--portal-success-soft);
-  color: var(--portal-success);
-}
-
-.statusInactive {
-  background: var(--portal-surface-hover);
+.memberCell span,
+.table .statusInactive,
+.table td:last-child span {
   color: var(--portal-muted);
 }
 
-.metric {
-  color: var(--portal-text);
-  font-size: 14px;
-}
-
-.activateButton,
-.deactivateButton {
-  min-height: 35px;
-  padding: 0 12px;
-}
-
-.activateButton {
-  border: 1px solid var(--portal-success-border);
-  background: var(--portal-success-soft);
+.table .statusActive {
   color: var(--portal-success);
-}
-
-.activateButton:hover {
-  border-color: var(--portal-success);
-  background: var(--portal-success-soft);
-}
-
-.deactivateButton {
-  border: 1px solid var(--portal-danger-border);
-  background: var(--portal-surface);
-  color: var(--portal-danger);
-}
-
-.deactivateButton:hover {
-  background: var(--portal-danger-soft);
-}
-
-.emptyState {
-  display: flex;
-  min-height: 380px;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 40px;
-  text-align: center;
-}
-
-.emptyIcon {
-  display: grid;
-  width: 48px;
-  height: 48px;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-  font-size: 22px;
-  font-weight: 800;
-}
-
-.emptyState h3 {
-  margin: 16px 0 8px;
-}
-
-.emptyState p {
-  max-width: 490px;
-  margin: 0 0 20px;
-  color: var(--portal-muted);
-  line-height: 1.6;
-}
-
-.informationBox {
-  margin-top: 18px;
-  border: 1px solid var(--portal-accent-border);
-  border-radius: 12px;
-  background: var(--portal-accent-soft);
-  color: var(--portal-text-secondary);
-  padding: 16px 18px;
-  font-size: 12px;
-  line-height: 1.6;
 }
 
 .formPanel {
-  display: flex;
-  flex-direction: column;
+  max-width: 780px;
 }
 
-.formSection {
-  padding: 28px;
-  border-bottom: 1px solid var(--portal-border);
-}
-
-.sectionHeader {
-  margin-bottom: 22px;
-}
-
-.formGrid {
+.formPanel fieldset {
   display: grid;
-  grid-template-columns:
-    repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
+  align-items: center;
+  margin: 0;
+  border: 0;
+  padding: 22px;
+  min-width: 0;
 }
 
 .field {
-  display: flex;
+  display: grid;
   min-width: 0;
-  flex-direction: column;
   gap: 8px;
 }
 
-.field > span,
-.registrationState > span {
-  color: var(--portal-text-secondary);
-  font-size: 12px;
-  font-weight: 700;
+.field span {
+  font-weight: var(--portal-weight-label);
 }
 
 .field input,
 .field select {
-  width: 100%;
-  min-height: 43px;
-  border: 1px solid var(--portal-border-strong);
-  border-radius: 9px;
-  background: var(--portal-surface);
+  min-width: 0;
   color: var(--portal-text);
-  padding: 11px 12px;
-  font-family: inherit;
-  font-size: 13px;
-  outline: none;
-  transition:
-    border-color 160ms ease,
-    box-shadow 160ms ease;
-}
-
-.field input:focus,
-.field select:focus {
-  border-color: var(--portal-accent);
-  box-shadow:
-    0 0 0 3px
-    var(--portal-focus);
-}
-
-.field small,
-.registrationState small {
-  color: var(--portal-text-tertiary);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.registrationState {
-  display: flex;
-  min-height: 112px;
-  flex-direction: column;
-  justify-content: center;
-  gap: 7px;
-  border: 1px solid var(--portal-success-border);
-  border-radius: 10px;
-  background: var(--portal-success-soft);
-  padding: 16px;
-}
-
-.registrationState strong {
-  color: var(--portal-success);
-  font-size: 16px;
-}
-
-.securityNotice {
-  margin: 24px 28px 0;
-  border: 1px solid var(--portal-accent-border);
-  border-radius: 10px;
-  background: var(--portal-accent-soft);
-  padding: 18px;
-}
-
-.securityNotice strong {
-  display: block;
-  color: var(--portal-accent);
-  font-size: 13px;
-}
-
-.securityNotice p {
-  margin: 7px 0 0;
-  color: var(--portal-text-secondary);
-  font-size: 12px;
-  line-height: 1.6;
+  background: var(--portal-surface);
+  border: 1px solid var(--portal-border-strong);
+  border-radius: var(--portal-radius-sm);
+  font: inherit;
+  padding: 10px;
 }
 
 .formFooter {
-  display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  padding: 22px 28px;
-  background: var(--portal-surface-soft);
+  border-top: 1px solid var(--portal-border);
 }
 
-.formFooter button {
-  appearance: none;
+.page .issue {
+  color: var(--portal-danger);
+  margin: 8px;
+  font-size: var(--portal-font-caption);
 }
 
-@media (max-width: 1100px) {
-  .summary {
-    grid-template-columns:
-      repeat(2, minmax(0, 1fr));
+.formPanel .issue {
+  margin: 0 22px 16px;
+}
+
+.page button:disabled {
+  opacity: .65;
+  cursor: wait;
+}
+
+@container portal-content (max-width: 950px) {
+  .table,
+  .table tbody { display: block; }
+  .table thead { display: none; }
+  .table tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    align-items: center;
+    padding: 16px;
+    border-top: 1px solid var(--portal-border);
+  }
+  .table td {
+    border: none;
+    padding: 0;
+  }
+  .table .memberCell {
+    grid-column: 1 / -1;
+  }
+  .table td:last-child {
+    grid-area: 2 / 3;
+  }
+  .table td[data-label]::before {
+    display: block;
+    color: var(--portal-muted);
+    font-size: var(--portal-font-caption);
+    content: attr(data-label);
   }
 }
 
-@media (max-width: 760px) {
-  .page {
-    padding: 28px 18px;
-  }
-
-  .header,
-  .headerActions {
-    flex-direction: column;
-  }
-
-  .headerActions,
-  .primaryButton,
-  .secondaryButton {
-    width: 100%;
-  }
-
-  .summary,
-  .formGrid {
-    grid-template-columns: 1fr;
-  }
-
-  .formSection {
-    padding: 22px 18px;
-  }
-
-  .securityNotice {
-    margin: 20px 18px 0;
-  }
-
-  .formFooter {
-    flex-direction: column-reverse;
-    padding: 20px 18px;
-  }
+@container portal-content (max-width: 600px) {
+  .page { padding: 18px 14px 32px; }
+  .formPanel fieldset { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+  .field input, .field select { font-size: 16px; }
+  .table tr { grid-template-columns: minmax(0, 1fr) auto auto; }
 }

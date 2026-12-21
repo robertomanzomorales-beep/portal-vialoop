@@ -124,7 +124,7 @@ export default function PaymentEmailManager({
 
   const dialog = useRef<HTMLDialogElement>(null);
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [documentType, setDocumentType] = useState<"invoice" | "receipt" | null>(null);
   const [sending, setSending] = useState<"invoice" | "receipt" | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
@@ -155,30 +155,40 @@ export default function PaymentEmailManager({
   return (
     <>
       <button type="button" className={styles.emailManagerToggle} onClick={() => {
-        setOpen(true);
+        setDocumentType(invoice && invoice.emailStatus !== "SENT" ? "invoice" : "receipt");
         dialog.current?.showModal();
-      }}>Correos</button>
+      }}>Comprobante y factura</button>
       <dialog
         ref={dialog}
         aria-label={`Documentos de ${clientName}`}
         className={styles.emailManagerPanel}
         onCancel={(event) => { if (sending) event.preventDefault(); }}
-        onClose={() => { setOpen(false); setFeedback(null); }}
+        onClose={() => { setDocumentType(null); setFeedback(null); }}
       >
-        {open && <>
+        {documentType && <>
         <div className={styles.mailHeader}>
           <strong>{clientName}</strong>
           <button className={styles.viewButton} type="button" disabled={Boolean(sending)} onClick={() => dialog.current?.close()}>Cerrar</button>
+          <div className={styles.documentChoices}>
+            <button
+              type="button"
+              aria-pressed={documentType === "receipt"}
+              disabled={Boolean(sending)}
+              onClick={() => { setDocumentType("receipt"); setFeedback(null); dialog.current?.scrollTo(0, 0); }}
+            >Comprobante</button>
+            <button
+              type="button"
+              aria-pressed={documentType === "invoice"}
+              disabled={Boolean(sending)}
+              onClick={() => { setDocumentType("invoice"); setFeedback(null); dialog.current?.scrollTo(0, 0); }}
+            >Factura</button>
+          </div>
           <div role="status">
             {sending && "Enviando correo…"}
             {feedback && <span className={feedback.ok ? styles.emailSent : styles.emailError}>{feedback.message}</span>}
           </div>
         </div>
-        <section
-          className={
-            styles.emailCard
-          }
-        >
+        <section hidden={documentType !== "receipt"} className={styles.emailCard}>
           <header
             className={
               styles.emailCardHeader
@@ -457,11 +467,7 @@ export default function PaymentEmailManager({
           )}
         </section>
 
-        <section
-          className={
-            styles.emailCard
-          }
-        >
+        <section hidden={documentType !== "invoice"} className={styles.emailCard}>
           <header
             className={
               styles.emailCardHeader

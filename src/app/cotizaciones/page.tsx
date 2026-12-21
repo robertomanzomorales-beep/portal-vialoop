@@ -1,5 +1,7 @@
 import { chargeBalances, balanceFields } from "@/app/cobros/balance";
+import Form from "next/form";
 import Link from "next/link";
+import { chileDateKey } from "@/app/clientes/client-view";
 import { deliveryInProgress } from "./delivery";
 import { prisma } from "@/lib/prisma";
 import { parseQuotationMetadata } from "@/lib/quotation";
@@ -70,16 +72,38 @@ type QuotationsPageProps = {
     nueva?: string;
     revisar?: string;
     folio?: string;
+    buscar?: string;
+    pagina?: string;
   }>;
 };
 
 export default async function QuotationsPage({
   searchParams,
 }: QuotationsPageProps) {
-  const resolvedSearchParams = await searchParams;
-  const sourceId = resolvedSearchParams.editar || resolvedSearchParams.duplicar || "";
-  const folio = typeof resolvedSearchParams.folio === "string" ? resolvedSearchParams.folio : undefined;
-  const [clients, logs, sourceLog] =
+  const params = await searchParams;
+  const resolvedSearchParams = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => typeof value === "string"),
+  );
+  const { editar, duplicar, folio } = resolvedSearchParams;
+  const sourceId = editar || duplicar;
+  const search = folio ? "" : resolvedSearchParams.buscar?.trim().slice(0, 100) || "";
+  const pageSize = 50;
+  const requestedPage = Number(resolvedSearchParams.pagina);
+  const page = !folio && Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= 100000
+    ? requestedPage : 1;
+  const today = chileDateKey();
+  const filters = new URLSearchParams();
+  for (const key of ["cliente", "editar", "duplicar", "nueva", "revisar"]) {
+    if (resolvedSearchParams[key]) filters.set(key, resolvedSearchParams[key]);
+  }
+  function historyUrl(target: number, query = search) {
+    const next = new URLSearchParams(filters);
+    if (target > 1) next.set("pagina", String(target));
+    if (query) next.set("buscar", query);
+    return "/cotizaciones" + (next.size ? "?" + next : "") + "#historial";
+  }
+
+  const [clients, rows, sourceLog] =
     await Promise.all([
       prisma.client.findMany({
         where: {
@@ -100,11 +124,13 @@ export default async function QuotationsPage({
         where: {
           id: folio || undefined,
           entityType: "Quotation",
+          OR: search ? ["number", "clientName", "contactName", "recipientEmail", "referenceName", "projectName"].map(key => ({
+            metadata: { path: [key], string_contains: search, mode: "insensitive" as const },
+          })) : undefined,
         },
-        orderBy: {
-          createdAt: "desc",
-        },
-        take: 50,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        skip: (page - 1) * pageSize,
+        take: pageSize + 1,
       }),
       sourceId
         ? prisma.activityLog.findFirst({
@@ -116,6 +142,8 @@ export default async function QuotationsPage({
         : Promise.resolve(null),
     ]);
 
+  const hasNext = rows.length > pageSize;
+  const logs = rows.slice(0, pageSize);
   const quotations = logs
     .map((log) => ({
       log,
@@ -190,8 +218,8 @@ export default async function QuotationsPage({
     const quote = quotations.find(row => row.log.id === quotationId)?.metadata;
     if (
       quotationId && quote?.clientId === payment.clientId &&
-      (!current || quote.flowPaymentId === payment.id ||
-        (current.id !== quote.flowPaymentId && paymentPriority(payment.status) > paymentPriority(current.status)))
+      (!current || paymentPriority(payment.status) > paymentPriority(current.status) ||
+        (paymentPriority(payment.status) === paymentPriority(current.status) && quote.flowPaymentId === payment.id))
     ) {
       paymentByQuotation.set(quotationId, payment);
     }
@@ -199,7 +227,7 @@ export default async function QuotationsPage({
 
   const accepted = new Set(quotations
     .filter(({ log, metadata }) =>
-      metadata.commercialStatus === "ACCEPTED" ||
+      metadata.saleId || metadata.commercialStatus === "ACCEPTED" ||
       metadata.commercialStatus === "PAID" ||
       paymentByQuotation.get(log.id)?.status === "PAID",
     )
@@ -212,6 +240,10 @@ export default async function QuotationsPage({
   const sourceMetadata = sourceLog
     ? parseQuotationMetadata(sourceLog.metadata)
     : null;
+  const locked = editar && sourceMetadata && (
+    sourceMetadata.saleId || ["ACCEPTED", "PAID"].includes(sourceMetadata.commercialStatus) ||
+    deliveryInProgress(sourceMetadata) || accepted.has(editar)
+  );
   const initialValue: QuotationFormInitialValue | undefined =
     sourceLog && sourceMetadata
       ? {
@@ -232,14 +264,18 @@ export default async function QuotationsPage({
         <div>
           <h1>Cotizaciones</h1>
         </div>
-        <a href="#historial" className={styles.historyLink}>
-          Ver historial{needsAttention > 0 ? " · " + needsAttention + " por revisar" : ""}
-        </a>
+        {folio ? (
+          <Link href="/cotizaciones" className={styles.historyLink}>Nueva cotización</Link>
+        ) : (
+          <a href="#historial" className={styles.historyLink}>
+            Ver historial{needsAttention > 0 ? " · " + needsAttention + " por revisar" : ""}
+          </a>
+        )}
       </header>
 
       <section className={styles.metrics}>
         <article>
-          <span>{quotations.length === 50 ? "Últimas cotizaciones" : "Cotizaciones registradas"}</span>
+          <span>{folio || search || hasNext || page > 1 ? "Cotizaciones visibles" : "Cotizaciones registradas"}</span>
           <strong>{quotations.length}</strong>
           <small>{sent.length} con envío o aceptación</small>
         </article>
@@ -255,7 +291,12 @@ export default async function QuotationsPage({
         </article>
       </section>
 
-      {sourceId && !initialValue ? (
+      {folio ? null : locked ? (
+        <div className={styles.errorMessage} role="alert">
+          <span>Este folio está en proceso o ya tiene una aceptación registrada.</span>
+          <Link href={"/cotizaciones?folio=" + sourceId + "#cotizacion-" + sourceId}>Ver estado</Link>
+        </div>
+      ) : sourceId && !initialValue ? (
         <div className={styles.errorMessage} role="alert">
           <span>La cotización solicitada ya no está disponible.</span>
           <Link href="/cotizaciones">Nueva cotización</Link>
@@ -264,7 +305,7 @@ export default async function QuotationsPage({
         key={
           initialValue
             ? [initialValue.mode, initialValue.id, resolvedSearchParams.revisar].join("-")
-            : "new-" + (defaultClientId || resolvedSearchParams.nueva || "blank")
+            : ["new", defaultClientId, resolvedSearchParams.nueva].join("-")
         }
         clients={clients.map((client) => ({
           id: client.id,
@@ -285,14 +326,31 @@ export default async function QuotationsPage({
             <span className={styles.eyebrow}>
               Historial
             </span>
-            <h2>{folio ? "Cotización seleccionada" : "Últimas cotizaciones"}</h2>
+            <h2>{folio ? "Cotización seleccionada" : search ? "Resultados de búsqueda" : "Cotizaciones"}</h2>
             {folio && <Link href="/cotizaciones#historial" className={styles.historyLink}>Ver últimas cotizaciones</Link>}
           </div>
+          {!folio && (
+            <Form className={styles.search} action="/cotizaciones#historial" role="search">
+              {Array.from(filters, ([key, value]) => <input key={key} name={key} value={value} type="hidden" />)}
+              <input
+                aria-label="Buscar cotizaciones"
+                defaultValue={search}
+                key={search}
+                maxLength={100}
+                name="buscar"
+                placeholder="Folio, cliente, correo o proyecto"
+                type="search"
+              />
+              <button type="submit">Buscar</button>
+              {search && <Link className={styles.historyLink} href={historyUrl(1, "")}>Limpiar</Link>}
+            </Form>
+          )}
         </div>
 
         {quotations.length === 0 ? (
           <div className={styles.emptyState}>
-            <strong>{folio ? "Este folio ya no está disponible" : "Aún no existen cotizaciones"}</strong>
+            <strong>{folio ? "Este folio ya no está disponible" :
+              search || page > 1 ? "Sin cotizaciones para mostrar" : "Aún no existen cotizaciones"}</strong>
           </div>
         ) : (
           <div className={styles.tableWrap}>
@@ -323,7 +381,9 @@ export default async function QuotationsPage({
                       : metadata.commercialStatus === "PAID" || payment?.status === "PAID";
                     const isAccepted =
                       !isPaid && accepted.has(log.id);
+                    const expired = !!metadata.validUntil && metadata.validUntil < today && !isAccepted && !isPaid;
                     const canAccept =
+                      !isAccepted && !isPaid &&
                       metadata.commercialStatus === "SENT" &&
                       metadata.emailStatus === "SENT";
                     const hasActivePayment =
@@ -346,7 +406,11 @@ export default async function QuotationsPage({
                       </td>
                       <td>{metadata.issuedAt ? formatDateKey(metadata.issuedAt) : formatDate(log.createdAt)}</td>
                       <td>
-                        <strong>{metadata.clientName}</strong>
+                        <strong>
+                          {log.clientId ? (
+                            <Link className={styles.historyLink} href={"/clientes/" + log.clientId}>{metadata.clientName}</Link>
+                          ) : metadata.clientName}
+                        </strong>
                         <small>{metadata.recipientEmail}</small>
                       </td>
                       <td>
@@ -363,7 +427,9 @@ export default async function QuotationsPage({
                         </strong>
                       </td>
                       <td>
-                        <strong>{formatDateKey(metadata.validUntil)}</strong>
+                        <strong className={expired ? styles.expired : undefined}>
+                          {expired ? "Venció " : metadata.validUntil ? "Vence " : ""}{formatDateKey(metadata.validUntil)}
+                        </strong>
                         <small>{quotationTerm(metadata.issuedAt, metadata.validUntil)}</small>
                       </td>
                       <td>
@@ -376,7 +442,7 @@ export default async function QuotationsPage({
                                 : metadata.emailStatus === "FAILED"
                                 ? styles.statusFailed
                                 : metadata.emailStatus === "SENT"
-                                  ? styles.statusSent
+                                  ? expired ? styles.statusAccepted : styles.statusSent
                                   : styles.statusPending
                           }`}
                         >
@@ -389,7 +455,7 @@ export default async function QuotationsPage({
                               : metadata.emailStatus === "FAILED"
                               ? "No enviada"
                               : metadata.emailStatus === "SENT"
-                                ? "Enviada · por aceptar"
+                                ? expired ? "Vencida" : "Enviada · por aceptar"
                                 : sending ? "Enviando…" : "Por confirmar"}
                         </span>
                         {metadata.acceptedBy ? (
@@ -423,15 +489,18 @@ export default async function QuotationsPage({
                           </Link>
                           {canAccept || needsSaleRepair ? (
                             <AcceptQuotationButton
+                              expired={expired}
                               repairOnly={needsSaleRepair}
                               quotationId={log.id}
                               quotationNumber={metadata.number}
+                              version={metadata.deliveryAttemptAt ?? ""}
                             />
                           ) : null}
                           {!isAccepted && !isPaid && !sending ? (
                             <DeleteQuotationButton
                               quotationId={log.id}
                               quotationNumber={metadata.number}
+                              version={metadata.deliveryAttemptAt ?? ""}
                             />
                           ) : null}
                           {salePeriod ? (
@@ -469,6 +538,13 @@ export default async function QuotationsPage({
               </tbody>
             </table>
           </div>
+        )}
+        {(page > 1 || hasNext) && (
+          <nav className={styles.pages} aria-label="Páginas de cotizaciones">
+            {page > 1 && <Link className={styles.historyLink} href={historyUrl(page - 1)}>Anterior</Link>}
+            <span>Página {page}</span>
+            {hasNext && <Link className={styles.historyLink} href={historyUrl(page + 1)}>Siguiente</Link>}
+          </nav>
         )}
       </section>
     </main>

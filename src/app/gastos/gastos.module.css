@@ -1,465 +1,153 @@
 .page {
   display: grid;
-  width: min(100%, 1680px);
-  min-height: 100vh;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 1760px;
   margin: 0 auto;
-  gap: 18px;
-  padding: 34px clamp(22px, 3.5vw, 46px) 52px;
+  padding: 22px clamp(20px, 3vw, 36px) 38px;
+  gap: 16px;
   color: var(--portal-text);
+  font-size: var(--portal-font-body);
+  font-variant-numeric: tabular-nums;
 }
 
-.hero h1 {
-  margin: 6px 0 7px;
+.hero h1 { margin: 6px 0; }
+.hero p, .managerHeader h2, .editor h2, .editor p { margin: 0; }
+.hero p, .editor p, .filters span, .expenseList span, .expenseList small,
+.metrics span, .metrics small { color: var(--portal-muted); }
+.metrics small, .filters span, .expenseList span, .expenseList small {
+  font-size: var(--portal-font-label);
 }
 
-.hero p,
-.managerHeader p {
-  max-width: 720px;
-  margin: 0;
-  color: var(--portal-muted);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.eyebrow {
-  color: var(--portal-muted);
-  font-size: var(--portal-font-caption);
-  font-weight: var(--portal-weight-label);
-  letter-spacing: 0.045em;
-  text-transform: uppercase;
+.metrics, .manager {
+  background: var(--portal-surface);
+  border: 1px solid var(--portal-border);
+  border-radius: var(--portal-radius-lg);
 }
 
 .metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.metrics article,
-.manager {
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
-  background: var(--portal-surface);
-  box-shadow: var(--portal-shadow-sm);
 }
 
 .metrics article {
   display: grid;
-  min-width: 0;
-  gap: 7px;
-  padding: 17px 18px;
+  align-content: start;
+  gap: 5px;
+  padding: 16px 18px;
+  overflow-wrap: anywhere;
 }
 
-.metrics span,
-.metrics small {
-  overflow: hidden;
-  color: var(--portal-muted);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.metrics strong {
-  color: var(--portal-text);
-  font-size: 25px;
-  letter-spacing: -0.045em;
-}
-
-.metrics .metricAlert {
-  border-color: var(--portal-danger-border);
-  background: var(--portal-danger-soft);
-}
-
-.metricAlert strong {
-  color: var(--portal-danger);
-}
-
-.manager {
-  display: grid;
-  gap: 16px;
-  padding: 22px;
-}
-
-.managerHeader,
-.editorHeading,
-.editorActions {
+.metrics strong { font-size: var(--portal-font-metric); letter-spacing: -0.025em; }
+.metricAlert strong, .expenseOverdue strong, .expenseOverdue span { color: var(--portal-danger); }
+.managerHeader, .filters, .editorActions, .expenseActions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-}
-
-.managerHeader h2 {
-  margin: 5px 0;
-  font-size: 18px;
-  letter-spacing: -0.025em;
-}
-
-.primaryButton,
-.secondaryButton,
-.textButton,
-.expenseActions button {
-  min-height: 36px;
-  border-radius: 8px;
-  padding: 0 13px;
-  font: inherit;
-  font-size: 10px;
-  font-weight: 750;
-  cursor: pointer;
-}
-
-.primaryButton {
-  border: 1px solid var(--portal-text);
-  background: var(--portal-text);
-  color: var(--portal-on-accent);
-}
-
-.secondaryButton {
-  border: 1px solid var(--portal-border-strong);
-  background: var(--portal-surface);
-  color: var(--portal-text-secondary);
-}
-
-.textButton {
-  border: 0;
-  background: transparent;
-  color: var(--portal-text-secondary);
-}
-
-.editor {
-  display: grid;
-  scroll-margin-top: 24px;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
-  border: 1px solid var(--portal-border);
-  border-radius: 13px;
-  background: var(--portal-surface-soft);
-  padding: 18px;
-}
-
-.editorHeading,
-.editorActions {
-  grid-column: 1 / -1;
-}
-
-.editorHeading > div {
-  display: grid;
-  gap: 3px;
-}
-
-.editorHeading strong {
-  font-size: 13px;
-}
-
-.editorHeading span {
-  color: var(--portal-muted);
-  font-size: 9px;
-}
-
-.editor label {
-  display: grid;
-  align-content: start;
-  gap: 6px;
-}
-
-.editor label > span {
-  color: var(--portal-text-secondary);
-  font-size: 9px;
-  font-weight: 700;
-}
-
-.editor input,
-.editor select,
-.editor textarea,
-.filters input,
-.filters select {
-  width: 100%;
-  border: 1px solid var(--portal-border);
-  border-radius: 8px;
-  background: var(--portal-surface);
-  color: var(--portal-text);
-  font: inherit;
-  font-size: 11px;
-}
-
-.editor input,
-.editor select,
-.filters input,
-.filters select {
-  height: 38px;
-  padding: 0 10px;
-}
-
-.editor textarea {
-  min-height: 76px;
-  padding: 9px 10px;
-  resize: vertical;
-}
-
-.wideField {
-  grid-column: 1 / -1;
-}
-
-.editorActions {
-  border-top: 1px solid var(--portal-border);
-  padding-top: 13px;
-}
-
-.feedbackSuccess,
-.feedbackError {
-  margin: 0;
-  border-radius: 8px;
-  padding: 9px 11px;
-  font-size: 9px;
-  font-weight: 680;
-}
-
-.feedbackSuccess {
-  border: 1px solid var(--portal-success-border);
-  background: var(--portal-success-soft);
-  color: var(--portal-success);
-}
-
-.feedbackError {
-  border: 1px solid var(--portal-danger-border);
-  background: var(--portal-danger-soft);
-  color: var(--portal-danger);
-}
-
-.filters {
-  display: grid;
-  grid-template-columns: minmax(230px, 1fr) 210px;
+  flex-wrap: wrap;
   gap: 10px;
 }
-
-.expenseList {
-  display: grid;
-  gap: 8px;
+.managerHeader { justify-content: space-between; padding: 16px 18px; }
+.filters { padding: 0 18px 16px; }
+.filters input { flex: 1; max-width: 390px; min-width: min(100%, 190px); }
+.filters span { margin-left: auto; }
+.filters select { max-width: 100%; }
+.primaryButton, .secondaryButton, .dangerButton, .textButton {
+  background: transparent;
+  color: var(--portal-accent);
+  font: inherit;
+  font-weight: var(--portal-weight-label);
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--portal-radius-md);
+  min-height: 36px;
+  padding: 7px 4px;
 }
-
+.primaryButton, .secondaryButton { padding-inline: 13px; }
+.primaryButton { background: var(--portal-accent); color: var(--portal-on-accent); }
+.primaryButton:hover { background: var(--portal-accent-hover); }
+.secondaryButton { color: var(--portal-text); border: 1px solid var(--portal-border-strong); }
+.secondaryButton:hover { background: var(--portal-surface-hover); }
+.dangerButton { color: var(--portal-danger); }
+.dangerButton:hover, .textButton:hover { text-decoration: underline; }
+.manager button:disabled { cursor: wait; opacity: .65; }
 .expenseList article {
   display: grid;
-  grid-template-columns: minmax(210px, 1.5fr) minmax(130px, 0.6fr) minmax(155px, 0.75fr) auto;
   align-items: center;
-  gap: 18px;
-  border: 1px solid var(--portal-border);
-  border-radius: 11px;
-  background: var(--portal-surface-soft);
-  padding: 13px 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(130px, .55fr) minmax(160px, .7fr) minmax(260px, auto);
+  gap: 20px;
+  padding: 15px 18px;
+  border-top: 1px solid var(--portal-border);
+  scroll-margin-top: 76px;
 }
-
-.expenseIdentity,
-.expenseAmount,
-.expenseDue {
+.expenseList article:target { background: var(--portal-accent-soft); }
+.expenseIdentity, .expenseAmount, .expenseDue, .editor label, .emptyState {
   display: grid;
   min-width: 0;
-  gap: 3px;
+  gap: 4px;
+  overflow-wrap: anywhere;
 }
-
-.expenseIdentity span,
-.expenseAmount span,
-.expenseDue span {
-  color: var(--portal-text-tertiary);
-  font-size: 8px;
-  font-weight: 720;
-  letter-spacing: 0.035em;
-  text-transform: uppercase;
-}
-
-.expenseIdentity strong,
-.expenseAmount strong,
-.expenseDue strong {
-  overflow: hidden;
+.expenseAmount { text-align: right; }
+.expenseActions, .editorActions { justify-content: flex-end; }
+.emptyState { text-align: center; padding: 40px 16px; }
+.dialog {
+  width: min(620px, calc(100% - 28px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  margin: auto;
+  padding: 0;
+  background: var(--portal-surface);
   color: var(--portal-text);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.expenseIdentity small {
-  color: var(--portal-muted);
-  font-size: 9px;
-}
-
-.expenseAmount small {
-  overflow: hidden;
-  color: var(--portal-muted);
-  font-size: 8px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.paymentBackdrop {
-  position: fixed;
-  z-index: 80;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 18px;
-  background: rgb(15 23 42 / 58%);
-  backdrop-filter: blur(5px);
-}
-
-.paymentDialog {
-  display: grid;
-  width: min(440px, 100%);
-  gap: 16px;
   border: 1px solid var(--portal-border);
-  border-radius: 14px;
-  background: var(--portal-surface);
-  padding: 22px;
-  box-shadow: 0 24px 70px rgb(15 23 42 / 26%);
+  border-radius: var(--portal-radius-xl);
 }
-
-.paymentDialog h3 {
-  margin: 5px 0 4px;
-  color: var(--portal-text);
-  font-size: 18px;
-}
-
-.paymentDialog p,
-.paymentDialog small {
+.dialog::backdrop { background: var(--portal-overlay); }
+.editor {
   margin: 0;
-  color: var(--portal-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.paymentDialog label {
+  padding: 22px;
+  min-width: 0;
   display: grid;
-  gap: 7px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  border: 0;
 }
-
-.paymentDialog label span {
-  color: var(--portal-text-secondary);
-  font-size: 11px;
-  font-weight: 700;
+.editor h2, .editor p, .wideField, .editorActions {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
 }
-
-.paymentDialog input {
-  min-height: 41px;
+.editor label span { font-size: var(--portal-font-label); font-weight: var(--portal-weight-label); }
+.editorActions { border-top: 1px solid var(--portal-border); padding-top: 16px; }
+.editor input, .editor select, .editor textarea, .filters input, .filters select {
   border: 1px solid var(--portal-border-strong);
-  border-radius: 9px;
+  border-radius: var(--portal-radius-md);
   background: var(--portal-surface);
-  padding: 0 12px;
   color: var(--portal-text);
+  padding: 9px;
   font: inherit;
 }
-
-.paymentDialog footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 4px;
+.editor input, .editor select, .editor textarea { min-width: 0; width: 100%; }
+.editor textarea { resize: vertical; }
+.manager .feedbackSuccess, .manager .feedbackError {
+  padding: 10px 14px;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 80px;
 }
+.manager .feedbackSuccess { margin: 0; background: var(--portal-success-soft); color: var(--portal-success); }
+.manager .feedbackError { background: var(--portal-danger-soft); color: var(--portal-danger); }
 
-.expenseOverdue strong {
-  color: var(--portal-danger);
+@container portal-content (max-width: 950px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .expenseList article { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .expenseActions { justify-self: end; }
 }
-
-.expenseActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 5px;
+@container portal-content (max-width: 650px) {
+  .page { padding: 16px; }
+  .metrics article { padding: 12px; }
+  .metrics strong { font-size: 18px; }
+  .expenseActions, .expenseDue { grid-column: 1 / -1; }
+  .expenseActions { justify-self: start; justify-content: flex-start; }
+  .expenseDue { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+  .filters input { flex-basis: 100%; max-width: none; }
+  .filters select { flex: auto; }
 }
-
-.expenseActions button {
-  min-height: 32px;
-  border: 1px solid var(--portal-border-strong);
-  background: var(--portal-surface);
-  color: var(--portal-text-secondary);
-  padding: 0 9px;
-  font-size: 9px;
-}
-
-.expenseActions .dangerButton {
-  border-color: transparent;
-  background: transparent;
-  color: var(--portal-danger);
-}
-
-.expenseList article:target {
-  scroll-margin-top: 14px;
-  outline: 2px solid var(--portal-accent);
-  outline-offset: -2px;
-  background: var(--portal-surface-soft);
-}
-
-.expenseInactive {
-  opacity: 0.58;
-}
-
-.emptyState {
-  display: grid;
-  min-height: 140px;
-  place-items: center;
-  align-content: center;
-  gap: 5px;
-  border: 1px dashed var(--portal-border);
-  border-radius: 11px;
-  color: var(--portal-muted);
-  font-size: 10px;
-}
-
-.emptyState strong {
-  color: var(--portal-text);
-  font-size: 12px;
-}
-
-@media (max-width: 1100px) {
-  .editor {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .expenseList article {
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .expenseActions {
-    grid-column: 1 / -1;
-    justify-content: flex-start;
-  }
-}
-
-@media (max-width: 850px) {
-  .metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .managerHeader {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-}
-
-@media (max-width: 620px) {
-  .page {
-    padding: 26px 15px 38px;
-  }
-
-  .metrics,
-  .editor,
-  .filters,
-  .expenseList article {
-    grid-template-columns: 1fr;
-  }
-
-  .manager {
-    padding: 16px;
-  }
-
-  .managerHeader .primaryButton,
-  .editorActions .primaryButton {
-    width: 100%;
-  }
-
-  .editorActions {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .expenseActions {
-    grid-column: auto;
-    flex-wrap: wrap;
-  }
+@media (max-width: 570px) {
+  .editor { grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 12px; }
 }

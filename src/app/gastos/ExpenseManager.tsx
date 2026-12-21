@@ -1,7 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useActionState, useMemo, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
   expenseCategories,
   expenseFrequencies,
@@ -25,7 +24,13 @@ export type ExpenseRecord = {
   metadata: ExpenseMetadata;
 };
 
-const initialState: ExpenseActionState = { ok: false, message: "" };
+type Operation =
+  | { kind: "edit"; expense: ExpenseRecord | null }
+  | { kind: "pay" | "delete"; expense: ExpenseRecord };
+
+function normalize(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
 
 function currency(value: number) {
   return new Intl.NumberFormat("es-CL", {
@@ -36,7 +41,7 @@ function currency(value: number) {
 }
 
 function date(value: string) {
-  if (!value) return "Sin fecha";
+  if (!Number.isFinite(Date.parse(`${value}T12:00:00.000Z`))) return "Sin fecha";
   return new Intl.DateTimeFormat("es-CL", {
     day: "2-digit",
     month: "short",
@@ -48,144 +53,192 @@ function date(value: string) {
 export default function ExpenseManager({
   expenses,
   today,
+  nextThirtyDays,
 }: {
   expenses: ExpenseRecord[];
   today: string;
+  nextThirtyDays: string;
 }) {
-  const router = useRouter();
-  const [state, formAction, pending] = useActionState(saveExpense, initialState);
-  const [editing, setEditing] = useState<ExpenseRecord | null>(null);
-  const [formVersion, setFormVersion] = useState(0);
+  const [operation, setOperation] = useState<Operation | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [feedback, setFeedback] = useState<ExpenseActionState | null>(null);
+  const [pending, startTransition] = useTransition();
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<"ALL" | "VIALOOP" | "HOME">("ALL");
-  const [actionId, setActionId] = useState<string | null>(null);
-  const [payingExpense, setPayingExpense] = useState<ExpenseRecord | null>(null);
-  const [actionFeedback, setActionFeedback] = useState<ExpenseActionState | null>(null);
-  const [isTransitioning, startTransition] = useTransition();
+  const [category, setCategory] = useState("ALL");
+  const [status, setStatus] = useState("all");
+  const editing = operation?.expense;
+  const search = normalize(query.trim());
+  const filtered = expenses.filter(({ metadata: item }) => {
+    if (category !== "ALL" && item.category !== category) return false;
+    if (status === "completed" && item.active) return false;
+    if (status === "active" && !item.active) return false;
+    if (status === "overdue" && !(item.active && item.nextDueDate && item.nextDueDate < today)) return false;
+    if (status === "upcoming" && !(item.active && item.nextDueDate >= today && item.nextDueDate <= nextThirtyDays)) return false;
+    return !search || normalize(`${item.concept} ${item.notes}`).includes(search);
+  });
 
-  const filtered = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    return expenses.filter((expense) => {
-      if (category !== "ALL" && expense.metadata.category !== category) return false;
-      if (!normalized) return true;
-      return `${expense.metadata.concept} ${expense.metadata.notes}`
-        .toLowerCase()
-        .includes(normalized);
-    });
-  }, [category, expenses, query]);
+  function clearFilters() {
+    setQuery("");
+    setCategory("ALL");
+    setStatus("all");
+  }
 
-  const openEditor = (expense: ExpenseRecord | null) => {
-    setEditing(expense);
-    setFormVersion((current) => current + 1);
-    window.setTimeout(() => {
-      document.getElementById("expense-editor")?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
-    }, 20);
-  };
+  useEffect(() => {
+    const modal = dialog.current;
+    if (!modal) return;
+    modal.showModal();
+    return () => modal.close();
+  }, [operation]);
 
-  const runAction = (id: string, action: () => Promise<ExpenseActionState>) => {
-    setActionId(id);
-    setActionFeedback(null);
+  useEffect(() => {
+    function revealExpense() {
+      if (!window.location.hash.startsWith("#gasto-")) return;
+      clearFilters();
+      requestAnimationFrame(() => document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: "center" }));
+    }
+    window.addEventListener("hashchange", revealExpense);
+    return () => window.removeEventListener("hashchange", revealExpense);
+  }, []);
+
+  function open(next: Operation) {
+    setFeedback(null);
+    setOperation(next);
+  }
+
+  function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!operation || pending) return;
+    const data = new FormData(event.currentTarget);
+    setFeedback(null);
     startTransition(async () => {
       try {
-        const result = await action();
-        setActionFeedback(result);
-        if (result.ok) router.refresh();
+        let result: ExpenseActionState;
+        if (operation.kind === "edit") {
+          result = await saveExpense({ ok: false, message: "" }, data);
+        } else {
+          const { id, metadata } = operation.expense;
+          result = operation.kind === "pay"
+            ? await markExpensePaid(id, String(data.get("paidAt")), metadata.updatedAt)
+            : await deleteExpense(id, metadata.updatedAt);
+        }
+        setFeedback(result);
+        if (result.ok) {
+          if (operation.kind === "edit") clearFilters();
+          setOperation(null);
+          requestAnimationFrame(() => document.getElementById("expense-feedback")?.scrollIntoView({ block: "nearest" }));
+        }
       } catch {
-        setActionFeedback({ ok: false, message: "No fue posible completar la operación." });
-      } finally {
-        setActionId(null);
+        setFeedback({ ok: false, message: "Se perdió la conexión. Confirma el estado del gasto antes de repetir la operación." });
       }
     });
-  };
+  }
+
+  const hasFilters = query || status !== "all" || category !== "ALL";
+  const message = feedback && (
+    <p id="expense-feedback" role={feedback.ok ? "status" : "alert"} className={feedback.ok ? styles.feedbackSuccess : styles.feedbackError}>
+      {feedback.message}
+    </p>
+  );
 
   return (
     <section className={styles.manager}>
       <div className={styles.managerHeader}>
-        <div>
-          <span className={styles.eyebrow}>Programación</span>
-          <h2>Compromisos y vencimientos</h2>
-          <p>Los próximos vencimientos de Vialoop aparecen en los avisos del portal.</p>
-        </div>
-        <button className={styles.primaryButton} onClick={() => openEditor(null)} type="button">
-          + Registrar gasto
+        <h2>Compromisos y vencimientos</h2>
+        <button className={styles.primaryButton} onClick={() => open({ kind: "edit", expense: null })} type="button">
+          Registrar gasto
         </button>
       </div>
 
-      <form
-        action={formAction}
-        className={styles.editor}
-        id="expense-editor"
-        key={`${editing?.id ?? "new"}-${formVersion}`}
-      >
-        <input name="id" type="hidden" value={editing?.id ?? ""} />
-        <div className={styles.editorHeading}>
-          <div>
-            <strong>{editing ? `Editar ${editing.metadata.concept}` : "Nuevo gasto"}</strong>
-            <span>Registra el valor, recurrencia y próxima fecha de pago.</span>
-          </div>
-          {editing ? (
-            <button className={styles.textButton} onClick={() => openEditor(null)} type="button">
-              Crear otro
-            </button>
-          ) : null}
-        </div>
-        <label>
-          <span>Concepto *</span>
-          <input defaultValue={editing?.metadata.concept} name="concept" required />
-        </label>
-        <label>
-          <span>Monto *</span>
-          <input defaultValue={editing?.metadata.amount} min="1" name="amount" required type="number" />
-        </label>
-        <label>
-          <span>Categoría *</span>
-          <select defaultValue={editing?.metadata.category ?? "VIALOOP"} name="category">
-            {expenseCategories.map((item) => (
-              <option key={item} value={item}>{getExpenseCategoryLabel(item)}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          <span>Tratamiento de IVA *</span>
-          <select
-            defaultValue={editing?.metadata.taxTreatment ?? "TAXABLE"}
-            name="taxTreatment"
-          >
-            {expenseTaxTreatments.map((item) => (
-              <option key={item} value={item}>
-                {getExpenseTaxTreatmentLabel(item)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          <span>Frecuencia *</span>
-          <select defaultValue={editing?.metadata.frequency ?? "MONTHLY"} name="frequency">
-            {expenseFrequencies.map((item) => (
-              <option key={item} value={item}>{getExpenseFrequencyLabel(item)}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          <span>Próximo vencimiento *</span>
-          <input defaultValue={editing?.metadata.nextDueDate ?? today} name="nextDueDate" required type="date" />
-        </label>
-        <label className={styles.wideField}>
-          <span>Notas</span>
-          <textarea defaultValue={editing?.metadata.notes} name="notes" rows={3} />
-        </label>
-        <div className={styles.editorActions}>
-          {state.message ? (
-            <p className={state.ok ? styles.feedbackSuccess : styles.feedbackError}>{state.message}</p>
-          ) : <span />}
-          <button className={styles.primaryButton} disabled={pending} type="submit">
-            {pending ? "Guardando..." : editing ? "Guardar cambios" : "Registrar gasto"}
-          </button>
-        </div>
-      </form>
+      {operation && (
+        <dialog
+          className={styles.dialog}
+          ref={dialog}
+          aria-labelledby="expense-title"
+          onCancel={(event) => pending ? event.preventDefault() : setOperation(null)}
+        >
+          <form onSubmit={submit}>
+            <fieldset className={styles.editor} disabled={pending}>
+              <h2 id="expense-title">
+                {operation.kind === "pay" ? "Confirmar pago del gasto" : operation.kind === "delete" ? "Eliminar gasto" : editing ? "Editar gasto" : "Nuevo gasto"}
+              </h2>
+              {operation.kind === "edit" ? (
+                <>
+                  <input name="id" type="hidden" value={editing?.id ?? ""} />
+                  <input name="version" type="hidden" value={editing?.metadata.updatedAt ?? ""} />
+
+                  <label>
+                    <span>Concepto *</span>
+                    <input defaultValue={editing?.metadata.concept} name="concept" required />
+                  </label>
+                  <label>
+                    <span>Monto *</span>
+                    <input defaultValue={editing?.metadata.amount} min="1" name="amount" required type="number" />
+                  </label>
+                  <label>
+                    <span>Categoría *</span>
+                    <select defaultValue={editing?.metadata.category ?? "VIALOOP"} name="category">
+                      {expenseCategories.map((item) => (
+                        <option key={item} value={item}>{getExpenseCategoryLabel(item)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Tratamiento de IVA *</span>
+                    <select
+                      defaultValue={editing?.metadata.taxTreatment ?? "TAXABLE"}
+                      name="taxTreatment"
+                    >
+                      {expenseTaxTreatments.map((item) => (
+                        <option key={item} value={item}>
+                          {getExpenseTaxTreatmentLabel(item)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Frecuencia *</span>
+                    <select defaultValue={editing?.metadata.frequency ?? "MONTHLY"} name="frequency">
+                      {expenseFrequencies.map((item) => (
+                        <option key={item} value={item}>{getExpenseFrequencyLabel(item)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Próximo vencimiento *</span>
+                    <input defaultValue={editing?.metadata.nextDueDate ?? today} name="nextDueDate" required type="date" />
+                  </label>
+                  <label className={styles.wideField}>
+                    <span>Notas</span>
+                    <textarea defaultValue={editing?.metadata.notes} name="notes" rows={3} />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <p>{operation.expense.metadata.concept} · {currency(operation.expense.metadata.amount)}</p>
+                  {operation.kind === "pay" ? (
+                    <>
+                      <label className={styles.wideField}>
+                        <span>Fecha real del pago</span>
+                        <input defaultValue={today} max={today} name="paidAt" required type="date" />
+                      </label>
+                      <p>La fecha define el mes del pago y del crédito fiscal, si corresponde.</p>
+                    </>
+                  ) : (
+                    <p>Se eliminará el gasto con todos sus pagos. Esto puede cambiar las cifras de meses anteriores.</p>
+                  )}
+                </>
+              )}
+              {message}
+              <div className={styles.editorActions}>
+                <button className={styles.secondaryButton} onClick={() => setOperation(null)} type="button">Cancelar</button>
+                <button className={operation.kind === "delete" ? styles.dangerButton : styles.primaryButton} type="submit">
+                  {pending ? "Procesando…" : operation.kind === "pay" ? "Confirmar pago" : operation.kind === "delete" ? "Eliminar gasto" : editing ? "Guardar cambios" : "Registrar gasto"}
+                </button>
+              </div>
+            </fieldset>
+          </form>
+        </dialog>
+      )}
 
       <div className={styles.filters}>
         <input
@@ -197,20 +250,24 @@ export default function ExpenseManager({
         />
         <select
           aria-label="Filtrar por categoría"
-          onChange={(event) => setCategory(event.target.value as typeof category)}
+          onChange={(event) => setCategory(event.target.value)}
           value={category}
         >
           <option value="ALL">Todas las categorías</option>
           <option value="VIALOOP">Vialoop</option>
           <option value="HOME">Casa</option>
         </select>
+        <select aria-label="Filtrar por vencimiento" value={status} onChange={(event) => setStatus(event.target.value)}>
+          <option value="all">Todos los gastos</option>
+          <option value="active">Activos</option>
+          <option value="overdue">Vencidos</option>
+          <option value="upcoming">Próximos 30 días</option>
+          <option value="completed">Completados</option>
+        </select>
+        {hasFilters && <button className={styles.textButton} onClick={clearFilters} type="button">Limpiar filtros</button>}
+        <span aria-live="polite">{filtered.length} {filtered.length === 1 ? "resultado" : "resultados"}</span>
       </div>
-
-      {actionFeedback ? (
-        <p className={actionFeedback.ok ? styles.feedbackSuccess : styles.feedbackError}>
-          {actionFeedback.message}
-        </p>
-      ) : null}
+      {!operation && feedback?.ok && message}
 
       <div className={styles.expenseList}>
         {filtered.length === 0 ? (
@@ -219,100 +276,41 @@ export default function ExpenseManager({
             <span>Registra el primer compromiso o ajusta los filtros.</span>
           </div>
         ) : filtered.map((expense) => {
-          const overdue = expense.metadata.active && expense.metadata.nextDueDate < today;
-          const busy = isTransitioning && actionId === expense.id;
+          const overdue = expense.metadata.active && expense.metadata.nextDueDate && expense.metadata.nextDueDate < today;
           return (
-            <article className={!expense.metadata.active ? styles.expenseInactive : undefined} id={`gasto-${expense.id}`} key={expense.id}>
+            <article id={`gasto-${expense.id}`} key={expense.id}>
               <div className={styles.expenseIdentity}>
                 <span>{getExpenseCategoryLabel(expense.metadata.category)}</span>
                 <strong>{expense.metadata.concept}</strong>
                 <small>{getExpenseFrequencyLabel(expense.metadata.frequency)}</small>
               </div>
               <div className={styles.expenseAmount}>
-                <span>Monto</span>
                 <strong>{currency(expense.metadata.amount)}</strong>
                 <small>{getExpenseTaxTreatmentLabel(expense.metadata.taxTreatment)}</small>
               </div>
               <div className={`${styles.expenseDue} ${overdue ? styles.expenseOverdue : ""}`}>
-                <span>{expense.metadata.active ? "Próximo pago" : "Estado"}</span>
+                <span>{overdue ? "Vencido" : expense.metadata.active ? "Próximo pago" : "Estado"}</span>
                 <strong>{expense.metadata.active ? date(expense.metadata.nextDueDate) : "Completado"}</strong>
+                {expense.metadata.lastPaidAt && <small>Último pago · {date(expense.metadata.lastPaidAt)}</small>}
               </div>
               <div className={styles.expenseActions}>
                 {expense.metadata.active ? (
                   <button
-                    disabled={busy}
-                    onClick={() => setPayingExpense(expense)}
+                    className={styles.secondaryButton}
+                    onClick={() => open({ kind: "pay", expense })}
                     type="button"
                   >
                     Marcar pagado
                   </button>
                 ) : null}
-                <button onClick={() => openEditor(expense)} type="button">Editar</button>
-                <button
-                  className={styles.dangerButton}
-                  disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(`¿Eliminar ${expense.metadata.concept}?`)) {
-                      runAction(expense.id, () => deleteExpense(expense.id));
-                    }
-                  }}
-                  type="button"
-                >
-                  Eliminar
-                </button>
+                <button className={styles.textButton} onClick={() => open({ kind: "edit", expense })} type="button">Editar</button>
+                <button className={styles.dangerButton} onClick={() => open({ kind: "delete", expense })} type="button">Eliminar</button>
+
               </div>
             </article>
           );
         })}
       </div>
-
-      {payingExpense ? (
-        <div
-          className={styles.paymentBackdrop}
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setPayingExpense(null);
-          }}
-          role="presentation"
-        >
-          <form
-            className={styles.paymentDialog}
-            onSubmit={(event) => {
-              event.preventDefault();
-              const form = new FormData(event.currentTarget);
-              const paidAt = String(form.get("paidAt") ?? "");
-              runAction(payingExpense.id, () => markExpensePaid(payingExpense.id, paidAt));
-              setPayingExpense(null);
-            }}
-          >
-            <div>
-              <span className={styles.eyebrow}>Registro de caja</span>
-              <h3>Confirmar pago del gasto</h3>
-              <p>
-                {payingExpense.metadata.concept} · {currency(payingExpense.metadata.amount)}
-              </p>
-            </div>
-            <label>
-              <span>Fecha real del pago</span>
-              <input defaultValue={today} name="paidAt" required type="date" />
-            </label>
-            <small>
-              Esta fecha define el mes contable en el cierre financiero y el IVA crédito.
-            </small>
-            <footer>
-              <button
-                className={styles.secondaryButton}
-                onClick={() => setPayingExpense(null)}
-                type="button"
-              >
-                Cancelar
-              </button>
-              <button className={styles.primaryButton} type="submit">
-                Confirmar pago
-              </button>
-            </footer>
-          </form>
-        </div>
-      ) : null}
     </section>
   );
 }

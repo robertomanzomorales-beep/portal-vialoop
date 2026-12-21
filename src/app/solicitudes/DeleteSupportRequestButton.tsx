@@ -1,4 +1,4 @@
-"use client";
+import RequestForm from "./RequestForm";
 
 import { deleteSupportRequest } from "./actions";
 import styles from "./solicitudes.module.css";
@@ -17,19 +17,9 @@ export default function DeleteSupportRequestButton({
     );
 
   return (
-    <form
+    <RequestForm
       action={action}
-      onSubmit={(event) => {
-        if (
-          !window.confirm(
-            `¿Eliminar la solicitud #${requestNumber
-              .toString()
-              .padStart(4, "0")}?\n\nUsa esta opción para spam o registros inválidos. La eliminación no se puede deshacer.`,
-          )
-        ) {
-          event.preventDefault();
-        }
-      }}
+      confirmMessage={"¿Eliminar la solicitud #" + String(requestNumber).padStart(4, "0") + "? Esta acción no se puede deshacer."}
     >
       <button
         className={styles.dangerButton}
@@ -37,6 +27,6 @@ export default function DeleteSupportRequestButton({
       >
         Eliminar
       </button>
-    </form>
+    </RequestForm>
   );
 }

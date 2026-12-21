@@ -11,11 +11,13 @@ import styles from "./cotizaciones.module.css";
 type Props = {
   quotationId: string;
   quotationNumber: string;
+  version: string;
 };
 
 export default function DeleteQuotationButton({
   quotationId,
   quotationNumber,
+  version,
 }: Props) {
   const router = useRouter();
   const [pending, startTransition] =
@@ -36,9 +38,7 @@ export default function DeleteQuotationButton({
     setError("");
     startTransition(async () => {
       try {
-        const result = await deleteQuotation(
-          quotationId,
-        );
+        const result = await deleteQuotation(quotationId, version);
 
         if (!result.ok) {
           setError(result.message);

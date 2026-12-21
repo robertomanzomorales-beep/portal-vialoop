@@ -25,14 +25,13 @@ function parseDateOnly(value: string) {
 
   const date = new Date(`${value}T00:00:00.000Z`);
 
-  return Number.isNaN(date.getTime()) ? null : date;
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value ? null : date;
 }
 
 function parseAmount(value: string) {
-  const normalizedValue = value.replace(/[^\d]/g, "");
-  const amount = Number(normalizedValue);
-
-  return Number.isFinite(amount) ? amount : 0;
+  if (!/^\d+$/.test(value)) return 0;
+  const amount = Number(value);
+  return Number.isSafeInteger(amount) && amount <= 9_999_999_999 ? amount : 0;
 }
 
 export async function saveSale(
@@ -300,60 +299,26 @@ export async function deleteSale(
   };
 }
 
-export async function updateMonthlyGoal(
-  formData: FormData,
-) {
+export async function updateMonthlyGoal(formData: FormData): Promise<SaleActionState> {
   await requireUser();
-
-  const period =
-    getText(formData, "period");
-
-  const amount =
-    parseAmount(
-      getText(formData, "goal"),
-    );
-
-  const match =
-    /^(\d{4})-(\d{2})$/.exec(
-      period,
-    );
-
-  if (!match || amount <= 0) {
-    throw new Error(
-      "Selecciona un mes y una meta mayor que cero.",
-    );
+  const period = getText(formData, "period");
+  const amount = parseAmount(getText(formData, "goal"));
+  const match = /^(\d{4})-(\d{2})$/.exec(period);
+  if (!match || Number(match[1]) < 2020 || Number(match[1]) > 2100 || Number(match[2]) < 1 || Number(match[2]) > 12) {
+    return { ok: false, message: "El periodo seleccionado no es válido." };
   }
 
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-
-  if (
-    year < 2020 ||
-    year > 2100 ||
-    month < 1 ||
-    month > 12
-  ) {
-    throw new Error(
-      "El periodo seleccionado no es válido.",
-    );
+  if (amount <= 0 || amount > 2_147_483_647) {
+    return { ok: false, message: "Ingresa un monto entre $1 y $2.147.483.647." };
   }
 
-  const key =
-    getSalesGoalKey(year, month);
-
+  const key = getSalesGoalKey(Number(match[1]), Number(match[2]));
   await prisma.counter.upsert({
-    where: {
-      key,
-    },
-    update: {
-      nextValue: amount,
-    },
-    create: {
-      key,
-      nextValue: amount,
-    },
+    where: { key },
+    update: { nextValue: amount },
+    create: { key, nextValue: amount },
   });
-
   revalidatePath("/");
   revalidatePath("/ventas");
+  return { ok: true, message: "Meta guardada" };
 }

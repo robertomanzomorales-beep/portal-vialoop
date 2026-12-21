@@ -1,3 +1,4 @@
+import { requireUser } from "@/lib/auth";
 import { parseExpenseMetadata } from "@/lib/expense";
 import { prisma } from "@/lib/prisma";
 import ExpenseManager, { type ExpenseRecord } from "./ExpenseManager";
@@ -38,10 +39,11 @@ function monthlyEquivalent(record: ExpenseRecord) {
 }
 
 export default async function ExpensesPage() {
+  await requireUser();
   const logs = await prisma.activityLog.findMany({
     where: { entityType: "Expense" },
     orderBy: { createdAt: "desc" },
-    take: 500,
+    select: { id: true, createdAt: true, metadata: true },
   });
   const expenses: ExpenseRecord[] = logs
     .map((log) => ({
@@ -49,15 +51,17 @@ export default async function ExpensesPage() {
       createdAt: log.createdAt.toISOString(),
       metadata: parseExpenseMetadata(log.metadata),
     }))
-    .filter((record): record is ExpenseRecord => Boolean(record.metadata));
+    .filter((record): record is ExpenseRecord => Boolean(record.metadata))
+    .sort((a, b) => Number(b.metadata.active) - Number(a.metadata.active) ||
+      a.metadata.nextDueDate.localeCompare(b.metadata.nextDueDate));
   const active = expenses.filter((expense) => expense.metadata.active);
   const today = chileDateKey();
   const nextThirtyDays = addDays(today, 30);
   const upcoming = active.filter(
-    (expense) => expense.metadata.nextDueDate <= nextThirtyDays,
+    (expense) => expense.metadata.nextDueDate >= today && expense.metadata.nextDueDate <= nextThirtyDays,
   );
   const overdue = active.filter(
-    (expense) => expense.metadata.nextDueDate < today,
+    (expense) => expense.metadata.nextDueDate && expense.metadata.nextDueDate < today,
   );
   const monthly = active.reduce(
     (total, expense) => total + monthlyEquivalent(expense),
@@ -70,20 +74,16 @@ export default async function ExpensesPage() {
   return (
     <main className={styles.page}>
       <header className={styles.hero}>
-        <div>
-          <span className={styles.eyebrow}>Control financiero</span>
-          <h1>Gastos</h1>
-          <p>
-            Programa compromisos recurrentes, registra pagos y anticipa vencimientos de Vialoop y casa.
-          </p>
-        </div>
+        <h1>Gastos</h1>
+        <p>Pagos y vencimientos de Vialoop y casa.</p>
+
       </header>
 
       <section className={styles.metrics}>
         <article>
-          <span>Compromiso mensual estimado</span>
+          <span>Gastos mensuales</span>
           <strong>{currency(monthly)}</strong>
-          <small>Equivalencia de gastos activos</small>
+          <small>Estimación de gastos recurrentes</small>
         </article>
         <article>
           <span>Operación Vialoop</span>
@@ -93,7 +93,7 @@ export default async function ExpensesPage() {
         <article className={overdue.length ? styles.metricAlert : undefined}>
           <span>Vencidos</span>
           <strong>{overdue.length}</strong>
-          <small>Requieren regularización</small>
+          <small>Pagos pendientes</small>
         </article>
         <article>
           <span>Próximos 30 días</span>
@@ -102,7 +102,7 @@ export default async function ExpensesPage() {
         </article>
       </section>
 
-      <ExpenseManager expenses={expenses} today={today} />
+      <ExpenseManager expenses={expenses} today={today} nextThirtyDays={nextThirtyDays} />
     </main>
   );
 }

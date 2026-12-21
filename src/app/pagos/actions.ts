@@ -14,6 +14,7 @@ import {
 } from "@/lib/payment-email-templates";
 import { getQuotationBalances } from "@/lib/quotation-balances";
 import { synchronizeQuotationPaymentToSale, updateQuotationFromSale } from "@/lib/quotation-sales";
+import { collectionFields, reviewOpenCharges } from "@/lib/payment-review";
 import { requireUser } from "@/lib/auth";
 import { lockRenewal, settleRenewal, settleRenewalInTransaction } from "@/lib/renewal-lifecycle";
 import { sendQueuedConfirmation } from "@/lib/renewal-confirmation-email";
@@ -105,95 +106,19 @@ function getPaymentMethodLabel(
   return labels[method];
 }
 
-function getPaymentDate(
-  formData: FormData,
-) {
-  const value =
-    getOptionalString(
-      formData,
-      "paidAt",
-    );
-
-  if (!value) {
-    return new Date();
-  }
-
-  const date = new Date(
-    `${value}T12:00:00`,
-  );
-
-  if (
-    Number.isNaN(
-      date.getTime(),
-    )
-  ) {
-    throw new Error(
-      "La fecha de pago ingresada no es válida.",
-    );
-  }
-
-  return date;
+function getPaymentDate(formData: FormData) {
+  const value = getOptionalString(formData, "paidAt");
+  if (!value) return new Date();
+  const date = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(date.getTime()) && serviceDay(date) === value ? date : null;
 }
 
-function getPaymentAmount(
-  formData: FormData,
-  currentAmount: unknown,
-) {
-  const value =
-    getOptionalString(
-      formData,
-      "paidAmount",
-    );
-
-  if (!value) {
-    const currentValue =
-      Number(currentAmount);
-
-    if (
-      !Number.isFinite(
-        currentValue,
-      ) ||
-      currentValue <= 0
-    ) {
-      throw new Error(
-        "El cobro no tiene un monto válido.",
-      );
-    }
-
-    return Math.round(
-      currentValue,
-    );
-  }
-
-  /*
-   * Los montos del portal se administran
-   * como pesos chilenos sin decimales.
-   *
-   * Ejemplos válidos:
-   * 69900
-   * 69.900
-   * $69.900
-   */
-  const normalizedValue =
-    value.replace(
-      /[^\d]/g,
-      "",
-    );
-
-  const amount = Number(
-    normalizedValue,
-  );
-
-  if (
-    !Number.isFinite(amount) ||
-    amount <= 0
-  ) {
-    throw new Error(
-      "El monto recibido debe ser mayor que cero.",
-    );
-  }
-
-  return Math.round(amount);
+function getPaymentAmount(formData: FormData, currentAmount: unknown) {
+  const value = getOptionalString(formData, "paidAmount");
+  // Accept whole Chilean pesos, including formats such as $69.900.
+  if (value && !/^\$?\s*(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(value)) return null;
+  const amount = Number(value ? value.replace(/[.$\s]/g, "") : currentAmount);
+  return Number.isSafeInteger(amount) && amount > 0 && amount <= 9_999_999_999 ? amount : null;
 }
 
 function appendNote(
@@ -623,17 +548,17 @@ export async function markPaymentAsPaid(
   formData: FormData,
 ) {
   const user = await requireUser();
-  const payment =
-    await prisma.payment.findUnique({
-      where: {
-        id: paymentId,
-      },
-    });
-
-  if (!payment) {
-    throw new Error(
-      "El pago seleccionado no existe.",
-    );
+  const payment = await prisma.payment.findUnique({
+    where: { id: paymentId },
+    include: {
+      client: collectionFields.client,
+      subscription: collectionFields.subscription,
+      _count: collectionFields._count,
+    },
+  });
+  const expectedVersion = getOptionalString(formData, "expectedVersion");
+  if (!payment || (expectedVersion && expectedVersion !== payment.updatedAt.toISOString())) {
+    redirect("/pagos?resultado=cobro-modificado");
   }
 
   if (
@@ -680,30 +605,21 @@ export async function markPaymentAsPaid(
     );
   }
 
-  if (
-    payment.status ===
-      "CANCELLED" ||
-    payment.status ===
-      "REFUNDED"
-  ) {
-    throw new Error(
-      "No se puede registrar como pagado un cobro cancelado o reembolsado.",
-    );
+  if (payment.status !== "PENDING" && payment.status !== "OVERDUE") {
+    redirect("/pagos?resultado=cobro-modificado");
   }
-
   const paidAt = getPaymentDate(formData);
-  if (serviceDay(paidAt) > serviceDay(new Date())) redirect(`/pagos?resultado=fecha-invalida&cobro=${paymentId}`);
+  if (!paidAt || serviceDay(paidAt) > serviceDay(new Date())) {
+    redirect(`/pagos?resultado=fecha-invalida&cobro=${paymentId}`);
+  }
 
   const paymentMethod =
     getPaymentMethod(
       formData,
     );
 
-  const paidAmount =
-    getPaymentAmount(
-      formData,
-      payment.amount,
-    );
+  const paidAmount = getPaymentAmount(formData, payment.amount);
+  if (!paidAmount) redirect(`/pagos?resultado=monto-invalido&cobro=${paymentId}`);
 
   const externalReference =
     getOptionalString(
@@ -750,6 +666,10 @@ export async function markPaymentAsPaid(
     );
 
   const renewalId = payment.reference?.startsWith("renewal:") ? payment.reference.slice("renewal:".length) : null;
+  if (!isTest && (payment.subscriptionId || renewalId || payment.reference?.startsWith("quotation:"))) {
+    const review = await reviewOpenCharges([payment]);
+    if (review.has(paymentId)) redirect(`/pagos?resultado=revisar-vigencia&cobro=${paymentId}`);
+  }
   const outcome = await prisma.$transaction(async (transaction) => {
     // A simulation must never consume the live charge, even if it has a Flow order.
     if (isTest && !payment.notes?.includes("[PRUEBA]")) {
@@ -762,7 +682,7 @@ export async function markPaymentAsPaid(
       });
       return { result: "pagado-prueba", testPaymentId: testPayment.id };
     }
-    if (!isTest && payment.reference?.startsWith("quotation:")) {
+    if (!isTest && (!payment.reference || payment.reference.startsWith("quotation:"))) {
       const current = (await getQuotationBalances(transaction, [payment], { lockSales: true })).get(payment.id);
       if (current) {
         const expected = getOptionalString(formData, "expectedBalance");
@@ -796,22 +716,30 @@ export async function markPaymentAsPaid(
         });
         return { result: paidAmount === current.remaining ? "pagado" : "abonado" };
       }
-      if (paidAmount > Number(payment.amount)) return { result: "saldo-cotizacion" };
+    }
+    // Only a linked sale has a ledger capable of tracking a partial payment.
+    if (Number(payment.amount) > 0 && paidAmount !== Number(payment.amount)) {
+      return { result: "monto-invalido" };
     }
     if (renewalId) {
       await lockRenewal(transaction, renewalId);
-      const otherPaid = await transaction.payment.findFirst({
+      const cycle = await transaction.renewal.findFirst({
+        where: { id: renewalId, clientId: payment.clientId, status: { in: ["UPCOMING", "NOTIFIED", "EXPIRED"] } },
+        select: { amount: true },
+      });
+      if (!cycle || (Number(cycle.amount) > 0 && Number(cycle.amount) !== paidAmount)) {
+        return { result: "revisar-vigencia" };
+      }
+      const otherCharge = await transaction.payment.findFirst({
         where: {
           clientId: payment.clientId, reference: payment.reference,
+          id: { not: payment.id },
           status: { notIn: ["REFUNDED", "CANCELLED"] },
-          AND: [
-            { OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] },
-            { OR: [{ status: "PAID" }, { flowOrders: { some: { status: "PAID" } } }] },
-          ],
+          OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
         },
         select: { id: true },
       });
-      if (otherPaid) return { result: "cobro-modificado" };
+      if (otherCharge) return { result: "cobro-modificado" };
     }
     const changed = await transaction.payment.updateMany({
       where: {
@@ -882,29 +810,11 @@ export async function markPaymentAsPaid(
   redirect(`/pagos?resultado=${outcome.result}&cobro=${outcome.testPaymentId ?? paymentId}${isTest ? "&filtro=pruebas" : ""}${delivery ? "&correo=" + delivery : ""}`);
 }
 
-export async function cancelPayment(
-  paymentId: string,
-) {
+export async function cancelPayment(paymentId: string, version: string) {
   await requireUser();
-  const payment =
-    await prisma.payment.findUnique({
-      where: {
-        id: paymentId,
-      },
-    });
-
-  if (!payment) {
-    throw new Error(
-      "El cobro seleccionado no existe.",
-    );
-  }
-
-  if (
-    payment.status !==
-      "PENDING" &&
-    payment.status !==
-      "OVERDUE"
-  ) {
+  const payment = await prisma.payment.findUnique({ where: { id: paymentId } });
+  if (!payment || payment.updatedAt.toISOString() !== version ||
+      (payment.status !== "PENDING" && payment.status !== "OVERDUE")) {
     redirect("/pagos?resultado=cobro-modificado");
   }
 
