@@ -37,7 +37,6 @@
 }
 
 .header p,
-.panelHeader p,
 .sectionHeader p {
   margin: 0;
   color: var(--portal-muted);
@@ -293,67 +292,61 @@
   box-shadow: var(--portal-shadow-sm);
 }
 
-.panelHeader {
+.directoryTools,
+.directoryPages {
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 19px 20px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 16px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
+}
+
+.directoryTools {
   border-bottom: 1px solid var(--portal-border);
 }
 
-.searchForm {
-  display: flex;
-  min-width: min(100%, 480px);
-  align-items: center;
-  gap: 8px;
-}
-
-.searchForm label {
-  flex: 1;
-}
-
-.searchForm input {
-  width: 100%;
-  min-height: 40px;
+.directoryTools input,
+.directoryTools select,
+.directoryPages button {
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--portal-border-strong);
-  border-radius: 9px;
+  border-radius: var(--portal-radius-sm);
+  padding: 0 10px;
+  min-height: 36px;
   background: var(--portal-surface);
-  padding: 0 12px;
-  color: var(--portal-text);
-  outline: none;
-}
-
-.searchForm input:focus {
-  border-color: var(--portal-accent);
-  box-shadow: 0 0 0 3px var(--portal-focus);
-}
-
-.searchForm button,
-.clearSearch {
-  display: inline-flex;
-  min-height: 40px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  font-size: 12px;
-  font-weight: 750;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.searchForm button {
-  border: 0;
-  background: var(--portal-text);
-  padding: 0 15px;
-  color: var(--portal-on-accent);
-  cursor: pointer;
-}
-
-.clearSearch {
-  border: 1px solid var(--portal-border-strong);
-  padding: 0 12px;
   color: var(--portal-text-secondary);
+  font-size: var(--portal-font-body);
+}
+
+.directoryTools input {
+  flex: 1 1 290px;
+}
+
+.directoryTools select,
+.directoryPages button {
+  cursor: pointer;
+  font-size: var(--portal-font-label);
+}
+
+.directoryPages {
+  border-top: 1px solid var(--portal-border);
+}
+
+.directoryPages span {
+  margin-right: auto;
+}
+
+.directoryPages button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.directoryPages button:enabled:hover {
+  background: var(--portal-accent-soft);
+  color: var(--portal-accent);
 }
 
 .srOnly {
@@ -365,7 +358,6 @@
   white-space: nowrap;
 }
 
-.panelHeader h2,
 .sectionHeader h2 {
   margin: 0 0 6px;
   font-size: 20px;
@@ -392,13 +384,11 @@
   line-height: 1.6;
 }
 
-.tableWrapper {
-  overflow-x: auto;
-}
-
 .table {
   width: 100%;
   border-collapse: collapse;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
 }
 
 .table th,
@@ -408,6 +398,13 @@
   text-align: left;
   vertical-align: middle;
 }
+
+.table th:nth-child(1) { width: 22%; }
+.table th:nth-child(2) { width: 23%; }
+.table th:nth-child(3) { width: 16%; }
+.table th:nth-child(4) { width: 12%; }
+.table th:nth-child(5) { width: 110px; }
+.table th:nth-child(6) { width: 208px; }
 
 .table th {
   color: var(--portal-muted);
@@ -439,24 +436,17 @@
   text-decoration: none;
 }
 
-.companyCell {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.companyCell strong,
+.companyLink strong,
 .contactName {
   display: block;
   color: var(--portal-text);
   font-weight: var(--portal-weight-heading);
 }
 
-.companyLink:hover .companyCell strong {
+.companyLink:hover strong {
   color: var(--portal-accent);
 }
 
-.companyCell span,
 .secondaryText {
   display: block;
   margin-top: 4px;
@@ -1320,10 +1310,6 @@
 }
 
 @media (max-width: 1050px) {
-  .table {
-    min-width: 840px;
-  }
-
   .detailGrid {
     grid-template-columns: 1fr;
   }
@@ -1386,17 +1372,6 @@
 
   .operationStageMain small {
     white-space: normal;
-  }
-
-  .panelHeader,
-  .searchForm {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .searchForm {
-    width: 100%;
-    min-width: 0;
   }
 
   .formGrid,
@@ -1654,3 +1629,86 @@ a.overdue:hover {
     gap: 8px;
   }
 }
+
+@container portal-content (max-width: 1130px) {
+  .table th, .table td { padding-inline: 10px; }
+  .table th:nth-child(6) { width: 110px; }
+  .table .rowActions { gap: 6px; }
+}
+
+@container portal-content (max-width: 885px) {
+  .directoryTools, .directoryPages { padding: 12px; }
+  .directoryTools input { flex-basis: 100%; font-size: 16px; }
+  .directoryTools select { flex: 1 1 125px; }
+  .table, .table tbody { display: block; }
+  .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 10px;
+    padding: 15px;
+  }
+  .table tr + tr { border-top: 1px solid var(--portal-border); }
+  .table td { padding: 0; border: 0; }
+  .table td:nth-child(5) { grid-area: 1 / 2; justify-self: end; }
+  .table td:nth-child(2), .table td:nth-child(6) { grid-column: 1 / -1; }
+  .table td:nth-child(4) { text-align: right; }
+  .table td:nth-child(4) a::before { content: "Solicitudes · "; }
+  .table .rowActions { justify-content: space-between; gap: 10px; }
+  .table .secondaryText { margin-top: 1px; }
+}
+
+@container portal-content (max-width: 480px) {
+  .directoryTools span { flex-basis: 100%; }
+  .table { font-size: 12px; }
+  .table td:nth-child(4) a::before { content: "Solicitudes"; display: block; }
+  .clientTitleLine { flex-direction: row; align-items: center; }
+  .workspaceNav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .workspaceNav a { flex-shrink: 0; }
+}
+
+.formPanel fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.implementationSwitch,
+.formNotice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: var(--portal-font-body);
+}
+
+.implementationSwitch {
+  margin: 0 0 16px;
+  color: var(--portal-text-secondary);
+  cursor: pointer;
+}
+
+.implementationSwitch input {
+  accent-color: var(--portal-accent);
+  width: 16px;
+  height: 16px;
+}
+
+.formNotice {
+  padding: 14px 20px;
+  border-top: 1px solid var(--portal-border);
+  background: var(--portal-surface-soft);
+}
+
+.formNotice[role="alert"] { color: var(--portal-danger); }

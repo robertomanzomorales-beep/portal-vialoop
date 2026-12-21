@@ -2,11 +2,13 @@
 
 import { useActionState, useState } from "react";
 import { useRouter } from "next/navigation";
-import { sendSupportReply, type SupportReplyState } from "./actions";
+import { checkSupportReply, recoverSupportReply, sendSupportReply, type SupportReplyState } from "./actions";
 import styles from "./solicitudes.module.css";
 
 type SupportReplyFormProps = {
   requestId: string;
+  version: string;
+  failedId?: string;
   initialAttemptId: string;
   initialRecipient: string;
   initialStatus: string;
@@ -14,51 +16,76 @@ type SupportReplyFormProps = {
 
 export default function SupportReplyForm({
   requestId,
+  version,
+  failedId,
   initialAttemptId,
   initialRecipient,
   initialStatus,
 }: SupportReplyFormProps) {
   const router = useRouter();
   const [recipient, setRecipient] = useState(initialRecipient);
-  const [requestStatus, setRequestStatus] = useState(initialStatus);
+  const [selectedStatus, selectStatus] = useState({ version, value: initialStatus });
+  const requestStatus = selectedStatus.version === version ? selectedStatus.value : initialStatus;
+  function setRequestStatus(value: string) {
+    selectStatus({ version, value });
+  }
   const [draft, setDraft] = useState("");
   const [reply, formAction, pending] = useActionState(
     async (previous: SupportReplyState, formData: FormData): Promise<SupportReplyState> => {
-      if (previous.status === "uncertain" || previous.status === "sentPendingHistory") {
-        return previous;
+      if (previous.status === "sentPendingHistory") return previous;
+      if (formData.get("recover") && failedId && !draft && previous.status === "idle") {
+        const saved = await recoverSupportReply(requestId, failedId).catch(() => null);
+        if (!saved) return { ...previous, message: "El borrador ya no está disponible. Consulta el historial." };
+        setRecipient(saved.recipient);
+        setDraft(saved.body);
+        setRequestStatus(saved.status);
+        return { ...previous, message: "Borrador recuperado. Revisa el contenido y el destinatario antes de enviar." };
       }
 
+      const attemptId = previous.attemptId || initialAttemptId;
       let result: SupportReplyState;
       try {
-        result = await sendSupportReply(requestId, previous, formData);
+        result = previous.status === "uncertain"
+          ? await checkSupportReply(requestId, attemptId)
+          : await sendSupportReply(requestId, previous, formData);
       } catch {
-        return {
-          ...previous,
-          status: "uncertain",
-          message:
-            "La respuesta del servidor se interrumpió. Revisa el historial de la solicitud para confirmar el envío antes de intentarlo de nuevo.",
+        result = {
+          status: "uncertain", attemptId,
+          message: "Se interrumpió la conexión. Comprueba el resultado de este intento antes de volver a enviar.",
         };
       }
 
-      if (result.status === "sent") {
-        setDraft("");
-        setRequestStatus(result.requestStatus ?? requestStatus);
-        router.refresh();
-      }
+      if (result.requestStatus) setRequestStatus(result.requestStatus);
+      if (result.status === "sent") setDraft("");
+      router.refresh();
       return result;
     },
     { status: "idle", message: "", attemptId: initialAttemptId },
   );
-  const blocked = reply.status === "uncertain" || reply.status === "sentPendingHistory";
-  const feedbackClass = blocked
+  const verifyOnly = reply.status === "uncertain";
+  const blocked = verifyOnly || reply.status === "sentPendingHistory";
+  const recovering = failedId && !draft && reply.status === "idle";
+  const feedbackClass = blocked || reply.status === "idle"
     ? styles.replyAttention
     : reply.status === "sent"
       ? styles.replySuccess
       : styles.replyError;
 
   return (
-    <form action={formAction} className={styles.commentForm} aria-busy={pending}>
+    <form
+      action={formAction}
+      className={styles.commentForm}
+      aria-busy={pending}
+      // El formulario controla sus campos. El reset nativo perdería el estado de la respuesta recuperada.
+      onReset={(event) => event.preventDefault()}
+    >
       <input type="hidden" name="attemptId" value={reply.attemptId ?? initialAttemptId} />
+      <input type="hidden" name="version" value={version} />
+      {recovering && (
+        <button className={styles.secondaryButton} type="submit" name="recover" value="yes" formNoValidate disabled={pending}>
+          {pending ? "Recuperando…" : "Recuperar respuesta sin enviar"}
+        </button>
+      )}
 
       <label className={styles.field}>
         <span>Destinatario *</span>
@@ -68,7 +95,7 @@ export default function SupportReplyForm({
           required
           value={recipient}
           onChange={(event) => setRecipient(event.target.value)}
-          disabled={pending}
+          disabled={pending || blocked}
         />
       </label>
 
@@ -79,7 +106,7 @@ export default function SupportReplyForm({
           required
           value={requestStatus}
           onChange={(event) => setRequestStatus(event.target.value)}
-          disabled={pending}
+          disabled={pending || blocked}
         >
           <option value="RECEIVED">Recibida</option>
           <option value="UNDER_REVIEW">En revisión</option>
@@ -102,7 +129,7 @@ export default function SupportReplyForm({
           rows={7}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          disabled={pending}
+          disabled={pending || blocked}
         />
       </label>
 
@@ -114,9 +141,17 @@ export default function SupportReplyForm({
         )}
       </div>
 
-      <button className={styles.primaryButton} type="submit" disabled={pending || blocked}>
-        {pending ? "Enviando actualización…" : "Enviar actualización"}
-      </button>
+      {verifyOnly ? (
+        <button className={styles.secondaryButton} type="submit" disabled={pending} formNoValidate>
+          {pending ? "Consultando…" : "Comprobar envío"}
+        </button>
+      ) : blocked ? (
+        <a href="#historial" className={styles.textLink}>Ver historial</a>
+      ) : (
+        <button className={styles.primaryButton} type="submit" disabled={pending}>
+          {pending && !recovering ? "Enviando actualización…" : "Enviar actualización"}
+        </button>
+      )}
     </form>
   );
 }

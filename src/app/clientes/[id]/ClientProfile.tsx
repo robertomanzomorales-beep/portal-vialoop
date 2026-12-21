@@ -3,6 +3,7 @@ import RenewalCompletionForm from "@/app/renovaciones/RenewalCompletionForm";
 import RenewalEmailComposer from "@/app/renovaciones/RenewalEmailComposer";
 import type { Client, RenewalReminderType } from "@/generated/prisma/client";
 import { hasHostingAccessData, parseHostingAccessMetadata } from "@/lib/hosting-access";
+import { getPendingRenewalIds, operationalRenewalSelect } from "@/lib/operational-renewals";
 import { prisma } from "@/lib/prisma";
 import { pendingPlanPayment, subscriptionTermEnded } from "@/lib/subscription-renewals";
 import { chileDateKey, formatDate, openRenewals, serviceLabels } from "../client-view";
@@ -84,8 +85,8 @@ export default async function ClientProfile({
       where: { clientId },
       orderBy: { dueDate: "asc" },
       select: {
-        id: true, status: true, projectId: true, subscriptionId: true, type: true,
-        dueDate: true, amount: true, description: true, renewedAt: true,
+        ...operationalRenewalSelect,
+        amount: true, description: true, renewedAt: true,
         notifications: {
           orderBy: { sentAt: "desc" },
           select: { id: true, type: true, recipient: true, subject: true, sentAt: true, sentOn: true },
@@ -96,8 +97,9 @@ export default async function ClientProfile({
   const today = chileDateKey();
   const name = client.tradeName || client.businessName;
   const ficha = `/clientes/${clientId}`;
-  const open = renewals.filter(({ status }) => openRenewals.includes(status));
-  const previous = renewals.filter(({ status }) => !openRenewals.includes(status)).reverse();
+  const pending = await getPendingRenewalIds(renewals, { includeEndedPlans: true });
+  const open = renewals.filter(({ id }) => pending.has(id));
+  const previous = renewals.filter(({ id }) => !pending.has(id)).reverse();
   const message = result && Object.hasOwn(renewalResults, result) ? renewalResults[result] : null;
   const showContract = service && !projects.some(({ name }) => name === service) &&
     !subscriptions.some(({ plan }) => plan.name === service);
@@ -245,7 +247,7 @@ export default async function ClientProfile({
           const reminder = reminderType(renewal.dueDate, today);
           const overdue = reminder === "OVERDUE_NOTICE";
           const sentToday = renewal.notifications.some(
-            (notice) => notice.type === reminder && notice.sentOn.toISOString().slice(0, 10) === today,
+            (notice) => notice.sentOn.toISOString().slice(0, 10) === today,
           );
           const amount = renewal.amount ? currency.format(Number(renewal.amount)) : "Sin monto";
           const edit = subscription
@@ -306,7 +308,7 @@ export default async function ClientProfile({
                   <strong>{renewal.description}</strong>
                   <small>{formatDate(renewal.renewedAt || renewal.dueDate)} · {renewal.amount ? currency.format(Number(renewal.amount)) : "Sin monto"}</small>
                 </div>
-                <span>{renewalLabels[renewal.status]}</span>
+                <span>{openRenewals.includes(renewal.status) ? "Fuera del ciclo actual" : renewalLabels[renewal.status]}</span>
                 <Link className={styles.textLink} href={`/renovaciones?renovacion=${renewal.id}#renewal-${renewal.id}`}>Ver detalle</Link>
               </div>
             ))}

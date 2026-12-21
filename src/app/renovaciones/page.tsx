@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isCurrentCycle, operationalRenewalSelect } from "@/lib/operational-renewals";
+import { serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
+import RecordSearch, { searchKey } from "@/app/pagos/RecordSearch";
 import { reconcileRenewalRecords } from "@/lib/renewal-lifecycle";
 import {
   generatePaymentFromRenewal,
@@ -12,23 +15,26 @@ import styles from "./renovaciones.module.css";
 type RenewalsPageProps = {
   searchParams: Promise<{
     filtro?: string;
+    buscar?: string;
     resultado?: string;
     renovacion?: string;
   }>;
 };
 
-type RenewalFilter =
-  | "pendientes"
-  | "todas"
-  | "sin-aviso"
-  | "vencidas"
-  | "7"
-  | "15"
-  | "30"
-  | "futuras"
-  | "notificadas"
-  | "pagadas"
-  | "renovadas";
+const filterLabels = {
+  pendientes: "Por gestionar",
+  "sin-aviso": "Sin aviso",
+  vencidas: "Vencidas",
+  "7": "Próximos 7 días",
+  "15": "Próximos 15 días",
+  "30": "Próximos 30 días",
+  futuras: "Ciclos futuros",
+  notificadas: "Notificadas",
+  pagadas: "Pagadas",
+  renovadas: "Renovadas",
+  todas: "Todas",
+};
+type RenewalFilter = keyof typeof filterLabels;
 
 type ReminderType =
   | "FIRST_NOTICE"
@@ -36,46 +42,6 @@ type ReminderType =
   | "FINAL_NOTICE"
   | "OVERDUE_NOTICE"
   | "MANUAL";
-
-function getStartOfDay() {
-  return new Date(`${getChileDateKey()}T00:00:00.000Z`);
-}
-
-function getChileDateKey(
-  date = new Date(),
-) {
-  return new Intl.DateTimeFormat(
-    "en-CA",
-    {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      timeZone:
-        "America/Santiago",
-    },
-  ).format(date);
-}
-
-function addDays(
-  date: Date,
-  days: number,
-) {
-  const result =
-    new Date(date);
-
-  result.setDate(
-    result.getDate() + days,
-  );
-
-  result.setHours(
-    23,
-    59,
-    59,
-    999,
-  );
-
-  return result;
-}
 
 function formatDate(
   date: Date,
@@ -224,24 +190,7 @@ function getReminderTypeLabel(
   return labels[type];
 }
 
-function getDaysDifference(
-  dueDate: Date,
-  today: Date,
-) {
-  const dueDay = Date.parse(getChileDateKey(dueDate));
-  return Math.round((dueDay - today.getTime()) / 86_400_000);
-}
-
-function getDaysLabel(
-  dueDate: Date,
-  today: Date,
-) {
-  const days =
-    getDaysDifference(
-      dueDate,
-      today,
-    );
-
+function getDaysLabel(days: number) {
   if (days < 0) {
     const overdueDays =
       Math.abs(days);
@@ -262,9 +211,13 @@ function getDaysLabel(
   return `Faltan ${days} días`;
 }
 
-function getReminderInfo(
-  days: number,
-) {
+function getReminderInfo(days: number, monthly: boolean) {
+  if (monthly) {
+    if (days > 7) return { type: "MANUAL" as const, label: "Aviso 7 días antes", className: styles.reminderScheduled };
+    if (days > 0) return { type: "FIRST_NOTICE" as const, label: "Primer aviso", className: styles.reminderFirst };
+    return { type: "FINAL_NOTICE" as const, label: "Recordatorio final", className: styles.reminderFinal };
+  }
+
   if (days < 0) {
     return {
       type:
@@ -339,160 +292,6 @@ function isOpenRenewalStatus(
   ].includes(status);
 }
 
-function isOperationalRenewal(
-  renewal: {
-    client: { status: string };
-    project: { status: string } | null;
-    subscription: { status: string } | null;
-  },
-) {
-  const activeProjectStatuses = [
-    "DEVELOPMENT",
-    "ACTIVE",
-    "MAINTENANCE",
-  ];
-
-  return (
-    renewal.client.status === "ACTIVE" &&
-    (!renewal.project ||
-      activeProjectStatuses.includes(
-        renewal.project.status,
-      )) &&
-    (!renewal.subscription ||
-      renewal.subscription.status === "ACTIVE")
-  );
-}
-
-function isRenewalVisibleByFilter(
-  renewal: {
-    dueDate: Date;
-    status: string;
-    hasPaidPayment: boolean;
-    notifications: unknown[];
-    client: { status: string };
-    project: { status: string } | null;
-    subscription: { status: string } | null;
-  },
-
-  filter: RenewalFilter,
-
-  today: Date,
-) {
-  const operational =
-    isOperationalRenewal(renewal);
-
-  if (filter === "pendientes") {
-    const attentionLimit = addDays(
-      today,
-      30,
-    );
-
-    return (
-      operational &&
-      isOpenRenewalStatus(renewal.status) &&
-      renewal.dueDate <= attentionLimit
-    );
-  }
-
-  if (
-    filter === "todas"
-  ) {
-    return true;
-  }
-
-  if (
-    filter === "sin-aviso"
-  ) {
-    const attentionLimit = addDays(
-      today,
-      30,
-    );
-
-    return (
-      operational &&
-      isOpenRenewalStatus(
-        renewal.status,
-      ) &&
-      renewal.dueDate <= attentionLimit &&
-      renewal.notifications.length === 0
-    );
-  }
-
-  if (
-    filter === "vencidas"
-  ) {
-    return (
-      operational &&
-      renewal.dueDate < today &&
-      isOpenRenewalStatus(
-        renewal.status,
-      )
-    );
-  }
-
-  if (
-    filter === "notificadas"
-  ) {
-    return (
-      operational &&
-      renewal.status ===
-      "NOTIFIED"
-    );
-  }
-
-  if (filter === "futuras") {
-    const attentionLimit = addDays(
-      today,
-      30,
-    );
-
-    return (
-      operational &&
-      isOpenRenewalStatus(renewal.status) &&
-      renewal.dueDate > attentionLimit
-    );
-  }
-
-  if (filter === "pagadas") {
-    return renewal.status === "PAID" || renewal.hasPaidPayment;
-  }
-
-  if (
-    filter === "renovadas"
-  ) {
-    return (
-      renewal.status ===
-      "RENEWED"
-    );
-  }
-
-  const days =
-    Number(filter);
-
-  if (
-    [7, 15, 30].includes(
-      days,
-    )
-  ) {
-    const limit =
-      addDays(
-        today,
-        days,
-      );
-
-    return (
-      operational &&
-      renewal.dueDate >= today &&
-      renewal.dueDate <= limit &&
-      isOpenRenewalStatus(
-        renewal.status,
-      )
-    );
-  }
-
-  return true;
-}
-
 export default async function RenewalsPage({
   searchParams,
 }: RenewalsPageProps) {
@@ -503,358 +302,104 @@ export default async function RenewalsPage({
   const reconciliation =
     await reconcileRenewalRecords();
 
-  const allowedFilters: RenewalFilter[] = [
-    "pendientes",
-    "todas",
-    "sin-aviso",
-    "vencidas",
-    "7",
-    "15",
-    "30",
-    "futuras",
-    "notificadas",
-    "pagadas",
-    "renovadas",
-  ];
+  const requestedFilter = resolvedSearchParams.filtro;
+  const activeFilter = typeof requestedFilter === "string" && Object.hasOwn(filterLabels, requestedFilter)
+    ? requestedFilter as RenewalFilter : "pendientes";
+  const selectedId = resolvedSearchParams.renovacion;
+  const query = typeof resolvedSearchParams.buscar === "string" ? resolvedSearchParams.buscar.trim().slice(0, 120) : "";
+  const term = searchKey(query);
+  const todayChileKey = serviceDay(new Date());
+  const today = Date.parse(todayChileKey);
 
-  const requestedFilter =
-    resolvedSearchParams.filtro ??
-    "pendientes";
-
-  const activeFilter =
-    allowedFilters.includes(
-      requestedFilter as RenewalFilter,
-    )
-      ? (
-          requestedFilter as RenewalFilter
-        )
-      : "pendientes";
-
-  const today =
-    getStartOfDay();
-
-  const todayChileKey =
-    getChileDateKey();
-
-  const sevenDays =
-    addDays(
-      today,
-      7,
-    );
-
-  const fifteenDays =
-    addDays(
-      today,
-      15,
-    );
-
-  const thirtyDays =
-    addDays(
-      today,
-      30,
-    );
-
-  const [
-    renewals,
-    generatedPayments,
-  ] = await Promise.all([
+  const [records, generatedPayments] = await Promise.all([
     prisma.renewal.findMany({
-      orderBy: {
-        dueDate: "asc",
-      },
-
-      include: {
-        client: true,
-
-        project: true,
-
-        subscription: {
-          include: {
-            plan: true,
-          },
-        },
-
+      orderBy: { dueDate: "asc" },
+      select: {
+        ...operationalRenewalSelect,
+        description: true, amount: true, renewedAt: true, notifiedAt: true, updatedAt: true,
+        client: { select: {
+          ...operationalRenewalSelect.client.select,
+          id: true, businessName: true, tradeName: true, email: true, mainContactName: true,
+        } },
+        project: { select: {
+          ...operationalRenewalSelect.project.select,
+          domain: true, name: true, hostingCapacity: true,
+        } },
+        subscription: { select: {
+          ...operationalRenewalSelect.subscription.select,
+          billingCycle: true, plan: { select: { name: true } },
+        } },
         notifications: {
-          orderBy: {
-            sentAt: "desc",
-          },
+          select: { id: true, type: true, recipient: true, subject: true, sentOn: true, sentAt: true },
+          orderBy: { sentAt: "desc" },
         },
       },
     }),
-
     prisma.payment.findMany({
       where: {
         reference: { startsWith: "renewal:" },
         status: { in: ["PENDING", "OVERDUE", "PAID"] },
         OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
       },
-      select: { id: true, reference: true, status: true },
+      select: {
+        id: true, reference: true, status: true, clientId: true,
+        flowOrders: { where: { status: "PAID" }, take: 1, select: { id: true } },
+      },
       orderBy: { updatedAt: "desc" },
     }),
   ]);
 
   const paymentsByReference = new Map<string, (typeof generatedPayments)[number]>();
   for (const payment of generatedPayments) {
-    if (!payment.reference) continue;
-    if (!paymentsByReference.has(payment.reference) || payment.status === "PAID") {
-      paymentsByReference.set(payment.reference, payment);
+    const key = `${payment.clientId}:${payment.reference}`;
+    if (!paymentsByReference.has(key) || payment.status === "PAID" || payment.flowOrders.length) {
+      paymentsByReference.set(key, payment);
     }
   }
-  function hasPaidPayment(id: string) {
-    return paymentsByReference.get(`renewal:${id}`)?.status === "PAID";
-  }
-
-  const operationalRenewals = renewals.filter(
-    isOperationalRenewal,
-  );
-  const pendingCount =
-    operationalRenewals.filter((renewal) =>
-      isOpenRenewalStatus(renewal.status) &&
-      renewal.dueDate <= thirtyDays,
-    ).length;
-
-  const futureCount =
-    operationalRenewals.filter(
-      (renewal) =>
-        isOpenRenewalStatus(renewal.status) &&
-        renewal.dueDate > thirtyDays,
-    ).length;
-
-  const selectedId = resolvedSearchParams.renovacion;
-  const filteredRenewals = renewals.filter(renewal =>
-    selectedId
-      ? selectedId === renewal.id
-      : isRenewalVisibleByFilter(
-          { ...renewal, hasPaidPayment: hasPaidPayment(renewal.id) },
-          activeFilter,
-          today,
-        ),
-  );
-
-  const expiredCount =
-    operationalRenewals.filter(
-      (renewal) =>
-        renewal.dueDate <
-          today &&
-        isOpenRenewalStatus(
-          renewal.status,
-        ),
-    ).length;
-
-  const withoutNoticeCount =
-    operationalRenewals.filter(
-      (renewal) =>
-        isOpenRenewalStatus(
-          renewal.status,
-        ) &&
-        renewal.dueDate <=
-          thirtyDays &&
-        renewal.notifications
-          .length === 0,
-    ).length;
-
-  const nextSevenDaysCount =
-    operationalRenewals.filter(
-      (renewal) =>
-        renewal.dueDate >=
-          today &&
-        renewal.dueDate <=
-          sevenDays &&
-        isOpenRenewalStatus(
-          renewal.status,
-        ),
-    ).length;
-
-  const nextFifteenDaysCount =
-    operationalRenewals.filter(
-      (renewal) =>
-        renewal.dueDate >=
-          today &&
-        renewal.dueDate <=
-          fifteenDays &&
-        isOpenRenewalStatus(
-          renewal.status,
-        ),
-    ).length;
-
-  const nextThirtyDaysCount =
-    operationalRenewals.filter(
-      (renewal) =>
-        renewal.dueDate >=
-          today &&
-        renewal.dueDate <=
-          thirtyDays &&
-        isOpenRenewalStatus(
-          renewal.status,
-        ),
-    ).length;
-
-  const notifiedCount =
-    operationalRenewals.filter(
-      (renewal) =>
-        renewal.status ===
-        "NOTIFIED",
-    ).length;
-
-  const paidCount = renewals.filter(
-    renewal => renewal.status === "PAID" || hasPaidPayment(renewal.id),
-  ).length;
-
-  const renewedCount =
-    renewals.filter(
-      (renewal) =>
-        renewal.status ===
-        "RENEWED",
-    ).length;
-
-  const pendingAmount =
-    operationalRenewals
-      .filter((renewal) =>
-        isOpenRenewalStatus(
-          renewal.status,
-        ) &&
-        renewal.dueDate <=
-          thirtyDays,
-      )
-      .reduce(
-        (
-          total,
-          renewal,
-        ) =>
-          total +
-          Number(
-            renewal.amount ?? 0,
-          ),
-
-        0,
-      );
-
-  const filters: Array<{
-    label: string;
-    value: RenewalFilter;
-    count: number;
-  }> = [
-    {
-      label:
-        "Por gestionar",
-
-      value:
-        "pendientes",
-
-      count:
-        pendingCount,
-    },
-
-    {
-      label:
-        "Sin aviso",
-
-      value:
-        "sin-aviso",
-
-      count:
-        withoutNoticeCount,
-    },
-
-    {
-      label:
-        "Vencidas",
-
-      value:
-        "vencidas",
-
-      count:
-        expiredCount,
-    },
-
-    {
-      label:
-        "Próximos 7 días",
-
-      value:
-        "7",
-
-      count:
-        nextSevenDaysCount,
-    },
-
-    {
-      label:
-        "Próximos 15 días",
-
-      value:
-        "15",
-
-      count:
-        nextFifteenDaysCount,
-    },
-
-    {
-      label:
-        "Próximos 30 días",
-
-      value:
-        "30",
-
-      count:
-        nextThirtyDaysCount,
-    },
-
-    {
-      label:
-        "Ciclos futuros",
-
-      value:
-        "futuras",
-
-      count:
-        futureCount,
-    },
-
-    {
-      label:
-        "Notificadas",
-
-      value:
-        "notificadas",
-
-      count:
-        notifiedCount,
-    },
-
-    {
-      label:
-        "Pagadas",
-
-      value:
-        "pagadas",
-
-      count:
-        paidCount,
-    },
-
-    {
-      label:
-        "Renovadas",
-
-      value:
-        "renovadas",
-
-      count:
-        renewedCount,
-    },
-
-    {
-      label:
-        "Todas",
-
-      value:
-        "todas",
-
-      count:
-        renewals.length,
-    },
+  const renewals = records.flatMap(row => {
+    if (term && !searchKey([
+      row.client.businessName, row.client.tradeName, row.client.email, row.description,
+      row.project?.domain, row.project?.name, row.subscription?.plan.name,
+    ].join(" ")).includes(term)) return [];
+    const payment = paymentsByReference.get(`${row.clientId}:renewal:${row.id}`);
+    const paid = payment?.status === "PAID" || Boolean(payment?.flowOrders.length);
+    const operational = !paid && isCurrentCycle(row, todayChileKey);
+    const days = (Date.parse(serviceDay(row.dueDate)) - today) / 86_400_000;
+    const notified = row.status === "NOTIFIED" || Boolean(row.notifiedAt) || row.notifications.length > 0;
+    return [{ ...row, payment, paid, operational, days, notified }];
+  });
+  type Row = (typeof renewals)[number];
+  const matches: Record<RenewalFilter, (row: Row) => boolean> = {
+    pendientes: row => row.operational && row.days <= 30,
+    "sin-aviso": row => row.operational && row.days <= 30 && !row.notified,
+    vencidas: row => row.operational && row.days < 0,
+    "7": row => row.operational && row.days >= 0 && row.days <= 7,
+    "15": row => row.operational && row.days >= 0 && row.days <= 15,
+    "30": row => row.operational && row.days >= 0 && row.days <= 30,
+    futuras: row => row.operational && row.days > 30,
+    notificadas: row => row.operational && row.notified,
+    pagadas: row => row.status === "PAID" || row.paid,
+    renovadas: row => row.status === "RENEWED",
+    todas: () => true,
+  };
+  const pending = renewals.filter(matches.pendientes);
+  const pendingCount = pending.length;
+  const expiredCount = pending.filter(matches.vencidas).length;
+  const nextThirtyDaysCount = pendingCount - expiredCount;
+  const pendingAmount = pending.reduce((total, row) => total + Number(row.amount), 0);
+  const filterOrder: RenewalFilter[] = [
+    "pendientes", "sin-aviso", "vencidas", "7", "15", "30", "futuras", "notificadas", "pagadas", "renovadas", "todas",
   ];
+  const filters = filterOrder
+    .map(value => ({ value, label: filterLabels[value], count: renewals.filter(matches[value]).length }));
+  const filteredRenewals = selectedId
+    ? renewals.filter(row => row.id === selectedId)
+    : renewals.filter(matches[activeFilter]);
+  if (activeFilter === "renovadas" || activeFilter === "pagadas") filteredRenewals.reverse();
+  const params = new URLSearchParams({ filtro: activeFilter });
+  if (query) params.set("buscar", query);
+  if (selectedId) params.set("renovacion", selectedId);
+  const returnTo = `/renovaciones?${params}`;
 
   return (
     <main
@@ -868,28 +413,9 @@ export default async function RenewalsPage({
         }
       >
         <div>
-          <span
-            className={
-              styles.eyebrow
-            }
-          >
-            Administración de servicios
-          </span>
-
-          <h1>
-            Renovaciones
-          </h1>
-
-          <p>
-            Controla vencimientos,
-            prepara recordatorios,
-            conserva el historial y
-            genera los cobros de los
-            servicios administrados
-            por Vialoop.
-          </p>
+          <h1>Renovaciones</h1>
+          <p>Por gestionar incluye las vencidas y las que vencen dentro de 30 días.</p>
         </div>
-
         <div
           className={
             styles.headerActions
@@ -1019,6 +545,12 @@ export default async function RenewalsPage({
         </div>
       )}
 
+      {reconciliation.errors > 0 && (
+        <div role="alert" className={styles.noticeMessage}>
+          Quedaron pagos por conciliar. Verifica sus registros antes de generar nuevos cobros.
+        </div>
+      )}
+
       {reconciliation.reconciled > 0 && (
         <div className={styles.successMessage}>
           Se regularizaron automáticamente{" "}
@@ -1117,17 +649,13 @@ export default async function RenewalsPage({
               className={`${
                 styles.filterButton
               } ${
-                activeFilter ===
-                filter.value
+                !selectedId && activeFilter === filter.value
                   ? styles.activeFilter
                   : ""
               }`}
-              href={
-                filter.value ===
-                "pendientes"
-                  ? "/renovaciones"
-                  : `/renovaciones?filtro=${filter.value}`
-              }
+              aria-current={!selectedId && activeFilter === filter.value ? "page" : undefined}
+              prefetch={false}
+              href={{ pathname: "/renovaciones", query: { filtro: filter.value, ...(query && { buscar: query }) } }}
               key={
                 filter.value
               }
@@ -1153,19 +681,10 @@ export default async function RenewalsPage({
           }
         >
           <div>
-            <h2>
-              Calendario de vencimientos
-            </h2>
-
-            <p>
-              Se muestran{" "}
-              {
-                filteredRenewals.length
-              }{" "}
-              registros según el filtro
-              seleccionado.
-            </p>
+            <h2>Vencimientos</h2>
+            <p>{filteredRenewals.length} {filteredRenewals.length === 1 ? "registro" : "registros"}{query && ` para “${query}”`}</p>
           </div>
+          <RecordSearch path="/renovaciones" filter={activeFilter} query={query} />
         </div>
 
         {filteredRenewals.length ===
@@ -1188,11 +707,7 @@ export default async function RenewalsPage({
               para este filtro
             </h3>
 
-            <p>
-              Selecciona otro periodo
-              o estado para revisar
-              los demás registros.
-            </p>
+            <Link className={styles.viewButton} href="/renovaciones?filtro=todas">Ver todas las renovaciones</Link>
           </div>
         ) : (
           <div
@@ -1220,25 +735,9 @@ export default async function RenewalsPage({
               <tbody>
                 {filteredRenewals.map(
                   (renewal) => {
-                    const operational =
-                      isOperationalRenewal(
-                        renewal,
-                      );
-                    const open =
-                      isOpenRenewalStatus(
-                        renewal.status,
-                      );
-                    const daysDifference =
-                      getDaysDifference(
-                        renewal.dueDate,
-                        today,
-                      );
-
-                    const reminderInfo =
-                      getReminderInfo(
-                        daysDifference,
-                      );
-
+                    const { operational, payment, days: daysDifference } = renewal;
+                    const open = isOpenRenewalStatus(renewal.status) && !renewal.paid;
+                    const reminderInfo = getReminderInfo(daysDifference, renewal.subscription?.billingCycle === "MONTHLY");
                     const isOverdue =
                       operational &&
                       daysDifference <
@@ -1253,23 +752,13 @@ export default async function RenewalsPage({
                         30 &&
                       open;
 
-                    const paymentReference =
-                      `renewal:${renewal.id}`;
-
-                    const payment = paymentsByReference.get(paymentReference);
-                    const paymentStatus = payment?.status;
-
-                    const canGeneratePayment =
-                      operational &&
-                      Number(renewal.amount) > 0 &&
-                      open &&
-                      !paymentStatus;
-
-                    const ended = renewal.subscription?.endsAt && getChileDateKey(renewal.subscription.endsAt) < todayChileKey;
-                    const canNotify = operational && open && !ended;
-
-                    const canComplete = open && (operational || (ended && renewal.subscription?.status === "EXPIRED"));
-                    const missingPayment = ["PAID", "RENEWED"].includes(renewal.status) && paymentStatus !== "PAID";
+                    const canGeneratePayment = operational && Number(renewal.amount) > 0 && !payment;
+                    const ended = subscriptionTermEnded(renewal.subscription?.endsAt, todayChileKey);
+                    const canNotify = operational;
+                    const visualStatus = renewal.paid && renewal.status !== "RENEWED" ? "PAID"
+                      : isOverdue ? "EXPIRED" : renewal.status;
+                    const canComplete = open && isCurrentCycle(renewal, todayChileKey, true);
+                    const missingPayment = ["PAID", "RENEWED"].includes(renewal.status) && !renewal.paid;
 
                     const generatePaymentWithId =
                       generatePaymentFromRenewal.bind(
@@ -1277,34 +766,11 @@ export default async function RenewalsPage({
                         renewal.id,
                       );
 
-                    const serviceName =
-                      getRenewalTypeLabel(
-                        renewal.type,
-                      );
-
-                    const domain =
-                      renewal.project
-                        ?.domain ??
-                      renewal.project
-                        ?.name ??
-                      "Servicio Vialoop";
-
-                    const sentToday =
-                      renewal.notifications.some(
-                        (
-                          notification,
-                        ) =>
-                          notification.type ===
-                            reminderInfo.type &&
-                          notification.sentOn
-                            .toISOString()
-                            .slice(
-                              0,
-                              10,
-                            ) ===
-                            todayChileKey,
-                      );
-
+                    const serviceName = renewal.subscription?.plan.name || getRenewalTypeLabel(renewal.type);
+                    const domain = renewal.project?.domain || renewal.project?.name ||
+                      renewal.client.tradeName || renewal.client.businessName;
+                    const sentToday = renewal.notifications.some(notice =>
+                      notice.sentOn.toISOString().slice(0, 10) === todayChileKey);
                     const latestNotification =
                       renewal
                         .notifications[0] ??
@@ -1312,10 +778,7 @@ export default async function RenewalsPage({
 
                     const deadlineLabel = open
                       ? operational
-                        ? getDaysLabel(
-                            renewal.dueDate,
-                            today,
-                          )
+                        ? getDaysLabel(daysDifference)
                         : "Fuera de operación"
                       : renewal.status === "RENEWED"
                         ? renewal.renewedAt
@@ -1323,7 +786,7 @@ export default async function RenewalsPage({
                               renewal.renewedAt,
                             )}`
                           : "Ciclo renovado"
-                        : renewal.status === "PAID"
+                        : renewal.status === "PAID" || renewal.paid
                           ? "Pago confirmado"
                           : "Ciclo cancelado";
                     const deadlineClass = !open
@@ -1408,7 +871,7 @@ export default async function RenewalsPage({
                                 .email ??
                                 "Sin correo registrado"}
                             </span>
-                            {!operational && (
+                            {open && !operational && (
                               <span
                                 className={
                                   styles.inactiveLabel
@@ -1517,21 +980,13 @@ export default async function RenewalsPage({
                               styles.status
                             } ${
                               styles[
-                                `status${renewal.status
-                                  .charAt(
-                                    0,
-                                  )
-                                  .toUpperCase()}${renewal.status
-                                  .slice(
-                                    1,
-                                  )
-                                  .toLowerCase()}`
+                                `status${visualStatus.charAt(0)}${visualStatus.slice(1).toLowerCase()}`
                               ] ?? ""
                             }`}
                           >
-                            {renewal.status === "RENEWED" && paymentStatus === "PAID"
-                              ? "Pagada y renovada"
-                              : getRenewalStatusLabel(renewal.status)}
+                            {renewal.paid
+                              ? renewal.status === "RENEWED" ? "Pagada y renovada" : "Pagada"
+                              : getRenewalStatusLabel(visualStatus)}
                           </span>
                         </td>
 
@@ -1543,6 +998,8 @@ export default async function RenewalsPage({
                           >
                             {(canComplete || missingPayment) && (
                               <RenewalCompletionForm
+                                key={`pago-${renewal.updatedAt.toISOString()}`}
+                                returnTo={returnTo}
                                 recordOnly={missingPayment}
                                 amountCLP={Number(renewal.amount)}
                                 amount={formatCurrency(
@@ -1572,12 +1029,9 @@ export default async function RenewalsPage({
 
                             {canNotify && (
                               <RenewalEmailComposer
-                                alreadyNotified={
-                                  renewal
-                                    .notifications
-                                    .length >
-                                  0
-                                }
+                                key={`aviso-${renewal.updatedAt.toISOString()}`}
+                                returnTo={returnTo}
+                                alreadyNotified={renewal.notified}
                                 amount={formatCurrency(
                                   renewal.amount,
                                 )}
@@ -1650,12 +1104,14 @@ export default async function RenewalsPage({
                               >
                                 {payment.status === "PAID" ? "Ver pago" : "Ver cobro"}
                               </Link>
-                            ) : canComplete ? (
+                            ) : canComplete && !Number(renewal.amount) ? (
                               <Link
                                 className={
                                   styles.viewButton
                                 }
-                                href={`/clientes/${renewal.client.id}/editar`}
+                                href={renewal.subscriptionId
+                                  ? `/suscripciones/${renewal.subscriptionId}/editar`
+                                  : `/clientes/${renewal.client.id}/editar?renovacion=${renewal.id}#renovacion`}
                               >
                                 Completar monto
                               </Link>

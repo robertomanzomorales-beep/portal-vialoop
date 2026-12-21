@@ -9,7 +9,7 @@ import { parseScheduledTaskMetadata } from "@/lib/scheduled-task";
 import ClientTasks from "../ClientTasks";
 import DeleteClientButton from "../DeleteClientButton";
 import WelcomeEmailComposer from "../WelcomeEmailComposer";
-import { clientLabels, closedRequests, formatDate } from "../client-view";
+import { chileDateKey, clientLabels, closedRequests, formatDate } from "../client-view";
 import styles from "../clientes.module.css";
 import ClientProfile from "./ClientProfile";
 
@@ -215,7 +215,7 @@ async function ClientSales({ clientId }: { clientId: string }) {
     prisma.payment.findMany({
       where: { clientId },
       orderBy: { createdAt: "desc" },
-      select: { id: true, description: true, amount: true, paidAt: true, dueDate: true, status: true, notes: true },
+      select: { id: true, description: true, amount: true, paidAt: true, dueDate: true, status: true, notes: true, reference: true },
     }),
     prisma.activityLog.findMany({
       where: { clientId, entityType: "Quotation" },
@@ -223,6 +223,7 @@ async function ClientSales({ clientId }: { clientId: string }) {
       select: { id: true, metadata: true },
     }),
   ]);
+  const today = chileDateKey();
   const references = new Set(sales
     .filter((sale) => sale.status === "ACTIVE")
     .flatMap((sale) => sale.payments.map((payment) => payment.reference)),
@@ -241,7 +242,7 @@ async function ClientSales({ clientId }: { clientId: string }) {
         id: sale.id,
         date: sale.saleDate,
         name: `Venta ${sale.number} · ${sale.service}`,
-        href: `/ventas?periodo=${sale.saleDate.toISOString().slice(0, 7)}`,
+        href: `/ventas?periodo=${sale.saleDate.toISOString().slice(0, 7)}#venta-${sale.id}`,
         net, total,
         status: sale.status === "CANCELLED" ? "Anulada" : balance < 0 ? `Excedente ${money.format(-balance)}` :
           balance === 0 ? "Pagada" : `Saldo ${money.format(balance)}`,
@@ -253,10 +254,12 @@ async function ClientSales({ clientId }: { clientId: string }) {
         id: payment.id,
         date: payment.paidAt || payment.dueDate,
         name: payment.description,
-        href: `/pagos#pago-${payment.id}`,
+        href: `/pagos?cobro=${payment.id}#pago-${payment.id}`,
         net: netFromGross(total),
         total,
-        status: paymentLabels[payment.status],
+        status: payment.dueDate && ["PENDING", "OVERDUE"].includes(payment.status)
+          ? (payment.dueDate.toISOString().slice(0, 10) < today ? "Vencido" : "Pendiente")
+          : paymentLabels[payment.status],
       };
     }),
   ].sort((a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0));
@@ -287,17 +290,35 @@ async function ClientSales({ clientId }: { clientId: string }) {
         {quotations.map((log) => {
           const quotation = parseQuotationMetadata(log.metadata);
           if (!quotation) return null;
+          const paid = quotation.commercialStatus === "PAID" || payments.some((payment) =>
+            payment.status === "PAID" && (payment.reference === `quotation:${log.id}` || payment.id === quotation.flowPaymentId),
+          );
+          const edit = `/cotizaciones?editar=${log.id}#envio`;
+          const view = `/cotizaciones?folio=${log.id}#cotizacion-${log.id}`;
+          const failed = !paid && quotation.commercialStatus !== "ACCEPTED" && quotation.emailStatus === "FAILED";
+          let state = "Por confirmar";
+          if (paid) state = "Pagada";
+          else if (quotation.commercialStatus === "ACCEPTED") state = "Aceptada · pago pendiente";
+          else if (quotation.commercialStatus === "REJECTED") state = "Rechazada";
+          else if (failed) state = "Revisar envío";
+          else if (quotation.emailStatus === "SENT") {
+            state = quotation.validUntil && quotation.validUntil < today ? "Vencida" : "Por aceptar";
+          }
           return (
-            <Link className={styles.serviceRow} key={log.id} href={`/api/cotizaciones/${log.id}/pdf`} target="_blank">
+            <div className={styles.serviceRow} key={log.id}>
               <div>
-                <strong>{quotation.number} · Ver PDF</strong>
+                <strong>
+                  <Link className={styles.textLink} href={view}>{quotation.number}</Link>
+                  {" · "}
+                  <a href={`/api/cotizaciones/${log.id}/pdf`} target="_blank" rel="noreferrer">Ver PDF</a>
+                </strong>
                 <small>{quotation.referenceName || quotation.projectName}</small>
               </div>
               <div>
                 <strong>{money.format(quotation.totalAmount)}</strong>
-                <small>{quotation.emailStatus === "SENT" ? "Enviada" : quotation.emailStatus === "FAILED" ? "Error de envío" : "Pendiente"}</small>
+                <small><Link className={failed ? styles.overdue : styles.textLink} href={failed ? edit : view}>{state}</Link></small>
               </div>
-            </Link>
+            </div>
           );
         })}
       </section>

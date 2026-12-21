@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getSalesGoalKey } from "@/lib/sales-goal";
+import { pendingChargeWhere } from "./invoice-summary";
 
 type SaleActionState = {
   ok: boolean;
@@ -118,9 +119,10 @@ export async function saveSale(
       where: {
         id: saleId,
         status: "ACTIVE",
+        manualCharges: { none: pendingChargeWhere },
         OR: [
           { clientId },
-          { payments: { none: { reference: { startsWith: "payment:" } } } },
+          { payments: { none: {} }, manualCharges: { none: {} } },
         ],
       },
       data: {
@@ -134,7 +136,7 @@ export async function saveSale(
     if (!updated.count) {
       return {
         ok: false,
-        message: "Revisa el estado de la venta. Si tiene pagos vinculados, debe conservar su cliente.",
+        message: "Resuelve los cobros abiertos antes de editar. Una venta con abonos o cobros debe conservar su cliente.",
       };
     }
   } else {
@@ -174,6 +176,7 @@ export async function cancelSale(formData: FormData) {
       id: saleId,
       status: "ACTIVE",
       payments: { none: {} },
+      manualCharges: { none: pendingChargeWhere },
     },
     data: {
       status: "CANCELLED",
@@ -221,13 +224,22 @@ export async function deleteSale(
     const deleted = await prisma.sale.deleteMany({
       where: {
         id: sale.id,
-        payments: { none: { reference: { startsWith: "payment:" } } },
+        payments: {
+          none: {
+            OR: [
+              { reference: { startsWith: "payment:" } },
+              { invoice: { isNot: null } },
+              { receipt: { isNot: null } },
+            ],
+          },
+        },
+        manualCharges: { none: {} },
       },
     });
     if (!deleted.count) {
       return {
         ok: false,
-        message: "Esta venta tiene pagos vinculados. Revisa el cobro asociado.",
+        message: "Esta venta tiene cobros o pagos vinculados. Se conserva su historial.",
       };
     }
   } catch (error) {

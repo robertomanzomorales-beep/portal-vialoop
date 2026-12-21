@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { serviceDay } from "@/lib/subscription-renewals";
+import RecordSearch, { searchKey } from "./RecordSearch";
 import {
   cancelPayment,
 } from "./actions";
@@ -12,6 +14,7 @@ import styles from "./pagos.module.css";
 type PaymentsPageProps = {
   searchParams: Promise<{
     filtro?: string;
+    buscar?: string;
     resultado?: string;
     correo?: string;
     cobro?: string;
@@ -19,13 +22,17 @@ type PaymentsPageProps = {
   }>;
 };
 
-type PaymentFilter =
-  | "todos"
-  | "pendientes"
-  | "vencidos"
-  | "pagados"
-  | "cancelados"
-  | "pruebas";
+const filterLabels = {
+  todos: "Todos",
+  vencidos: "Vencidos",
+  pendientes: "Pendientes",
+  pagados: "Pagados",
+  cancelados: "Cancelados",
+  reembolsados: "Reembolsados",
+  pruebas: "Pruebas",
+};
+
+type PaymentFilter = keyof typeof filterLabels;
 
 function formatDate(
   date: Date | null | undefined,
@@ -132,42 +139,6 @@ function getPaymentMethodLabel(
     method;
 }
 
-function formatDateInput(
-  date: Date,
-) {
-  const parts =
-    new Intl.DateTimeFormat(
-      "en-CA",
-      {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        timeZone:
-          "America/Santiago",
-      },
-    ).formatToParts(date);
-
-  const year =
-    parts.find(
-      (part) =>
-        part.type === "year",
-    )?.value ?? "";
-
-  const month =
-    parts.find(
-      (part) =>
-        part.type === "month",
-    )?.value ?? "";
-
-  const day =
-    parts.find(
-      (part) =>
-        part.type === "day",
-    )?.value ?? "";
-
-  return `${year}-${month}-${day}`;
-}
-
 function getFlowStatusLabel(
   status:
     | string
@@ -212,72 +183,13 @@ function isTestPayment(
   );
 }
 
-function isVisibleByFilter(
-  payment: {
-    status: string;
-    notes: string | null;
-  },
-  filter: PaymentFilter,
-) {
-  const isTest =
-    isTestPayment(
-      payment.notes,
-    );
-
-  if (
-    filter === "pruebas"
-  ) {
-    return isTest;
-  }
-
-  if (isTest) {
-    return false;
-  }
-
-  if (
-    filter === "todos"
-  ) {
-    return true;
-  }
-
-  if (
-    filter === "pendientes"
-  ) {
-    return (
-      payment.status ===
-      "PENDING"
-    );
-  }
-
-  if (
-    filter === "vencidos"
-  ) {
-    return (
-      payment.status ===
-      "OVERDUE"
-    );
-  }
-
-  if (
-    filter === "pagados"
-  ) {
-    return (
-      payment.status ===
-      "PAID"
-    );
-  }
-
-  if (
-    filter === "cancelados"
-  ) {
-    return (
-      payment.status ===
-      "CANCELLED"
-    );
-  }
-
-  return true;
-}
+const paymentGroups = {
+  PENDING: "pendientes",
+  OVERDUE: "vencidos",
+  PAID: "pagados",
+  CANCELLED: "cancelados",
+  REFUNDED: "reembolsados",
+} as const;
 
 export default async function PaymentsPage({
   searchParams,
@@ -286,236 +198,59 @@ export default async function PaymentsPage({
   const resolvedSearchParams =
     await searchParams;
 
-  const validFilters: PaymentFilter[] = [
-    "todos",
-    "pendientes",
-    "vencidos",
-    "pagados",
-    "cancelados",
-    "pruebas",
-  ];
+  const requestedFilter = resolvedSearchParams.filtro;
+  const activeFilter = typeof requestedFilter === "string" && Object.hasOwn(filterLabels, requestedFilter)
+    ? requestedFilter as PaymentFilter
+    : "todos";
+  const query = typeof resolvedSearchParams.buscar === "string" ? resolvedSearchParams.buscar.trim().slice(0, 120) : "";
+  const term = searchKey(query);
+  const today = serviceDay(new Date());
 
-  const requestedFilter =
-    resolvedSearchParams.filtro ??
-    "todos";
-
-  const activeFilter =
-    validFilters.includes(
-      requestedFilter as PaymentFilter,
-    )
-      ? (
-          requestedFilter as PaymentFilter
-        )
-      : "todos";
-
-  const payments =
-    await prisma.payment.findMany({
-      orderBy: [
-        {
-          dueDate:
-            "asc",
-        },
-        {
-          createdAt:
-            "desc",
-        },
-      ],
-
-      include: {
-        client:
-          true,
-
-        subscription: {
-          include: {
-            plan:
-              true,
-          },
-        },
-
-        flowOrders: {
-          orderBy: {
-            createdAt:
-              "desc",
-          },
-
-          take:
-            1,
-        },
-
-        receipt:
-          true,
-
-        invoice:
-          true,
+  // Only read a PDF when actually sending it. The list needs document metadata.
+  const records = await prisma.payment.findMany({
+    orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
+    include: {
+      client: { select: { businessName: true, tradeName: true, email: true } },
+      subscription: { select: { plan: { select: { name: true } } } },
+      flowOrders: {
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        select: { status: true, flowOrder: true, paymentUrl: true },
       },
-    });
-
-  const realPayments =
-    payments.filter(
-      (payment) =>
-        !isTestPayment(
-          payment.notes,
-        ),
-    );
-
-  const testPayments =
-    payments.filter(
-      (payment) =>
-        isTestPayment(
-          payment.notes,
-        ),
-    );
-
-  const filteredPayments =
-    payments.filter(
-      (payment) =>
-        isVisibleByFilter(
-          payment,
-          activeFilter,
-        ),
-    );
-
-  const pendingCount =
-    realPayments.filter(
-      (payment) =>
-        payment.status ===
-        "PENDING",
-    ).length;
-
-  const overdueCount =
-    realPayments.filter(
-      (payment) =>
-        payment.status ===
-        "OVERDUE",
-    ).length;
-
-  const paidCount =
-    realPayments.filter(
-      (payment) =>
-        payment.status ===
-        "PAID",
-    ).length;
-
-  const cancelledCount =
-    realPayments.filter(
-      (payment) =>
-        payment.status ===
-        "CANCELLED",
-    ).length;
-
-  const pendingAmount =
-    realPayments
-      .filter(
-        (payment) =>
-          payment.status ===
-            "PENDING" ||
-          payment.status ===
-            "OVERDUE",
-      )
-      .reduce(
-        (
-          total,
-          payment,
-        ) =>
-          total +
-          Number(
-            payment.amount,
-          ),
-
-        0,
-      );
-
-  const paidAmount =
-    realPayments
-      .filter(
-        (payment) =>
-          payment.status ===
-          "PAID",
-      )
-      .reduce(
-        (
-          total,
-          payment,
-        ) =>
-          total +
-          Number(
-            payment.amount,
-          ),
-
-        0,
-      );
-
-  const filters: Array<{
-    label: string;
-    value: PaymentFilter;
-    count: number;
-  }> = [
-    {
-      label:
-        "Todos",
-
-      value:
-        "todos",
-
-      count:
-        realPayments.length,
+      receipt: true,
+      invoice: { omit: { fileData: true } },
     },
+  });
 
-    {
-      label:
-        "Pendientes",
-
-      value:
-        "pendientes",
-
-      count:
-        pendingCount,
-    },
-
-    {
-      label:
-        "Vencidos",
-
-      value:
-        "vencidos",
-
-      count:
-        overdueCount,
-    },
-
-    {
-      label:
-        "Pagados",
-
-      value:
-        "pagados",
-
-      count:
-        paidCount,
-    },
-
-    {
-      label:
-        "Cancelados",
-
-      value:
-        "cancelados",
-
-      count:
-        cancelledCount,
-    },
-
-    {
-      label:
-        "Pruebas",
-
-      value:
-        "pruebas",
-
-      count:
-        testPayments.length,
-    },
-  ];
+  const payments = records.flatMap((payment) => {
+    if (term && !searchKey([
+      payment.client.businessName, payment.client.tradeName, payment.client.email, payment.description,
+      payment.subscription?.plan.name, payment.invoice?.invoiceNumber, payment.receipt?.number,
+      payment.flowOrders[0]?.flowOrder,
+    ].join(" ")).includes(term)) return [];
+    const open = payment.status === "PENDING" || payment.status === "OVERDUE";
+    const status = open && payment.dueDate
+      ? serviceDay(payment.dueDate) < today ? "OVERDUE" as const : "PENDING" as const
+      : payment.status;
+    return [{ ...payment, status, open, group: isTestPayment(payment.notes) ? "pruebas" : paymentGroups[status] }];
+  });
+  const realPayments = payments.filter(row => row.group !== "pruebas");
+  const count = (group: PaymentFilter) => group === "todos"
+    ? realPayments.length : payments.filter(row => row.group === group).length;
+  const filters = (Object.keys(filterLabels) as PaymentFilter[])
+    .map(value => ({ value, label: filterLabels[value], count: count(value) }))
+    .filter(item => item.value !== "reembolsados" || item.count || activeFilter === item.value);
+  const pendingCount = count("pendientes");
+  const overdueCount = count("vencidos");
+  const pendingAmount = realPayments.reduce((sum, row) => row.open ? sum + Number(row.amount) : sum, 0);
+  const paidAmount = realPayments.reduce((sum, row) => row.status === "PAID" ? sum + Number(row.amount) : sum, 0);
+  const filteredPayments = activeFilter === "todos" ? realPayments : payments.filter(row => row.group === activeFilter);
+  filteredPayments.sort((a, b) => {
+    if (a.open !== b.open) return a.open ? -1 : 1;
+    if (a.open) return 0; // The database already ordered open payments by due date.
+    return (b.paidAt ?? b.updatedAt).getTime() - (a.paidAt ?? a.updatedAt).getTime();
+  });
+  const selected = payments.find(row => row.id === resolvedSearchParams.cobro);
 
   return (
     <main
@@ -529,25 +264,8 @@ export default async function PaymentsPage({
         }
       >
         <div>
-          <span
-            className={
-              styles.eyebrow
-            }
-          >
-            Administración financiera
-          </span>
-
-          <h1>
-            Pagos y cobros
-          </h1>
-
-          <p>
-            Registra pagos, genera
-            enlaces Flow, controla
-            vencimientos y conserva el
-            historial financiero de los
-            clientes de Vialoop.
-          </p>
+          <h1>Pagos y hosting</h1>
+          <p>Los cobros abiertos aparecen primero, seguidos de los pagos más recientes.</p>
         </div>
 
         <div
@@ -574,6 +292,16 @@ export default async function PaymentsPage({
           </Link>
         </div>
       </header>
+
+      {resolvedSearchParams.resultado === "fecha-invalida" && (
+        <div role="alert" className={styles.noticeMessage}>La fecha del pago debe ser hoy o anterior.</div>
+      )}
+      {selected && (
+        <div className={styles.noticeMessage}>
+          {selected.client.businessName} · {selected.description} · {formatCurrency(selected.amount)}{" "}
+          <Link href={`#pago-${selected.id}`}>Ir al cobro</Link>
+        </div>
+      )}
 
       {resolvedSearchParams.resultado ===
         "creado" && (
@@ -608,7 +336,7 @@ export default async function PaymentsPage({
         >
           La orden Flow fue creada
           correctamente. El botón
-          “Acceder a Flow · cuotas” ya está
+          “Pagar con Flow · hasta 3 cuotas” ya está
           disponible en el cobro.
         </div>
       )}
@@ -622,7 +350,7 @@ export default async function PaymentsPage({
         >
           Este cobro ya tiene una orden
           Flow pendiente. Utiliza el
-          botón “Acceder a Flow · cuotas”.
+          botón “Pagar con Flow · hasta 3 cuotas”.
         </div>
       )}
 
@@ -662,8 +390,7 @@ export default async function PaymentsPage({
         >
           Flow rechazó la solicitud o
           no fue posible conectarse.
-          Revisa las credenciales y la
-          terminal del proyecto.
+          El cobro sigue disponible para registrar una transferencia.
         </div>
       )}
 
@@ -877,7 +604,7 @@ export default async function PaymentsPage({
           No fue posible guardar o
           enviar la factura. Revisa el
           número, la fecha y que el PDF
-          no supere los 5 MB.
+          no supere los 4 MB.
         </div>
       )}
 
@@ -942,7 +669,7 @@ export default async function PaymentsPage({
 
         <article>
           <span>
-            Ingresos reales
+            Total pagado
           </span>
 
           <strong
@@ -956,7 +683,7 @@ export default async function PaymentsPage({
           </strong>
 
           <p>
-            Excluye registros de prueba
+            Acumulado de los cobros registrados
           </p>
         </article>
       </section>
@@ -978,12 +705,9 @@ export default async function PaymentsPage({
                   ? styles.activeFilter
                   : ""
               }`}
-              href={
-                filter.value ===
-                "todos"
-                  ? "/pagos"
-                  : `/pagos?filtro=${filter.value}`
-              }
+              aria-current={activeFilter === filter.value ? "page" : undefined}
+              prefetch={false}
+              href={{ pathname: "/pagos", query: { filtro: filter.value, ...(query && { buscar: query }) } }}
               key={
                 filter.value
               }
@@ -1009,19 +733,10 @@ export default async function PaymentsPage({
           }
         >
           <div>
-            <h2>
-              Registro financiero
-            </h2>
-
-            <p>
-              Se muestran{" "}
-              {
-                filteredPayments.length
-              }{" "}
-              registros según el filtro
-              seleccionado.
-            </p>
+            <h2>Registro financiero</h2>
+            <p>{filteredPayments.length} {filteredPayments.length === 1 ? "registro" : "registros"}{query && ` para “${query}”`}</p>
           </div>
+          <RecordSearch path="/pagos" filter={activeFilter} query={query} />
         </div>
 
         {filteredPayments.length ===
@@ -1044,12 +759,7 @@ export default async function PaymentsPage({
               este filtro
             </h3>
 
-            <p>
-              Los cobros generados
-              desde renovaciones
-              aparecerán en esta
-              sección.
-            </p>
+            <Link className={styles.viewButton} href="/pagos">Ver todos los cobros</Link>
           </div>
         ) : (
           <div
@@ -1151,10 +861,15 @@ export default async function PaymentsPage({
                               styles.secondaryText
                             }
                           >
-                            {payment.subscription
-                              ?.plan.name ??
-                              payment.reference ??
-                              "Cobro manual"}
+                            {payment.reference?.startsWith("renewal:") ? (
+                              <Link prefetch={false} href={`/renovaciones?renovacion=${payment.reference.slice(8)}#renewal-${payment.reference.slice(8)}`}>
+                                {payment.subscription?.plan.name || "Ver renovación"}
+                              </Link>
+                            ) : payment.subscription?.plan.name ?? (
+                              payment.reference?.startsWith("sale:") ? "Venta vinculada" :
+                              payment.reference?.startsWith("quotation:") ? "Cotización" :
+                              payment.reference || "Cobro manual"
+                            )}
                           </span>
 
                           {latestFlowOrder && (
@@ -1229,7 +944,7 @@ export default async function PaymentsPage({
                               styles.actions
                             }
                           >
-                            {canManage && (
+                            {canManage && !isTest && (
                               <>
                                 {hasPendingFlowLink &&
                                 latestFlowOrder
@@ -1314,141 +1029,32 @@ export default async function PaymentsPage({
                                 description={
                                   payment.description
                                 }
-                                invoice={
-                                  payment.invoice
-                                    ? {
-                                        invoiceNumber:
-                                          payment
-                                            .invoice
-                                            .invoiceNumber,
-                                        issueDate:
-                                          formatDateInput(
-                                            payment
-                                              .invoice
-                                              .issueDate,
-                                          ),
-                                        recipientName:
-                                          payment
-                                            .invoice
-                                            .recipientName,
-                                        recipientEmail:
-                                          payment
-                                            .invoice
-                                            .recipientEmail,
-                                        serviceDescription:
-                                          payment
-                                            .invoice
-                                            .serviceDescription,
-                                        netAmount:
-                                          Number(
-                                            payment
-                                              .invoice
-                                              .netAmount,
-                                          ),
-                                        taxAmount:
-                                          Number(
-                                            payment
-                                              .invoice
-                                              .taxAmount,
-                                          ),
-                                        totalAmount:
-                                          Number(
-                                            payment
-                                              .invoice
-                                              .totalAmount,
-                                          ),
-                                        paymentCondition:
-                                          null,
-                                        fileName:
-                                          payment
-                                            .invoice
-                                            .fileName,
-                                        emailStatus:
-                                          payment
-                                            .invoice
-                                            .emailStatus,
-                                        lastError:
-                                          payment
-                                            .invoice
-                                            .lastError,
-                                      }
-                                    : null
-                                }
-                                paidAt={
-                                  payment.paidAt
-                                    ? formatDateInput(
-                                        payment.paidAt,
-                                      )
-                                    : null
-                                }
-                                paymentId={
-                                  payment.id
-                                }
-                                paymentMethod={
-                                  payment.method
-                                }
-                                receipt={
-                                  payment.receipt
-                                    ? {
-                                        number:
-                                          payment
-                                            .receipt
-                                            .number,
-                                        recipientName:
-                                          payment
-                                            .receipt
-                                            .recipientName,
-                                        recipientEmail:
-                                          payment
-                                            .receipt
-                                            .recipientEmail,
-                                        serviceDescription:
-                                          payment
-                                            .receipt
-                                            .serviceDescription,
-                                        projectReference:
-                                          payment
-                                            .receipt
-                                            .projectReference,
-                                        coveragePeriod:
-                                          payment
-                                            .receipt
-                                            .coveragePeriod,
-                                        paymentReference:
-                                          payment
-                                            .receipt
-                                            .paymentReference,
-                                        netAmount:
-                                          Number(
-                                            payment
-                                              .receipt
-                                              .netAmount,
-                                          ),
-                                        taxAmount:
-                                          Number(
-                                            payment
-                                              .receipt
-                                              .taxAmount,
-                                          ),
-                                        totalAmount:
-                                          Number(
-                                            payment
-                                              .receipt
-                                              .totalAmount,
-                                          ),
-                                        balanceAmount:
-                                          0,
-                                        emailStatus:
-                                          payment
-                                            .receipt
-                                            .emailStatus,
-                                        lastError:
-                                          payment
-                                            .receipt
-                                            .lastError,
-                                      }
-                                    : null
-                                }
+                                invoice={payment.invoice ? {
+                                  invoiceNumber: payment.invoice.invoiceNumber,
+                                  recipientEmail: payment.invoice.recipientEmail,
+                                  fileName: payment.invoice.fileName,
+                                  emailStatus: payment.invoice.emailStatus,
+                                  lastError: payment.invoice.lastError,
+                                  version: payment.invoice.updatedAt.toISOString(),
+                                } : null}
+                                paidAt={payment.paidAt ? serviceDay(payment.paidAt) : null}
+                                paymentId={payment.id}
+                                paymentMethod={payment.method}
+                                receipt={payment.receipt ? {
+                                  number: payment.receipt.number,
+                                  recipientName: payment.receipt.recipientName,
+                                  recipientEmail: payment.receipt.recipientEmail,
+                                  serviceDescription: payment.receipt.serviceDescription,
+                                  projectReference: payment.receipt.projectReference,
+                                  coveragePeriod: payment.receipt.coveragePeriod,
+                                  paymentReference: payment.receipt.paymentReference,
+                                  netAmount: Number(payment.receipt.netAmount),
+                                  taxAmount: Number(payment.receipt.taxAmount),
+                                  totalAmount: Number(payment.receipt.totalAmount),
+                                  emailStatus: payment.receipt.emailStatus,
+                                  lastError: payment.receipt.lastError,
+                                  version: payment.receipt.updatedAt.toISOString(),
+                                } : null}
                               />
                             )}
 

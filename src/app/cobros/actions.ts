@@ -4,6 +4,10 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { createFlowPayment } from "@/lib/flow";
+import type { Prisma } from "@/generated/prisma/client";
+import { mailFailure, refreshClientMail } from "@/lib/client-mail";
+import { protectMailText } from "@/lib/mail-archive";
+import { balanceFields, chargeBalances } from "./balance";
 import { sendEmail } from "@/lib/mail";
 import { buildManualChargeEmail } from "@/lib/manual-charge-email-template";
 import { prisma } from "@/lib/prisma";
@@ -11,6 +15,7 @@ import { lockSaleCharge, synchronizeSaleFlowPayment } from "@/lib/sale-flow-paym
 
 export type ChargeActionState = {
   ok: boolean;
+  chargeId?: string;
   message: string;
 };
 
@@ -29,13 +34,13 @@ function optionalText(formData: FormData, field: string) {
 }
 
 function parseMoney(value: string) {
-  const amount = Number(value.replace(/[^\d]/g, ""));
+  const amount = Number(value);
 
-  if (!Number.isFinite(amount) || amount <= 0) {
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
     throw new Error("Ingresa un monto mayor que cero.");
   }
 
-  return Math.round(amount);
+  return amount;
 }
 
 function parseOptionalDate(value: string) {
@@ -49,7 +54,7 @@ function parseOptionalDate(value: string) {
 
   const date = new Date(`${value}T12:00:00.000Z`);
 
-  if (Number.isNaN(date.getTime())) {
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
     throw new Error("La fecha límite no es válida.");
   }
 
@@ -57,7 +62,7 @@ function parseOptionalDate(value: string) {
 }
 
 function validEmail(value: string) {
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+  if (value.length > 254 || !/^[^\s@<>,;:"\\]+@[\w.-]+\.[a-z]{2,}$/i.test(value)) {
     throw new Error("El correo del destinatario no es válido.");
   }
 
@@ -71,11 +76,6 @@ function errorMessage(error: unknown) {
   return error instanceof Error
     ? error.message
     : "No fue posible completar la operación.";
-}
-
-function grossFromNet(netAmount: unknown) {
-  const net = Math.round(Number(netAmount));
-  return net + Math.round(net * 0.19);
 }
 
 function appUrl() {
@@ -106,54 +106,42 @@ function flowSubject(value: string) {
   return subject.length <= 120 ? subject : `${subject.slice(0, 117)}...`;
 }
 
-async function remainingForSale(saleId: string) {
-  const sale = await prisma.sale.findUnique({
-    where: { id: saleId },
+function refreshCharge(clientId?: string) {
+  revalidatePath("/");
+  revalidatePath("/ventas");
+  revalidatePath("/cobros");
+  if (clientId) refreshClientMail(clientId);
+}
+
+async function readOpenCharge(tx: Prisma.TransactionClient, id: string) {
+  await lockSaleCharge(tx, id);
+  const charge = await tx.manualCharge.findUnique({
+    where: { id },
     include: {
-      client: true,
-      payments: {
-        select: { amount: true },
+      payment: { select: { id: true } },
+      sale: {
+        select: {
+          ...balanceFields,
+          clientId: true,
+          client: { select: { businessName: true, tradeName: true } },
+        },
+      },
+      flowOrders: {
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        select: { token: true, status: true, paymentUrl: true },
       },
     },
   });
-
-  if (!sale) {
-    throw new Error("La venta seleccionada ya no existe.");
+  if (!charge || charge.payment || charge.status === "CANCELLED" || charge.status === "PAID") {
+    throw new Error("El cobro ya no está abierto.");
   }
-
-  if (sale.status !== "ACTIVE") {
-    throw new Error("No se pueden crear cobros para una venta anulada.");
+  const { openIds, available } = chargeBalances(charge.sale);
+  const canReopen = charge.status === "REJECTED" && Number(charge.amount) <= available;
+  if (!openIds.has(id) && !canReopen) {
+    throw new Error("El saldo de la venta cambió. Revisa sus pagos y cobros abiertos antes de continuar.");
   }
-
-  const total = grossFromNet(sale.netAmount);
-  const paid = sale.payments.reduce(
-    (sum, payment) => sum + Number(payment.amount),
-    0,
-  );
-
-  return {
-    sale,
-    total,
-    paid,
-    balance: Math.max(total - paid, 0),
-  };
-}
-
-async function paymentUrlForCharge(chargeId: string) {
-  const order = await prisma.saleFlowOrder.findFirst({
-    where: {
-      manualChargeId: chargeId,
-      status: "PENDING",
-    },
-    orderBy: {
-      createdAt: "desc",
-    },
-    select: {
-      paymentUrl: true,
-    },
-  });
-
-  return order?.paymentUrl ?? null;
+  return charge;
 }
 
 async function ensureFlowOrderForCharge(chargeId: string) {
@@ -187,6 +175,8 @@ async function ensureFlowOrderForCharge(chargeId: string) {
   if (reusableOrder?.paymentUrl) {
     return reusableOrder.paymentUrl;
   }
+
+  if (charge.flowOrders.length) throw new Error("Existe una orden de Flow pendiente sin enlace. Verifica la orden antes de volver a cobrar.");
 
   const orderReference = commerceOrder();
   const subject = flowSubject(charge.concept);
@@ -226,98 +216,143 @@ async function ensureFlowOrderForCharge(chargeId: string) {
   return flow.url;
 }
 
-async function deliverCharge(chargeId: string) {
-  const charge = await prisma.manualCharge.findUnique({
-    where: { id: chargeId },
-    include: {
-      sale: {
-        include: {
-          client: true,
-        },
+type Attempt = {
+  id: string;
+  userId: string;
+  clientId: string;
+  number: number;
+  lastAttemptAt: Date;
+};
+
+async function prepareDelivery(attempt: Attempt, paymentUrl: string | null) {
+  return prisma.$transaction(async (tx) => {
+    const charge = await readOpenCharge(tx, attempt.id);
+    if (charge.lastAttemptAt?.getTime() !== attempt.lastAttemptAt.getTime() ||
+        charge.status === "REJECTED" || charge.emailStatus !== "PENDING") {
+      throw new Error("El estado del cobro cambió durante el envío.");
+    }
+    if (charge.method === "FLOW" && (!paymentUrl ||
+        charge.flowOrders[0]?.status !== "PENDING" || charge.flowOrders[0].paymentUrl !== paymentUrl)) {
+      throw new Error("El enlace de Flow ya no está disponible. Verifica el pago.");
+    }
+
+    const email = buildManualChargeEmail({
+      chargeNumber: charge.number,
+      recipientName: charge.recipientName,
+      clientName: charge.sale.client.tradeName || charge.sale.client.businessName,
+      concept: charge.concept,
+      amount: Number(charge.amount),
+      // PostgreSQL DATE arrives at midnight UTC. Keep the date in Chile.
+      dueDate: charge.dueDate && new Date(charge.dueDate.toISOString().slice(0, 10) + "T12:00:00Z"),
+      paymentUrl,
+      message: charge.message,
+    });
+    const logId = randomUUID();
+    const metadata = {
+      saleId: charge.saleId,
+      chargeId: charge.id,
+      amount: Number(charge.amount),
+      method: charge.method,
+      recipient: charge.recipientEmail,
+      recipientEmail: charge.recipientEmail,
+      subject: email.subject,
+      protectedText: protectMailText(logId, email.text),
+    };
+    await tx.activityLog.create({
+      data: {
+        id: logId,
+        userId: attempt.userId,
+        clientId: charge.sale.clientId,
+        action: "MANUAL_SALE_CHARGE_SENDING",
+        entityType: "ManualCharge",
+        entityId: charge.id,
+        description: email.subject,
+        metadata,
       },
-    },
+    });
+    await tx.manualCharge.update({
+      where: { id: charge.id },
+      data: { sendAttempts: { increment: 1 } },
+    });
+    return { logId, metadata, email };
   });
+}
 
-  if (!charge) {
-    throw new Error("El cobro seleccionado ya no existe.");
+async function deliverCharge(attempt: Attempt): Promise<ChargeActionState> {
+  const { id, lastAttemptAt, clientId } = attempt;
+  const chargeNumber = String(attempt.number).padStart(4, "0");
+  let delivery;
+  try {
+    const paymentUrl = await ensureFlowOrderForCharge(id);
+    delivery = await prepareDelivery(attempt, paymentUrl);
+  } catch (error) {
+    const message = errorMessage(error);
+    await prisma.manualCharge.updateMany({
+      where: { id, lastAttemptAt, status: { in: ["PENDING", "SENT", "ERROR"] }, payment: null },
+      data: { status: "ERROR", emailStatus: "FAILED", lastError: message },
+    }).catch(() => console.error("No se pudo guardar la preparación del cobro", { id }));
+    refreshCharge(clientId);
+    return { ok: false, chargeId: id, message: `Cobro n.º ${chargeNumber} registrado. ${message}` };
   }
 
-  if (charge.status === "PAID" || charge.status === "CANCELLED") {
-    throw new Error("Este cobro ya no se encuentra abierto.");
-  }
-
-  const paymentUrl = await paymentUrlForCharge(charge.id);
-  if (charge.method === "FLOW" && !paymentUrl) {
-    throw new Error("El enlace de pago no está disponible. Verifica el estado del cobro.");
-  }
-  const email = buildManualChargeEmail({
-    chargeNumber: charge.number,
-    recipientName: charge.recipientName,
-    clientName:
-      charge.sale.client.tradeName || charge.sale.client.businessName,
-    concept: charge.concept,
-    amount: Number(charge.amount),
-    dueDate: charge.dueDate,
-    paymentUrl,
-    message: charge.message,
-  });
-
-  const started = await prisma.manualCharge.updateMany({
-    where: {
-      id: charge.id,
-      updatedAt: charge.updatedAt,
-      status: { notIn: ["PAID", "CANCELLED"] },
-      payment: null,
-    },
-    data: {
-      emailStatus: "PENDING",
-      sendAttempts: { increment: 1 },
-      lastAttemptAt: new Date(),
-      lastError: null,
-    },
-  });
-
-  if (!started.count) throw new Error("El cobro cambió durante el envío. Consulta su estado.");
-
+  const { metadata, email, logId } = delivery;
+  let messageId;
+  let failure;
   try {
     const result = await sendEmail({
+      ...email,
       mailAccount: "payments",
-      to: charge.recipientEmail,
-      subject: email.subject,
-      text: email.text,
-      html: email.html,
+      to: metadata.recipient,
       fromEmail: paymentsEmail(),
       fromName: "Pagos Vialoop",
       replyTo: paymentsEmail(),
     });
+    messageId = result.messageId;
+  } catch (error) {
+    failure = mailFailure(error);
+  }
 
-    // A confirmation may have arrived while SMTP was accepting the message.
+  // A late payment must never be overwritten by an SMTP result. Keep an
+  // ambiguous acknowledgement separate from a definite delivery failure.
+  const emailStatus = !failure ? "SENT" : failure.status === "failed" ? "FAILED" : "PENDING";
+  const action = emailStatus === "PENDING" ? "UNCONFIRMED" : emailStatus;
+  try {
     await prisma.$transaction([
-      prisma.manualCharge.update({
-        where: { id: charge.id },
+      prisma.activityLog.update({
+        where: { id: logId },
         data: {
-          emailStatus: "SENT",
-          sentAt: new Date(),
-          messageId: result.messageId,
-          lastError: null,
+          action: `MANUAL_SALE_CHARGE_${action}`,
+          metadata: { ...metadata, messageId, failure: failure?.message },
         },
       }),
       prisma.manualCharge.updateMany({
-        where: { id: charge.id, status: { in: ["PENDING", "SENT", "ERROR"] }, payment: null },
-        data: { status: "SENT" },
+        where: { id, lastAttemptAt },
+        data: {
+          emailStatus,
+          lastError: failure?.message ?? null,
+          ...(messageId ? { sentAt: new Date(), messageId } : {}),
+        },
+      }),
+      prisma.manualCharge.updateMany({
+        where: { id, lastAttemptAt, status: { in: ["PENDING", "SENT", "ERROR"] }, payment: null },
+        data: { status: failure ? "ERROR" : "SENT" },
       }),
     ]);
-  } catch (error) {
-    await prisma.manualCharge.update({
-      where: { id: charge.id },
-      data: {
-        emailStatus: "FAILED",
-        lastError: errorMessage(error).slice(0, 4000),
-      },
-    });
-
-    throw error;
+  } catch {
+    console.error("Resultado de correo de cobro pendiente de registro", { id, logId });
+    refreshCharge(clientId);
+    return {
+      ok: !failure, chargeId: id,
+      message: failure?.message ?? "El servidor aceptó el correo. Quedó pendiente actualizar el historial.",
+    };
   }
+  refreshCharge(clientId);
+  return {
+    ok: !failure, chargeId: id,
+    message: failure
+      ? `Cobro n.º ${chargeNumber} registrado. ${failure.message}`
+      : `Cobro n.º ${chargeNumber} enviado a ${metadata.recipient}.`,
+  };
 }
 
 export async function createAndSendManualCharge(
@@ -325,9 +360,7 @@ export async function createAndSendManualCharge(
   formData: FormData,
 ): Promise<ChargeActionState> {
   void _previousState;
-  await requireUser();
-  let chargeId: string | null = null;
-
+  const user = await requireUser();
   try {
     const saleId = text(formData, "saleId");
     const amount = parseMoney(text(formData, "amount"));
@@ -336,316 +369,241 @@ export async function createAndSendManualCharge(
     const recipientEmail = validEmail(text(formData, "recipientEmail"));
     const dueDate = parseOptionalDate(text(formData, "dueDate"));
     const message = optionalText(formData, "message");
-    const methodValue = text(formData, "method");
-    const method =
-      methodValue === "FLOW" ? ("FLOW" as const) : ("BANK_TRANSFER" as const);
-
-    if (!saleId || !concept || !recipientName) {
-      throw new Error(
-        "Completa la venta, el concepto y los datos del destinatario.",
-      );
+    const method = text(formData, "method") === "FLOW" ? "FLOW" : "BANK_TRANSFER";
+    const id = text(formData, "requestId") || randomUUID();
+    if (!/^[0-9a-f-]{36}$/i.test(id) || !saleId || !concept || !recipientName || /[\r\n]/.test(concept)) {
+      throw new Error("Completa la venta, el concepto y el destinatario.");
     }
 
-    const summary = await remainingForSale(saleId);
-
-    if (summary.balance <= 0) {
-      throw new Error("La venta seleccionada ya se encuentra pagada.");
-    }
-
-    if (amount > summary.balance) {
-      throw new Error(
-        `El cobro supera el saldo pendiente de $${summary.balance.toLocaleString(
-          "es-CL",
-        )}.`,
-      );
-    }
-
-    const charge = await prisma.manualCharge.create({
-      data: {
-        saleId,
-        recipientName,
-        recipientEmail,
-        concept,
-        amount,
-        dueDate,
-        method,
-        status: "PENDING",
-        message,
-      },
-    });
-    chargeId = charge.id;
-
-    await ensureFlowOrderForCharge(charge.id);
-
-    await deliverCharge(charge.id);
-
-    await prisma.activityLog.create({
-      data: {
-        clientId: summary.sale.clientId,
-        action: "MANUAL_SALE_CHARGE_SENT",
-        entityType: "ManualCharge",
-        entityId: charge.id,
-        description: "Se creó y envió manualmente una solicitud de pago.",
-        metadata: {
-          saleId,
-          amount,
-          method,
-          recipientEmail,
+    const lastAttemptAt = new Date();
+    const charge = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE id = ${saleId} FOR UPDATE`;
+      const sale = await tx.sale.findUnique({
+        where: { id: saleId },
+        select: { clientId: true, ...balanceFields },
+      });
+      if (await tx.manualCharge.findFirst({ where: { id, saleId } })) return null;
+      if (!sale || sale.status !== "ACTIVE") throw new Error("La venta seleccionada no está activa.");
+      const { available, reserved } = chargeBalances(sale);
+      if (amount > available) {
+        throw new Error(`Disponible para cobrar $${available.toLocaleString("es-CL")}.` +
+          (reserved ? " Revisa las solicitudes abiertas para esta venta." : ""));
+      }
+      return tx.manualCharge.create({
+        data: {
+          id, saleId, recipientName, recipientEmail, concept, amount,
+          dueDate, method, message, status: "PENDING", lastAttemptAt,
         },
-      },
+        select: { number: true, sale: { select: { clientId: true } } },
+      });
     });
-
-    revalidatePath("/");
-    revalidatePath("/ventas");
-    revalidatePath("/cobros");
-
-    return {
-      ok: true,
-      message: `Cobro N.º ${String(charge.number).padStart(
-        4,
-        "0",
-      )} creado y enviado correctamente.`,
-    };
-  } catch (error) {
-    if (chargeId) {
-      await prisma.manualCharge
-        .updateMany({
-          where: { id: chargeId, status: { in: ["PENDING", "SENT", "ERROR"] }, payment: null },
-          data: {
-            status: "ERROR",
-            lastError: errorMessage(error).slice(0, 4000),
-          },
-        })
-        .catch(() => undefined);
+    if (!charge) {
+      revalidatePath("/cobros");
+      return { ok: false, chargeId: id, message: "Este cobro ya se registró. Consulta su estado en el historial." };
     }
-
+    return await deliverCharge({ id, number: charge.number, clientId: charge.sale.clientId, userId: user.id, lastAttemptAt });
+  } catch (error) {
     revalidatePath("/cobros");
+    return { ok: false, message: errorMessage(error) };
+  }
+}
 
-    return {
-      ok: false,
-      message: errorMessage(error),
+async function checkChargeOrder(chargeId: string, version?: string) {
+  const charge = await prisma.manualCharge.findUnique({
+    where: { id: chargeId },
+    select: {
+      updatedAt: true, status: true, method: true, recipientEmail: true,
+      lastAttemptAt: true, emailStatus: true, sale: { select: { clientId: true } },
+      flowOrders: { orderBy: { createdAt: "desc" }, take: 1, select: { token: true, status: true } },
+    },
+  });
+  if (!charge || charge.status === "PAID" || charge.status === "CANCELLED") {
+    throw new Error("El cobro ya no está abierto.");
+  }
+  if (version && charge.updatedAt.toISOString() !== version) {
+    throw new Error("El cobro cambió. Revisa su estado actualizado.");
+  }
+  const order = charge.flowOrders[0];
+  if (charge.method === "FLOW" && order?.status === "PENDING") {
+    if (!order.token) throw new Error("Falta la referencia para verificar el pago en Flow.");
+    const result = await synchronizeSaleFlowPayment(order.token);
+    refreshCharge(charge.sale.clientId);
+    return { charge, result };
+  }
+  return { charge, result: null };
+}
+
+export async function verifyManualFlowPayment(
+  chargeId: string,
+  _previousState: ChargeActionState,
+): Promise<ChargeActionState> {
+  void _previousState;
+  await requireUser();
+  try {
+    const { result } = await checkChargeOrder(chargeId);
+    if (!result) throw new Error("No hay una orden pendiente de verificación.");
+    const messages = {
+      paid: "Flow confirmó el pago y quedó registrado en la venta.",
+      pending: "Flow aún mantiene este pago pendiente.",
+      rejected: "Flow rechazó la operación. Puedes generar otro enlace.",
+      cancelled: "Flow cerró la orden sin pago.",
     };
+    return { ok: result.state === "paid" || result.state === "pending", message: messages[result.state] };
+  } catch (error) {
+    revalidatePath("/cobros");
+    return { ok: false, message: errorMessage(error) };
   }
 }
 
 export async function resendManualCharge(
   chargeId: string,
   _previousState: ChargeActionState = EMPTY_STATE,
-  _formData: FormData,
+  formData: FormData,
 ): Promise<ChargeActionState> {
   void _previousState;
-  void _formData;
-  await requireUser();
-
+  const user = await requireUser();
   try {
-    await ensureFlowOrderForCharge(chargeId);
-    await deliverCharge(chargeId);
-    revalidatePath("/cobros");
-
-    return {
-      ok: true,
-      message: "Cobro reenviado correctamente.",
-    };
-  } catch (error) {
-    revalidatePath("/cobros");
-
-    return {
-      ok: false,
-      message: errorMessage(error),
-    };
-  }
-}
-
-export async function reviewAndResendManualChargeFlow(
-  chargeId: string,
-  _previousState: ChargeActionState = EMPTY_STATE,
-  _formData: FormData,
-): Promise<ChargeActionState> {
-  void _previousState;
-  void _formData;
-  await requireUser();
-
-  try {
-    const charge = await prisma.manualCharge.findUnique({
-      where: { id: chargeId },
-      include: {
-        flowOrders: {
-          orderBy: { createdAt: "desc" },
-          take: 1,
-        },
-      },
-    });
-
-    if (!charge) {
-      throw new Error("El cobro seleccionado ya no existe.");
+    const { charge, result } = await checkChargeOrder(chargeId, text(formData, "version"));
+    if (result?.state === "paid") {
+      return { ok: true, message: "Flow confirmó el pago. El cobro quedó pagado." };
     }
-
-    if (charge.method !== "FLOW") {
-      throw new Error("Este cobro no utiliza Flow.");
+    if (result?.state === "cancelled") {
+      throw new Error("Flow cerró la orden sin pago. Revisa la venta para emitir una nueva solicitud.");
     }
-
-    if (["PAID", "CANCELLED"].includes(charge.status)) {
-      throw new Error("El cobro ya no se encuentra abierto.");
-    }
-
-    const latestOrder = charge.flowOrders[0];
-    let needsNewOrder = !latestOrder;
-
-    if (latestOrder?.token) {
-      const synchronization = await synchronizeSaleFlowPayment(
-        latestOrder.token,
-      );
-
-      if (synchronization.state === "paid") {
-        revalidatePath("/cobros");
-        revalidatePath("/ventas");
-        return {
-          ok: true,
-          message: "Flow confirmó que este cobro ya está pagado.",
-        };
+    const recipientEmail = validEmail(formData.has("recipientEmail")
+      ? text(formData, "recipientEmail")
+      : charge.recipientEmail);
+    const lastAttemptAt = new Date();
+    const attempt = await prisma.$transaction(async (tx) => {
+      const current = await readOpenCharge(tx, chargeId);
+      if (current.lastAttemptAt?.getTime() !== charge.lastAttemptAt?.getTime() ||
+          current.emailStatus !== charge.emailStatus) {
+        throw new Error("El envío se actualizó. Revisa el historial.");
       }
-
-      needsNewOrder =
-        synchronization.state === "rejected" ||
-        synchronization.state === "cancelled";
-
-      if (synchronization.state === "pending" && !latestOrder.paymentUrl) {
-        throw new Error(
-          "Flow mantiene la orden pendiente, pero el enlace no está disponible en el portal. No se creó otra orden para evitar un cobro duplicado.",
-        );
+      if (current.lastAttemptAt && current.emailStatus === "PENDING") {
+        if (Date.now() - current.lastAttemptAt.getTime() < 60_000) {
+          throw new Error("Hay un envío en curso. Espera un minuto antes de volver a intentarlo.");
+        }
+        if (text(formData, "confirmRepeat") !== "yes") {
+          throw new Error("El último envío quedó por verificar. Confirma que deseas repetirlo.");
+        }
       }
-    }
-
-    if (needsNewOrder) {
-      const reopened = await prisma.manualCharge.updateMany({
-        where: {
-          id: charge.id,
-          status: { not: "PAID" },
-          payment: null,
-          flowOrders: { none: { status: { in: ["PAID", "PENDING"] } } },
-        },
-        data: { status: "PENDING", lastError: null },
+      await tx.manualCharge.update({
+        where: { id: chargeId },
+        data: { recipientEmail, emailStatus: "PENDING", lastAttemptAt, status: "PENDING", lastError: null },
       });
-      if (!reopened.count) throw new Error("El estado del cobro cambió. Revisa el enlace vigente.");
-      await ensureFlowOrderForCharge(charge.id);
-    }
-
-    await deliverCharge(charge.id);
-    revalidatePath("/cobros");
-
-    return {
-      ok: true,
-      message: needsNewOrder
-        ? "El enlace anterior estaba cerrado. Se creó uno nuevo y se envió al cliente."
-        : "Flow confirmó que el enlace sigue activo y el cobro fue reenviado.",
-    };
+      return { number: current.number, clientId: current.sale.clientId };
+    });
+    return await deliverCharge({ id: chargeId, ...attempt, userId: user.id, lastAttemptAt });
   } catch (error) {
     revalidatePath("/cobros");
-    return {
-      ok: false,
-      message: errorMessage(error),
-    };
+    return { ok: false, message: errorMessage(error) };
   }
 }
 
 export async function markManualChargeAsPaid(
   chargeId: string,
   formData: FormData,
-) {
-  await requireUser();
-  const reference = optionalText(formData, "reference");
-  if (reference?.startsWith("payment:")) {
-    throw new Error("El número de operación utiliza una referencia reservada.");
-  }
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago" }).format(new Date());
-  const paidAt = parseOptionalDate(text(formData, "paidAt") || today);
-
-  if (!paidAt) throw new Error("Ingresa la fecha de pago.");
-  await prisma.$transaction(async (transaction) => {
-    await lockSaleCharge(transaction, chargeId);
-    const charge = await transaction.manualCharge.findUnique({
-      where: { id: chargeId },
-      include: {
-        payment: true,
-        sale: { include: { payments: { select: { amount: true } } } },
-      },
-    });
-
-    if (!charge) {
-      throw new Error("El cobro seleccionado ya no existe.");
+): Promise<ChargeActionState> {
+  const user = await requireUser();
+  try {
+    const reference = optionalText(formData, "reference");
+    if (reference?.startsWith("payment:")) {
+      throw new Error("El número de operación utiliza una referencia reservada.");
     }
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago" }).format(new Date());
+    const paidAt = parseOptionalDate(text(formData, "paidAt") || today);
 
-    if (charge.status === "CANCELLED" || charge.status === "REJECTED") {
-      throw new Error("El cobro ya no se encuentra abierto.");
-    }
-
-    if (charge.payment || charge.status === "PAID") return;
-    const paid = charge.sale.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
-    const remaining = grossFromNet(charge.sale.netAmount) - paid;
-    if (charge.sale.status !== "ACTIVE" || Number(charge.amount) > remaining) {
-      throw new Error("La venta requiere revisar su saldo antes de aplicar este pago.");
-    }
-    await transaction.salePayment.create({
-      data: {
-        saleId: charge.saleId,
-        manualChargeId: charge.id,
-        amount: charge.amount,
-        paidAt,
-        method: "BANK_TRANSFER",
-        reference,
-        notes: `Pago registrado desde el cobro manual N.º ${charge.number}.`,
-      },
-    });
-
-    await transaction.manualCharge.update({
-      where: { id: charge.id },
-      data: {
-        status: "PAID",
-      },
-    });
-
-    await transaction.activityLog.create({
-      data: {
-        clientId: charge.sale.clientId,
-        action: "MANUAL_SALE_CHARGE_PAID",
-        entityType: "ManualCharge",
-        entityId: charge.id,
-        description:
-          "Se confirmó manualmente el pago por transferencia de un cobro.",
-        metadata: {
-          saleId: charge.saleId,
-          amount: Number(charge.amount),
-          reference,
+    if (!paidAt) throw new Error("Ingresa la fecha de pago.");
+    await prisma.$transaction(async (transaction) => {
+      await lockSaleCharge(transaction, chargeId);
+      const charge = await transaction.manualCharge.findUnique({
+        where: { id: chargeId },
+        include: {
+          payment: { select: { id: true } },
+          sale: { select: { clientId: true, ...balanceFields } },
         },
-      },
-    });
-  });
+      });
 
-  revalidatePath("/");
-  revalidatePath("/ventas");
-  revalidatePath("/cobros");
+      if (!charge) {
+        throw new Error("El cobro seleccionado ya no existe.");
+      }
+
+      if (charge.status === "CANCELLED" || charge.status === "REJECTED") {
+        throw new Error("El cobro ya no se encuentra abierto.");
+      }
+
+      if (charge.payment || charge.status === "PAID") return;
+      if (!chargeBalances(charge.sale).openIds.has(charge.id)) {
+        throw new Error("La venta requiere revisar su saldo antes de aplicar este pago.");
+      }
+      await transaction.salePayment.create({
+        data: {
+          saleId: charge.saleId,
+          manualChargeId: charge.id,
+          amount: charge.amount,
+          paidAt,
+          method: "BANK_TRANSFER",
+          reference,
+          notes: `Pago registrado desde el cobro manual N.º ${charge.number}.`,
+        },
+      });
+
+      await transaction.manualCharge.update({
+        where: { id: charge.id },
+        data: {
+          status: "PAID",
+        },
+      });
+
+      await transaction.activityLog.create({
+        data: {
+          userId: user.id,
+          clientId: charge.sale.clientId,
+          action: "MANUAL_SALE_CHARGE_PAID",
+          entityType: "ManualCharge",
+          entityId: charge.id,
+          description:
+            "Se confirmó manualmente el pago por transferencia de un cobro.",
+          metadata: {
+            saleId: charge.saleId,
+            amount: Number(charge.amount),
+            reference,
+          },
+        },
+      });
+    });
+    refreshCharge();
+    return { ok: true, message: "Pago registrado en la venta." };
+  } catch (error) {
+    revalidatePath("/cobros");
+    return { ok: false, message: errorMessage(error) };
+  }
 }
 
-export async function cancelManualCharge(formData: FormData) {
+export async function cancelManualCharge(formData: FormData): Promise<ChargeActionState> {
   await requireUser();
-  const chargeId = text(formData, "chargeId");
+  try {
+    const chargeId = text(formData, "chargeId");
 
-  if (!chargeId) {
-    return;
+    if (!chargeId) throw new Error("Selecciona el cobro que deseas cancelar.");
+
+    await prisma.$transaction(async (tx) => {
+      await lockSaleCharge(tx, chargeId);
+      const closed = await tx.manualCharge.updateMany({
+        where: { id: chargeId, status: { notIn: ["PAID", "CANCELLED"] }, payment: null },
+        data: { status: "CANCELLED" },
+      });
+      if (!closed.count) throw new Error("El cobro fue pagado o cancelado antes de esta operación.");
+      await tx.saleFlowOrder.updateMany({
+        where: { manualChargeId: chargeId, status: "PENDING" },
+        data: { status: "CANCELLED" },
+      });
+    });
+    refreshCharge();
+    return { ok: true, message: "Cobro cancelado." };
+  } catch (error) {
+    revalidatePath("/cobros");
+    return { ok: false, message: errorMessage(error) };
   }
-
-  await prisma.$transaction(async (tx) => {
-    await lockSaleCharge(tx, chargeId);
-    const closed = await tx.manualCharge.updateMany({
-      where: { id: chargeId, status: { notIn: ["PAID", "CANCELLED"] }, payment: null },
-      data: { status: "CANCELLED" },
-    });
-    if (!closed.count) return;
-    await tx.saleFlowOrder.updateMany({
-      where: { manualChargeId: chargeId, status: "PENDING" },
-      data: { status: "CANCELLED" },
-    });
-  });
-
-  revalidatePath("/cobros");
 }

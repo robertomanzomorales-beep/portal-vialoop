@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { getMonthlySalesGoal } from "@/lib/sales-goal";
 import { getMonthlyFinancials, getSalesTrend } from "@/lib/monthly-financials";
 import { getPortalAlerts } from "@/lib/portal-alerts";
+import { requireUser } from "@/lib/auth";
+import DashboardQueue from "./DashboardQueue";
 import styles from "./page.module.css";
 
 export const dynamic = "force-dynamic";
@@ -82,11 +84,11 @@ function getChileMonthRange(date: Date) {
 
   return {
     start: new Date(Date.UTC(year, month - 1, 1)),
-    end: new Date(Date.UTC(year, month, 1)),
   };
 }
 
 export default async function Home() {
+  await requireUser();
   const currentDate = new Date();
   const todayKey = getChileDateKey(currentDate);
   const currentMonth = getChileMonthRange(currentDate);
@@ -119,6 +121,7 @@ export default async function Home() {
     prisma.payment.aggregate({
       where: {
         status: { in: ["PENDING", "OVERDUE"] },
+        flowOrders: { none: { status: "PAID" } },
         client: { status: "ACTIVE" },
         AND: [
           { OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] },
@@ -131,13 +134,14 @@ export default async function Home() {
     getPortalAlerts().catch(() => null),
     getMonthlyFinancials(year, month),
     getMonthlySalesGoal(year, month),
-    getSalesTrend(trendStart, currentMonth.end),
+    getSalesTrend(trendStart, currentMonth.start),
     prisma.subscription.findMany({
       where: {
         status: "ACTIVE",
         client: { status: "ACTIVE" },
       },
       select: {
+        startsAt: true,
         endsAt: true,
         agreedPrice: true,
         billingCycle: true,
@@ -152,7 +156,7 @@ export default async function Home() {
   ]);
 
   const activeSubscriptions = assignedSubscriptions.filter(
-    ({ endsAt }) => !endsAt || getChileDateKey(endsAt) >= todayKey,
+    ({ startsAt, endsAt }) => getChileDateKey(startsAt) <= todayKey && (!endsAt || getChileDateKey(endsAt) >= todayKey),
   );
   const renewals = alerts?.items.filter((item) => item.kind === "renewal") ?? [];
   const overdueRenewals = renewals.filter((item) => item.dateKey < todayKey).length;
@@ -228,7 +232,8 @@ export default async function Home() {
       ),
     );
     const key = monthDate.toISOString().slice(0, 7);
-    return { key, label: formatMonthLabel(monthDate), total: trend.get(key) ?? 0 };
+    const total = key === summary.period ? summary.netSales : trend.get(key) ?? 0;
+    return { key, label: formatMonthLabel(monthDate), total };
   });
   const salesTrendMaximum = Math.max(
     1,
@@ -241,15 +246,13 @@ export default async function Home() {
       ? Math.round(
           ((currentTrendTotal - previousTrendTotal) / previousTrendTotal) * 100,
         )
-      : currentTrendTotal > 0
-        ? 100
-        : 0;
+      : 0;
   const metrics = [
     {
       label: "Clientes activos",
       value: String(clientCount),
       detail: `${activeSubscriptions.length} ${activeSubscriptions.length === 1 ? "plan asignado" : "planes asignados"}`,
-      href: "/clientes",
+      href: "/clientes?filtro=activos",
       alert: false,
     },
     {
@@ -389,12 +392,20 @@ export default async function Home() {
 
           <div className={styles.pulseMetrics}>
             <Link href="/ventas">
-              <small>Caja cobrada</small>
-              <strong>{formatCurrency(summary.cashCollected)}</strong>
+              <small>IVA de ventas</small>
+              <strong>{formatCurrency(summary.outputVat)}</strong>
             </Link>
             <Link href="/ventas">
               <small>Ventas con IVA</small>
               <strong>{formatCurrency(summary.grossSales)}</strong>
+            </Link>
+            <Link href="/ventas">
+              <small>Caja cobrada</small>
+              <strong>{formatCurrency(summary.cashCollected)}</strong>
+            </Link>
+            <Link href="/ventas">
+              <small>Por cobrar del mes</small>
+              <strong>{formatCurrency(summary.accountsReceivable)}</strong>
             </Link>
             <Link href="/ventas">
               <small>IVA neto estimado</small>
@@ -413,17 +424,15 @@ export default async function Home() {
               <h2>Evolución de ventas</h2>
               <p>Últimos 6 meses</p>
             </div>
-            <span
+            {previousTrendTotal > 0 && <span
               className={`${styles.trendSignal} ${
                 monthOverMonthChange >= 0
                   ? styles.trendSignalPositive
                   : styles.trendSignalNegative
               }`}
             >
-              {previousTrendTotal > 0
-                ? `${monthOverMonthChange > 0 ? "+" : ""}${monthOverMonthChange}% vs. mes anterior`
-                : "Sin ventas el mes anterior"}
-            </span>
+              {monthOverMonthChange > 0 ? "+" : ""}{monthOverMonthChange}% vs. mes anterior
+            </span>}
           </div>
 
           <div className={styles.trendChart}>
@@ -463,7 +472,7 @@ export default async function Home() {
         <article className={styles.recurringPanel}>
           <div className={styles.trendHeader}>
             <div>
-              <h2>Planes contratados</h2>
+              <h2>Hosting y planes</h2>
             </div>
             <Link className={styles.textAction} href="/suscripciones">
               Gestionar
@@ -471,7 +480,7 @@ export default async function Home() {
           </div>
 
           <div className={styles.recurringSummary}>
-            <span>Valor mensual de los contratos</span>
+            <span>Ingreso mensual contratado · neto</span>
             <strong>{formatCurrency(monthlyRecurringRevenue)}</strong>
             <p>
               {activeSubscriptions.length} suscripción
@@ -480,10 +489,14 @@ export default async function Home() {
             </p>
           </div>
 
+          <dl className={styles.receivedServices}>
+            <div><dt>Ventas de hosting</dt><dd>{formatCurrency(summary.hostingSalesNet)}</dd></div>
+            <div><dt>Ventas de planes</dt><dd>{formatCurrency(summary.subscriptionSalesNet)}</dd></div>
+          </dl>
           {recurringPlanMix.length === 0 ? (
             <div className={styles.recurringEmpty}>
-              <p>Aún no hay planes asignados a clientes activos.</p>
-              <Link href="/suscripciones/nuevo">Asignar primer plan</Link>
+              <p>Sin planes activos este mes.</p>
+              <Link href="/suscripciones/nuevo">Asignar plan</Link>
             </div>
           ) : (
             <div className={styles.planMixList}>
@@ -517,40 +530,8 @@ export default async function Home() {
       </section>
 
       <section className={styles.activityGrid}>
-        {[
-          { title: "Renovaciones", items: renewals, href: "/renovaciones", label: "Ver todas" },
-          { title: "Avisos", items: otherAlerts, href: "/hosting/correos#historial", label: "Ver correos" },
-        ].map(({ title, items, href, label }) => (
-          <article key={title} className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <h2>{title}</h2>
-              <Link className={styles.textAction} href={href}>{label}</Link>
-            </div>
-            {items.length ? (
-              <div className={styles.priorityList}>
-                {items.slice(0, 5).map((item) => (
-                  <Link className={styles.priorityItem} href={item.href} key={item.id}>
-                    <span className={styles.priorityMain}>
-                      <span className={styles.priorityTopline}>
-                        <strong>{item.title}</strong>
-                        <small className={`${styles.urgencyBadge} ${item.tone === "critical"
-                          ? styles.urgencyExpired : item.tone === "warning" ? styles.urgencyFinal : styles.urgencyUpcoming}`}>
-                          {item.label}
-                        </small>
-                      </span>
-                      <span>{item.detail}</span>
-                    </span>
-                    <small>{item.dateLabel}</small>
-                  </Link>
-                ))}
-              </div>
-            ) : (
-              <div className={styles.emptyState}>
-                <p>{alerts ? "Sin pendientes." : "No se pudieron consultar los avisos."}</p>
-              </div>
-            )}
-          </article>
-        ))}
+        <DashboardQueue items={alerts ? renewals : null} renewals />
+        <DashboardQueue items={alerts ? otherAlerts : null} />
       </section>
     </main>
   );

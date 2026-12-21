@@ -60,6 +60,7 @@ export type QuotationMetadata = {
   flowPaymentId?: string;
   flowPaymentUrl?: string;
   emailStatus: "PENDING" | "SENT" | "FAILED";
+  deliveryAttemptAt?: string;
   messageId?: string;
   lastError?: string;
   followUpId?: string;
@@ -225,6 +226,7 @@ export function parseQuotationMetadata(value: unknown): QuotationMetadata | null
       value.emailStatus === "SENT" || value.emailStatus === "FAILED"
         ? value.emailStatus
         : "PENDING",
+    deliveryAttemptAt: typeof value.deliveryAttemptAt === "string" ? value.deliveryAttemptAt : undefined,
     messageId: typeof value.messageId === "string" ? value.messageId : undefined,
     lastError: typeof value.lastError === "string" ? value.lastError : undefined,
     followUpId:

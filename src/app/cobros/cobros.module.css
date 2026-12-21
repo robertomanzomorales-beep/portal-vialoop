@@ -2,10 +2,10 @@
   box-sizing: border-box;
   display: grid;
   max-width: 1760px;
-  min-height: 100vh;
-  gap: 24px;
+  gap: 16px;
+  align-content: start;
   margin: 0 auto;
-  padding: 38px clamp(24px, 4vw, 48px) 54px;
+  padding: 22px clamp(20px, 3vw, 36px) 38px;
   width: 100%;
 }
 
@@ -29,14 +29,6 @@
   margin: 0;
 }
 
-.eyebrow {
-  color: var(--portal-muted);
-  font-size: var(--portal-font-caption);
-  font-weight: var(--portal-weight-label);
-  letter-spacing: 0.045em;
-  text-transform: uppercase;
-}
-
 .metrics {
   display: grid;
   gap: 16px;
@@ -47,24 +39,24 @@
 .listPanel {
   background: var(--portal-surface);
   border: 1px solid var(--portal-border);
-  border-radius: 18px;
+  border-radius: var(--portal-radius-lg);
 }
 
 .metrics article {
   display: grid;
   gap: 8px;
-  padding: 22px;
+  padding: 16px 18px;
 }
 
 .metrics span {
   color: var(--portal-muted);
-  font-size: 0.84rem;
+  font-size: var(--portal-font-body);
   font-weight: 700;
 }
 
 .metrics strong {
   color: var(--portal-text);
-  font-size: 1.85rem;
+  font-size: var(--portal-font-metric);
 }
 
 .metrics small {
@@ -86,7 +78,7 @@
 
 .listHeader {
   gap: 24px;
-  padding: 24px;
+  padding: 13px 18px;
 }
 
 .primaryButton,
@@ -103,8 +95,8 @@
 .secondaryButton {
   border-radius: 10px;
   display: inline-flex;
-  font-size: 0.84rem;
-  font-weight: 800;
+  font-size: var(--portal-font-body);
+  font-weight: var(--portal-weight-heading);
   justify-content: center;
   padding: 12px 16px;
   text-decoration: none;
@@ -129,7 +121,7 @@
   background: var(--portal-warning-soft);
   border-top: 1px solid var(--portal-warning-border);
   color: var(--portal-warning);
-  font-size: 0.84rem;
+  font-size: var(--portal-font-body);
   padding: 14px 24px;
 }
 
@@ -140,14 +132,15 @@
 
 .table {
   border-collapse: collapse;
-  min-width: 1050px;
+  table-layout: fixed;
   width: 100%;
 }
 
 .table th,
 .table td {
   border-bottom: 1px solid var(--portal-border);
-  padding: 15px 18px;
+  padding: 13px 10px;
+  overflow-wrap: anywhere;
   text-align: left;
   vertical-align: top;
 }
@@ -162,7 +155,7 @@
 
 .table td {
   color: var(--portal-text-secondary);
-  font-size: 0.8rem;
+  font-size: var(--portal-font-body);
 }
 
 .table td strong {
@@ -177,17 +170,23 @@
   max-width: 260px;
 }
 
-.amountCell {
-  color: var(--portal-text) !important;
-  font-weight: 800;
-  white-space: nowrap;
-}
+.table th:nth-child(1) { width: 12%; }
+.table th:nth-child(2) { width: 21%; }
+.table th:nth-child(4) { width: 14%; }
+.table th:nth-child(5) { width: 17%; }
+.table th:nth-child(6) { width: 18%; }
+.table td:first-child, .table th:first-child { padding-left: 18px; }
+.table tr { scroll-margin-top: 76px; }
+.table tbody tr:last-child td { border: 0; }
+.table tr:target { background: var(--portal-accent-soft); }
+.table td button { text-align: left; }
+.table a:hover, .table button:hover { text-decoration: underline; }
 
 .statusBadge {
   border-radius: 999px;
   display: inline-flex;
-  font-size: 0.68rem;
-  font-weight: 800;
+  font-size: var(--portal-font-caption);
+  font-weight: var(--portal-weight-heading);
   padding: 5px 9px;
 }
 
@@ -223,12 +222,11 @@
 
 .textLink,
 .textButton,
-.dangerButton,
-.inlineDetails > summary {
+.dangerButton {
   background: transparent;
   color: var(--portal-accent);
-  font-size: 0.74rem;
-  font-weight: 800;
+  font-size: var(--portal-font-label);
+  font-weight: var(--portal-weight-heading);
   padding: 0;
   text-decoration: none;
 }
@@ -237,34 +235,29 @@
   color: var(--portal-danger);
 }
 
-.inlineAction {
-  display: grid;
-  gap: 6px;
-}
-
-.inlineDetails {
-  position: relative;
-}
-
-.inlineDetails > summary {
-  cursor: pointer;
-  list-style: none;
-}
-
-.inlineForm {
-  background: var(--portal-surface);
-  border: 1px solid var(--portal-border);
-  border-radius: 10px;
-  box-shadow: 0 18px 48px var(--portal-shadow-color);
-  display: grid;
+.filters {
+  display: flex;
+  align-items: center;
   gap: 10px;
-  margin-top: 8px;
-  min-width: 260px;
-  padding: 14px;
-  position: absolute;
-  right: 0;
-  z-index: 5;
+  padding: 0 18px 16px;
+  flex-wrap: wrap;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
 }
+.filters input {
+  flex: 1;
+  max-width: 390px;
+  min-width: min(100%, 210px);
+}
+.filters input, .filters select {
+  background: var(--portal-surface);
+  border: 1px solid var(--portal-border-strong);
+  border-radius: var(--portal-radius-md);
+  padding: 9px;
+  color: var(--portal-text);
+  font-size: var(--portal-font-body);
+}
+.filters span { margin-left: auto; }
 
 .emptyState {
   border-top: 1px solid var(--portal-border);
@@ -278,26 +271,30 @@
   margin-bottom: 8px;
 }
 
-.modalBackdrop {
-  align-items: center;
-  background: var(--portal-overlay);
-  display: flex;
-  inset: 0;
-  justify-content: center;
-  padding: 20px;
-  position: fixed;
-  z-index: 1000;
-}
-
+.modal::backdrop { background: var(--portal-overlay); }
 .modal {
+  padding: 0;
+  color: var(--portal-text);
+  border: 1px solid var(--portal-border);
   background: var(--portal-surface);
-  border-radius: 18px;
-  box-shadow: 0 24px 72px var(--portal-shadow-color);
-  max-height: calc(100vh - 40px);
-  max-width: 760px;
+  border-radius: var(--portal-radius-xl);
+  max-height: calc(100dvh - 32px);
+  max-width: 720px;
   overflow-y: auto;
-  width: 100%;
+  margin: auto;
+  width: calc(100% - 28px);
 }
+.chargeDialog { max-width: 490px; }
+.cancelCharge {
+  border: 1px solid var(--portal-danger-border);
+  background: var(--portal-danger-soft);
+  color: var(--portal-danger);
+  border-radius: var(--portal-radius-md);
+  cursor: pointer;
+  padding: 9px 13px;
+  font-size: var(--portal-font-body);
+}
+.modal button:disabled { opacity: .6; cursor: wait; }
 
 .modalHeader {
   border-bottom: 1px solid var(--portal-border);
@@ -319,6 +316,9 @@
 }
 
 .form {
+  border: 0;
+  margin: 0;
+  min-width: 0;
   display: grid;
   gap: 16px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -326,6 +326,7 @@
 }
 
 .field {
+  min-width: 0;
   display: grid;
   gap: 7px;
 }
@@ -333,7 +334,7 @@
 .field > span {
   color: var(--portal-text-secondary);
   font-size: 0.78rem;
-  font-weight: 800;
+  font-weight: var(--portal-weight-heading);
 }
 
 .field input,
@@ -344,6 +345,7 @@
   border-radius: 9px;
   color: var(--portal-text);
   font: inherit;
+  min-width: 0;
   outline: none;
   padding: 11px 12px;
   width: 100%;
@@ -374,9 +376,12 @@
   padding: 14px 16px;
 }
 
+.saleSummary small { display: block; margin-top: 4px; }
 .saleSummary span {
+  overflow-wrap: anywhere;
+  margin-right: 8px;
   color: var(--portal-muted);
-  font-size: 0.8rem;
+  font-size: var(--portal-font-body);
 }
 
 .saleSummary strong {
@@ -387,7 +392,7 @@
 .successMessage,
 .errorMessage {
   border-radius: 9px;
-  font-size: 0.8rem;
+  font-size: var(--portal-font-body);
   margin: 0;
   padding: 10px 12px;
 }
@@ -421,7 +426,7 @@
 .resultCard {
   background: var(--portal-surface);
   border: 1px solid var(--portal-border);
-  border-radius: 18px;
+  border-radius: var(--portal-radius-lg);
   box-shadow: 0 18px 48px var(--portal-shadow-color);
   display: grid;
   gap: 14px;
@@ -444,45 +449,36 @@
   margin-top: 8px;
 }
 
-@media (max-width: 900px) {
-  .metrics {
-    grid-template-columns: 1fr;
+@container portal-content (max-width: 890px) {
+  .table, .table tbody { display: block; }
+  .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table tbody tr {
+    display: grid;
+    padding: 15px 18px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 9px;
+    border-bottom: 1px solid var(--portal-border);
   }
+  .table tbody tr:last-child { border-bottom: none; }
+  .table td, .table td:first-child { display: block; border: 0; padding: 0; }
+  .table td:first-child { grid-column: 2; grid-row: 1; text-align: right; }
+  .table td:nth-child(2) { grid-column: 1; grid-row: 1; }
+  .table td:nth-child(4) { text-align: right; }
+  .table td:nth-child(5), .table td:nth-child(6) { grid-column: 1 / -1; }
+  .table td small { max-width: none; }
+  .rowActions { flex-direction: row; gap: 10px 15px; justify-content: start; flex-wrap: wrap; }
+  .table button, .rowActions a { padding-block: 6px; }
 }
 
-@media (max-width: 700px) {
-  .content {
-    gap: 16px;
-    padding: 16px;
-  }
-
-  .listHeader,
-  .modalHeader {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .listHeader .primaryButton {
-    width: 100%;
-  }
-
-  .form {
-    grid-template-columns: 1fr;
-  }
-
-  .fullWidth,
-  .formActions,
-  .successMessage,
-  .errorMessage,
-  .saleSummary {
-    grid-column: auto;
-  }
-
-  .modalBackdrop {
-    padding: 10px;
-  }
-
-  .modal {
-    max-height: calc(100vh - 20px);
-  }
+@container portal-content (max-width: 650px) {
+  .metrics { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .metrics article { display: flex; align-items: baseline; flex-wrap: wrap; padding: 13px; }
+  .metrics strong { margin-left: auto; font-size: 19px; }
+  .metrics small { width: 100%; }
+  .content { padding: 16px; }
+  .listHeader { gap: 12px; flex-wrap: wrap; }
+  .form { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+  .modalHeader { align-items: flex-start; padding: 16px; }
+  .primaryButton, .secondaryButton { padding: 10px 12px; }
+  .formActions { flex-wrap: wrap; }
 }

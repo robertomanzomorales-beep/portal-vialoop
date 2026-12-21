@@ -433,6 +433,20 @@ const preparing = "AUTOMATIC_RENEWAL_EMAIL_PREPARING";
 const sending = "AUTOMATIC_RENEWAL_EMAIL_SENDING";
 const failed = "AUTOMATIC_RENEWAL_EMAIL_FAILED";
 
+// Both the editor and cron call this under the same renewal lock. A lost
+// SMTP acknowledgement must not trigger another notice for the same day.
+export async function hasPendingReminder(tx: Prisma.TransactionClient, renewalId: string) {
+  const previous = await tx.activityLog.findFirst({
+    where: {
+      entityType: "Renewal", entityId: renewalId,
+      action: { in: [sending, "MANUAL_RENEWAL_EMAIL_SENDING", "MANUAL_RENEWAL_EMAIL_UNCONFIRMED"] },
+      createdAt: { gte: new Date(Date.now() - 86_400_000) },
+    },
+    select: { id: true },
+  });
+  return Boolean(previous);
+}
+
 // Claim a reminder and prepare its charge together. No SMTP or Flow request
 // runs inside the transaction. A lost SMTP response must not trigger a resend.
 async function prepareReminder(
@@ -452,7 +466,8 @@ async function prepareReminder(
     if (!current || !current.amount || current.updatedAt.getTime() !== renewal.updatedAt.getTime() ||
         current.client.email?.trim() !== recipient ||
         scheduledReminder(current, today) !== reminderType ||
-        alreadyNotified(current, reminderType, today)) return null;
+        alreadyNotified(current, reminderType, today) ||
+        await hasPendingReminder(tx, renewal.id)) return null;
 
     const claim = await tx.activityLog.findUnique({
       where: { id: attemptId },
@@ -523,6 +538,7 @@ async function readyToSend(renewal: RenewalCandidate, paymentId: string, attempt
         current.client.email !== renewal.client.email ||
         scheduledReminder(current, today) !== reminderType ||
         alreadyNotified(current, reminderType, today) ||
+        await hasPendingReminder(tx, renewal.id) ||
         ((current.subscription || current.type === "HOSTING") && await possibleManualPayment(tx, current))) return false;
 
     const payment = await tx.payment.findFirst({

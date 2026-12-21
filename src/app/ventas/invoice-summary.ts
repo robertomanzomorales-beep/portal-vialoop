@@ -17,7 +17,11 @@ export function saleInvoiceSummary(
   }>,
 ) {
   return {
-    ...invoice,
+    invoiceNumber: invoice.invoiceNumber,
+    recipientEmail: invoice.recipientEmail,
+    fileName: invoice.fileName,
+    emailStatus: invoice.emailStatus,
+    sendAttempts: invoice.sendAttempts,
     totalAmount: Number(invoice.totalAmount),
     lastAttemptAt: invoice.lastAttemptAt?.toISOString() ?? null,
     lastError: invoice.lastError ?? "",
@@ -26,3 +30,8 @@ export function saleInvoiceSummary(
 
 export type SaleInvoiceSummary = ReturnType<typeof saleInvoiceSummary>;
 export const SALE_INVOICE_ATTEMPT_WINDOW = 60_000;
+export const MAX_INVOICE_BYTES = 4 * 1024 * 1024;
+export const pendingChargeWhere = {
+  status: { in: ["PENDING", "SENT", "ERROR"] },
+  payment: null,
+} satisfies Prisma.ManualChargeWhereInput;

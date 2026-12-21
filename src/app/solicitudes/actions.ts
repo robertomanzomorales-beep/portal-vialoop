@@ -7,7 +7,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { requireAdmin, requireUser } from "@/lib/auth";
 import { mailFailure, refreshClientMail } from "@/lib/client-mail";
 import { sendEmail } from "@/lib/mail";
-import { maskMailCredentials, protectMailText } from "@/lib/mail-archive";
+import { maskMailCredentials, openMailText, protectMailText } from "@/lib/mail-archive";
 import { prisma } from "@/lib/prisma";
 
 type SupportPriority =
@@ -168,7 +168,7 @@ function getPriorityLabel(priority: string) {
 export async function createSupportRequest(
   formData: FormData,
 ) {
-  await requireUser();
+  const user = await requireUser();
 
   const clientId = getRequiredString(
     formData,
@@ -252,6 +252,7 @@ export async function createSupportRequest(
       const createdRequest =
         await transaction.supportRequest.create({
           data: {
+            createdById: user.id,
             clientId,
             projectId,
             subject,
@@ -265,6 +266,7 @@ export async function createSupportRequest(
 
       await transaction.activityLog.create({
         data: {
+          userId: user.id,
           clientId,
           projectId,
           supportRequestId: createdRequest.id,
@@ -299,7 +301,7 @@ export async function updateSupportRequest(
   requestId: string,
   formData: FormData,
 ) {
-  await requireUser();
+  const user = await requireUser();
 
   const existingRequest =
     await prisma.supportRequest.findUnique({
@@ -316,6 +318,7 @@ export async function updateSupportRequest(
         assignedToId: true,
         estimatedDelivery: true,
         completedAt: true,
+        updatedAt: true,
         internalNotes: true,
         assignedTo: {
           select: {
@@ -330,6 +333,10 @@ export async function updateSupportRequest(
       "La solicitud seleccionada no existe.",
     );
   }
+
+  const version = getOptionalString(formData, "version");
+  const conflict = "/solicitudes/" + encodeURIComponent(requestId) + "?resultado=cambio-reciente";
+  if (version && version !== existingRequest.updatedAt.toISOString()) redirect(conflict);
 
   const status = getStatus(formData);
   const priority = getPriority(formData);
@@ -368,7 +375,7 @@ export async function updateSupportRequest(
       }
     | null = null;
 
-  if (assignedToId) {
+  if (assignedToId && assignedToId !== existingRequest.assignedToId) {
     assignedUser = await prisma.user.findFirst({
       where: {
         id: assignedToId,
@@ -495,11 +502,12 @@ export async function updateSupportRequest(
       ? changes.join(". ")
       : "La solicitud fue guardada sin cambios operativos.";
 
-  await prisma.$transaction(
+  const saved = await prisma.$transaction(
     async (transaction) => {
-      await transaction.supportRequest.update({
+      const result = await transaction.supportRequest.updateMany({
         where: {
           id: requestId,
+          updatedAt: existingRequest.updatedAt,
         },
         data: {
           clientId,
@@ -512,9 +520,11 @@ export async function updateSupportRequest(
           completedAt,
         },
       });
+      if (!result.count) return false;
 
       await transaction.activityLog.create({
         data: {
+          userId: user.id,
           clientId,
           projectId,
           supportRequestId: requestId,
@@ -541,8 +551,11 @@ export async function updateSupportRequest(
           },
         },
       });
+      return true;
     },
   );
+  if (!saved) redirect(conflict);
+
 
   revalidatePath("/");
   revalidatePath("/solicitudes");
@@ -618,6 +631,7 @@ export async function addSupportComment(
 
       await transaction.activityLog.create({
         data: {
+          userId: user.id,
           clientId: request.clientId,
           projectId: request.projectId,
           supportRequestId: requestId,
@@ -674,6 +688,56 @@ function replySent(recipient: string, requestStatus: SupportStatus): SupportRepl
   };
 }
 
+export async function recoverSupportReply(requestId: string, logId: string) {
+  const user = await requireUser();
+  const latest = await prisma.activityLog.findFirst({
+    where: { supportRequestId: requestId, action: { startsWith: "SUPPORT_REPLY_" } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: {
+      id: true, userId: true, clientId: true, action: true, metadata: true,
+      supportRequest: { select: { clientId: true } },
+    },
+  });
+  if (!latest || latest.id !== logId || latest.userId !== user.id ||
+      latest.clientId !== latest.supportRequest?.clientId || latest.action !== "SUPPORT_REPLY_FAILED") return null;
+
+  const metadata = latest.metadata as { protectedText?: string; recipientEmail?: string; status?: SupportStatus } | null;
+  if (!metadata?.protectedText || !metadata.recipientEmail || !metadata.status || !allowedStatuses.includes(metadata.status)) return null;
+  const text = openMailText(logId, metadata.protectedText);
+  if (!text) return null;
+
+  // Remove the same greeting and signature added by sendSupportReply.
+  const start = text.indexOf("\n\n");
+  const end = text.lastIndexOf("\n\nEstado de la solicitud:");
+  if (start < 0 || end <= start + 2) return null;
+
+  return {
+    recipient: metadata.recipientEmail,
+    status: metadata.status,
+    body: maskMailCredentials(text.slice(start + 2, end)),
+  };
+}
+
+export async function checkSupportReply(requestId: string, attemptId: string): Promise<SupportReplyState> {
+  const user = await requireUser();
+  const entry = await prisma.activityLog.findFirst({
+    where: {
+      id: "support-reply-" + requestId + "-" + attemptId,
+      supportRequestId: requestId, userId: user.id,
+    },
+    select: { action: true, metadata: true, supportRequest: { select: { status: true } } },
+  });
+  const metadata = entry?.metadata as { recipientEmail?: string; failure?: string } | null;
+  if (entry?.action === "SUPPORT_REPLY_SENT" && metadata?.recipientEmail && entry.supportRequest) {
+    return replySent(metadata.recipientEmail, entry.supportRequest.status);
+  }
+  if (entry?.action === "SUPPORT_REPLY_ACCEPTED") return replyHistoryPending;
+  if (entry?.action === "SUPPORT_REPLY_FAILED") {
+    return { status: "error", attemptId, message: metadata?.failure || "El correo no se envió. Puedes volver a intentarlo." };
+  }
+  return { ...replyUncertain, attemptId };
+}
+
 export async function sendSupportReply(
   requestId: string,
   _previousState: SupportReplyState,
@@ -695,6 +759,10 @@ export async function sendSupportReply(
     return { status: "error", message: "Escribe una respuesta y selecciona un estado válido." };
   }
 
+  if (message.includes("[oculta]")) {
+    return { status: "error", message: "Revisa los datos marcados como [oculta] antes de enviar la respuesta." };
+  }
+
   const logId = `support-reply-${requestId}-${attemptId}`;
   const statusLabel = getStatusLabel(status);
   let metadata;
@@ -706,6 +774,11 @@ export async function sendSupportReply(
       include: { client: { select: { businessName: true } } },
     });
     if (!request) return { status: "error", message: "La solicitud seleccionada ya no existe." };
+
+    const version = getOptionalString(formData, "version");
+    if (version && version !== request.updatedAt.toISOString()) {
+      return { status: "error", message: "La solicitud cambió. Comprueba el estado y el destinatario antes de volver a enviar.", requestStatus: request.status };
+    }
 
     const requestCode = `#${request.number.toString().padStart(4, "0")}`;
     text = [
@@ -748,9 +821,9 @@ export async function sendSupportReply(
         where: { id: logId },
         select: { action: true },
       });
-      if (previous?.action === "SUPPORT_REPLY_SENT") return replySent(recipient, status);
+      if (previous?.action === "SUPPORT_REPLY_SENT") return checkSupportReply(requestId, attemptId);
       if (previous?.action === "SUPPORT_REPLY_ACCEPTED") return replyHistoryPending;
-      if (previous?.action !== "SUPPORT_REPLY_FAILED") return replyUncertain;
+      if (previous?.action !== "SUPPORT_REPLY_FAILED") return { ...replyUncertain, attemptId };
 
       const retried = await prisma.activityLog.updateMany({
         where: { id: logId, action: "SUPPORT_REPLY_FAILED" },
@@ -763,7 +836,7 @@ export async function sendSupportReply(
           metadata,
         },
       });
-      if (retried.count !== 1) return replyUncertain;
+      if (retried.count !== 1) return { ...replyUncertain, attemptId };
     }
   } catch (error) {
     console.error("No se pudo preparar la respuesta de soporte", { requestId, attemptId, errorName: error instanceof Error ? error.name : undefined });
@@ -795,7 +868,7 @@ export async function sendSupportReply(
     const responseCode = smtp?.responseCode ?? 0;
     const failure = mailFailure(error);
     const rejected = failure.status === "failed";
-    const description = `${failure.message} Tu respuesta sigue en el formulario.`;
+    const description = failure.message;
 
     console.error("Resultado del envío de soporte", {
       requestId, attemptId, code, command: smtp?.command, responseCode, timeoutType: smtp?.timeoutType,
@@ -812,31 +885,37 @@ export async function sendSupportReply(
       });
     } catch {
       console.error("No se pudo registrar el resultado del envío de soporte", { requestId, attemptId });
-      return replyUncertain;
+      return { ...replyUncertain, attemptId };
     }
 
     refreshClientMail(request.clientId);
-    return rejected ? { status: "error", message: description } : replyUncertain;
+    return rejected
+      ? { status: "error", message: description + " Tu respuesta sigue en el formulario.", attemptId }
+      : { ...replyUncertain, attemptId };
   }
 
+  let applied: boolean;
   try {
-    await prisma.$transaction([
-      prisma.activityLog.update({
-        where: { id: logId, action: "SUPPORT_REPLY_SENDING" },
-        data: {
-          action: "SUPPORT_REPLY_SENT",
-          description: `${user.name} respondió al cliente y actualizó el estado a ${statusLabel}.`,
-          metadata: { ...metadata, messageId },
-        },
-      }),
-      prisma.supportRequest.update({
-        where: { id: request.id },
+    applied = await prisma.$transaction(async (transaction) => {
+      // A teammate may change the request while SMTP is in flight.
+      const updated = await transaction.supportRequest.updateMany({
+        where: { id: request.id, updatedAt: request.updatedAt },
         data: {
           status,
           completedAt: status === "COMPLETED" ? request.completedAt ?? new Date() : null,
         },
-      }),
-      prisma.supportComment.create({
+      });
+      await transaction.activityLog.update({
+        where: { id: logId, action: "SUPPORT_REPLY_SENDING" },
+        data: {
+          action: "SUPPORT_REPLY_SENT",
+          description: updated.count
+            ? user.name + " respondió al cliente y actualizó el estado a " + statusLabel + "."
+            : user.name + " respondió al cliente. Se conservó la modificación simultánea de la solicitud.",
+          metadata: { ...metadata, messageId },
+        },
+      });
+      await transaction.supportComment.create({
         data: {
           supportRequestId: request.id,
           authorName: user.name,
@@ -844,8 +923,8 @@ export async function sendSupportReply(
           message: maskMailCredentials(message),
           internal: false,
         },
-      }),
-      prisma.supportEmailMessage.create({
+      });
+      await transaction.supportEmailMessage.create({
         data: {
           supportRequestId: request.id,
           providerMessageId: messageId,
@@ -857,8 +936,9 @@ export async function sendSupportReply(
           automaticReplyRequired: false,
           receivedAt: new Date(),
         },
-      }),
-    ]);
+      });
+      return updated.count === 1;
+    });
   } catch {
     console.error("Correo de soporte aceptado con historial pendiente", { requestId, attemptId });
     try {
@@ -878,6 +958,15 @@ export async function sendSupportReply(
   }
 
   refreshClientMail(request.clientId);
+  revalidatePath("/solicitudes");
+  revalidatePath("/");
+  if (!applied) {
+    return {
+      status: "sent",
+      message: "Actualización enviada a " + recipient + ". Se conservó el estado de otra edición simultánea. Revisa la solicitud.",
+      attemptId: randomUUID(),
+    };
+  }
   return replySent(recipient, status);
 }
 

@@ -222,7 +222,7 @@ export default function ExpenseManager({
           const overdue = expense.metadata.active && expense.metadata.nextDueDate < today;
           const busy = isTransitioning && actionId === expense.id;
           return (
-            <article className={!expense.metadata.active ? styles.expenseInactive : undefined} key={expense.id}>
+            <article className={!expense.metadata.active ? styles.expenseInactive : undefined} id={`gasto-${expense.id}`} key={expense.id}>
               <div className={styles.expenseIdentity}>
                 <span>{getExpenseCategoryLabel(expense.metadata.category)}</span>
                 <strong>{expense.metadata.concept}</strong>

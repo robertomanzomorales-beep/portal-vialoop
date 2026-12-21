@@ -1,8 +1,11 @@
+import { formatDate, formatDateTime, getPriorityClass, getPriorityLabel, getStatusClass, getStatusLabel } from "../request-view";
+import MailReader from "@/app/hosting/correos/MailReader";
+import ClientProjectSelector from "../nuevo/ClientProjectSelector";
 import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
+import { requireUser } from "@/lib/auth";
 import {
   addSupportComment,
   updateSupportRequest,
@@ -10,6 +13,8 @@ import {
 import DeleteSupportRequestButton from "../DeleteSupportRequestButton";
 import SupportReplyForm from "../SupportReplyForm";
 import styles from "../solicitudes.module.css";
+
+export const maxDuration = 60;
 
 type SupportRequestDetailPageProps = {
   params: Promise<{
@@ -20,38 +25,6 @@ type SupportRequestDetailPageProps = {
     resultado?: string;
   }>;
 };
-
-function formatDate(
-  date: Date | null | undefined,
-) {
-  if (!date) {
-    return "Sin fecha";
-  }
-
-  return new Intl.DateTimeFormat("es-CL", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    timeZone: "America/Santiago",
-  }).format(date);
-}
-
-function formatDateTime(
-  date: Date | null | undefined,
-) {
-  if (!date) {
-    return "Sin fecha";
-  }
-
-  return new Intl.DateTimeFormat("es-CL", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "America/Santiago",
-  }).format(date);
-}
 
 function formatDateInput(
   date: Date | null | undefined,
@@ -68,60 +41,6 @@ function formatDateInput(
   }).format(date);
 }
 
-function getStatusLabel(status: string) {
-  const labels: Record<string, string> = {
-    RECEIVED: "Recibida",
-    UNDER_REVIEW: "En revisión",
-    WAITING_FOR_CLIENT: "Esperando cliente",
-    APPROVED: "Aprobada",
-    IN_PROGRESS: "En proceso",
-    READY_FOR_REVIEW: "Lista para revisión",
-    COMPLETED: "Completada",
-    REJECTED: "Rechazada",
-    OUT_OF_SCOPE: "Fuera de alcance",
-  };
-
-  return labels[status] ?? status;
-}
-
-function getStatusClass(status: string) {
-  const classes: Record<string, string> = {
-    RECEIVED: styles.statusReceived,
-    UNDER_REVIEW: styles.statusReview,
-    WAITING_FOR_CLIENT: styles.statusWaiting,
-    APPROVED: styles.statusApproved,
-    IN_PROGRESS: styles.statusProgress,
-    READY_FOR_REVIEW: styles.statusReady,
-    COMPLETED: styles.statusCompleted,
-    REJECTED: styles.statusRejected,
-    OUT_OF_SCOPE: styles.statusOutOfScope,
-  };
-
-  return classes[status] ?? styles.statusReceived;
-}
-
-function getPriorityLabel(priority: string) {
-  const labels: Record<string, string> = {
-    LOW: "Baja",
-    NORMAL: "Normal",
-    HIGH: "Alta",
-    URGENT: "Urgente",
-  };
-
-  return labels[priority] ?? priority;
-}
-
-function getPriorityClass(priority: string) {
-  const classes: Record<string, string> = {
-    LOW: styles.priorityLow,
-    NORMAL: styles.priorityNormal,
-    HIGH: styles.priorityHigh,
-    URGENT: styles.priorityUrgent,
-  };
-
-  return classes[priority] ?? styles.priorityNormal;
-}
-
 function getAuthorTypeLabel(authorType: string) {
   const labels: Record<string, string> = {
     ADMIN: "Administrador",
@@ -134,6 +53,8 @@ function getAuthorTypeLabel(authorType: string) {
 
 function getActivityLabel(action: string) {
   const labels: Record<string, string> = {
+    SUPPORT_REQUEST_CREATED_FROM_EMAIL: "Solicitud recibida por correo",
+    SUPPORT_EMAIL_REPLY_RECEIVED: "Respuesta del cliente",
     SUPPORT_REQUEST_CREATED:
       "Solicitud creada",
     SUPPORT_REQUEST_UPDATED:
@@ -162,7 +83,7 @@ export default async function SupportRequestDetailPage({
   const { id } = await params;
 
   const currentUser =
-    await getCurrentUser();
+    await requireUser();
 
   const resolvedSearchParams =
     await searchParams;
@@ -181,7 +102,7 @@ export default async function SupportRequestDetailPage({
         include: {
           client: true,
           project: true,
-          assignedTo: true,
+          assignedTo: { select: { name: true, role: true } },
           comments: {
             orderBy: {
               createdAt: "desc",
@@ -193,7 +114,7 @@ export default async function SupportRequestDetailPage({
             },
             take: 50,
             include: {
-              user: true,
+              user: { select: { name: true } },
             },
           },
           _count: {
@@ -218,7 +139,6 @@ export default async function SupportRequestDetailPage({
         select: {
           id: true,
           name: true,
-          email: true,
           role: true,
         },
       }),
@@ -251,11 +171,6 @@ export default async function SupportRequestDetailPage({
           name: true,
           domain: true,
           clientId: true,
-          client: {
-            select: {
-              businessName: true,
-            },
-          },
         },
       }),
     ]);
@@ -263,6 +178,18 @@ export default async function SupportRequestDetailPage({
   if (!request) {
     notFound();
   }
+
+  const linkedClients = [...availableClients];
+  const linkedProjects = [...availableProjects];
+  if (request.client && !linkedClients.some((item) => item.id === request.clientId)) {
+    linkedClients.push(request.client);
+  }
+  if (request.project && !linkedProjects.some((item) => item.id === request.projectId)) {
+    linkedProjects.push(request.project);
+  }
+  const latestReply = request.activityLogs.find((entry) => entry.action.startsWith("SUPPORT_REPLY_"));
+  const canRecover = latestReply?.action === "SUPPORT_REPLY_FAILED" &&
+    latestReply.userId === currentUser.id && latestReply.clientId === request.clientId;
 
   const updateAction =
     updateSupportRequest.bind(
@@ -300,6 +227,7 @@ export default async function SupportRequestDetailPage({
         </div>
 
         <div className={styles.headerActions}>
+          <a className={styles.primaryButton} href="#respuesta">Responder</a>
           <Link
             className={styles.secondaryButton}
             href="/solicitudes"
@@ -324,6 +252,12 @@ export default async function SupportRequestDetailPage({
           )}
         </div>
       </header>
+
+      {resolvedSearchParams.resultado === "cambio-reciente" && (
+        <p role="alert" className={styles.replyAttention}>
+          La solicitud cambió mientras la editabas. Revisa la versión actual antes de volver a guardar.
+        </p>
+      )}
 
       {resolvedSearchParams.resultado ===
         "actualizada" && (
@@ -368,7 +302,7 @@ export default async function SupportRequestDetailPage({
             </span>
           </strong>
 
-          <p>Situación operativa de la solicitud</p>
+
         </article>
 
         <article>
@@ -384,7 +318,7 @@ export default async function SupportRequestDetailPage({
             </span>
           </strong>
 
-          <p>Nivel de atención requerido</p>
+
         </article>
 
         <article>
@@ -395,21 +329,14 @@ export default async function SupportRequestDetailPage({
               "Sin asignar"}
           </strong>
 
-          <p>Persona encargada del requerimiento</p>
+
         </article>
 
         <article>
-          <span>Actividad registrada</span>
-
-          <strong>
-            {request._count.comments +
-              request._count.attachments}
-          </strong>
-
-          <p>
-            {request._count.comments} comentarios y{" "}
-            {request._count.attachments} archivos
-          </p>
+          <span>Actividad</span>
+          <a className={styles.textLink} href="#historial">
+            {request._count.comments} comentarios · {request._count.attachments} archivos
+          </a>
         </article>
       </section>
 
@@ -420,10 +347,7 @@ export default async function SupportRequestDetailPage({
               <div className={styles.sectionHeader}>
                 <h2>Información de la solicitud</h2>
 
-                <p>
-                  Antecedentes entregados al momento de crear
-                  el requerimiento.
-                </p>
+
               </div>
 
               <div className={styles.infoGrid}>
@@ -485,7 +409,8 @@ export default async function SupportRequestDetailPage({
               </div>
             </section>
 
-            <form action={updateAction}>
+            <form action={updateAction} key={request.updatedAt.toISOString()}>
+              <input type="hidden" name="version" value={request.updatedAt.toISOString()} />
               <section className={styles.formSection}>
                 <div className={styles.sectionHeader}>
                   <h2>Gestión de la solicitud</h2>
@@ -497,47 +422,18 @@ export default async function SupportRequestDetailPage({
                 </div>
 
                 <div className={styles.formGrid}>
-                  <label className={styles.field}>
-                    <span>Cliente asociado</span>
-
-                    <select
-                      defaultValue={request.clientId ?? ""}
-                      name="clientId"
-                    >
-                      <option value="">
-                        Sin cliente asociado
-                      </option>
-
-                      {availableClients.map((client) => (
-                        <option key={client.id} value={client.id}>
-                          {client.businessName}
-                          {client.tradeName
-                            ? ` · ${client.tradeName}`
-                            : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className={styles.field}>
-                    <span>Proyecto asociado</span>
-
-                    <select
-                      defaultValue={request.projectId ?? ""}
-                      name="projectId"
-                    >
-                      <option value="">
-                        Sin proyecto asociado
-                      </option>
-
-                      {availableProjects.map((project) => (
-                        <option key={project.id} value={project.id}>
-                          {project.client.businessName} ·{" "}
-                          {project.domain ?? project.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <ClientProjectSelector
+                    clients={linkedClients.map((client) => ({
+                      id: client.id,
+                      name: client.tradeName ? client.businessName + " · " + client.tradeName : client.businessName,
+                    }))}
+                    projects={linkedProjects.map((project) => ({
+                      id: project.id, clientId: project.clientId, name: project.domain || project.name,
+                    }))}
+                    initialClientId={request.clientId || ""}
+                    initialProjectId={request.projectId || ""}
+                    required={false}
+                  />
 
                   <label className={styles.field}>
                     <span>Estado *</span>
@@ -617,6 +513,9 @@ export default async function SupportRequestDetailPage({
                         Sin responsable asignado
                       </option>
 
+                      {request.assignedToId && !availableUsers.some((user) => user.id === request.assignedToId) && (
+                        <option value={request.assignedToId}>{request.assignedTo?.name} · Inactivo</option>
+                      )}
                       {availableUsers.map((user) => (
                         <option
                           key={user.id}
@@ -687,20 +586,24 @@ export default async function SupportRequestDetailPage({
         </div>
 
         <aside className={styles.sideColumn}>
-          <section className={styles.panel}>
+          <section className={styles.panel} id="respuesta">
             <div className={styles.panelHeader}>
               <div>
                 <h2>Responder al cliente</h2>
-
-                <p>
-                  Envía una actualización con el formato de Soporte Hosting Vialoop.
-                </p>
+                <p>Desde hosting@vialoop.cl</p>
+                {latestReply && (
+                  <a className={styles.textLink} href={"#mensaje-" + latestReply.id}>
+                    {getActivityLabel(latestReply.action)} · {formatDateTime(latestReply.createdAt)}
+                  </a>
+                )}
               </div>
             </div>
 
             <SupportReplyForm
-              key={request.id}
+              key={request.id + ":" + request.clientId}
               requestId={request.id}
+              version={request.updatedAt.toISOString()}
+              failedId={canRecover ? latestReply.id : undefined}
               initialAttemptId={randomUUID()}
               initialRecipient={request.requesterEmail ?? request.client?.email ?? ""}
               initialStatus={request.status}
@@ -713,8 +616,7 @@ export default async function SupportRequestDetailPage({
                 <h2>Agregar comentario</h2>
 
                 <p>
-                  Registra avances, respuestas o antecedentes
-                  relevantes.
+                  El comentario se guarda en la solicitud. Para enviar un correo, usa «Responder al cliente».
                 </p>
               </div>
             </div>
@@ -727,7 +629,7 @@ export default async function SupportRequestDetailPage({
                 <span>Autor</span>
 
                 <input
-                  defaultValue="Roberto Manzo"
+                  defaultValue={currentUser.name}
                   name="authorName"
                   required
                   type="text"
@@ -767,7 +669,7 @@ export default async function SupportRequestDetailPage({
             </form>
           </section>
 
-          <section className={styles.panel}>
+          <section className={styles.panel} id="historial">
             <div className={styles.panelHeader}>
               <div>
                 <h2>Comentarios</h2>
@@ -835,8 +737,7 @@ export default async function SupportRequestDetailPage({
                 <h2>Historial de actividad</h2>
 
                 <p>
-                  Cambios y acciones registrados en orden
-                  cronológico.
+                  Últimos movimientos, del más reciente al más antiguo.
                 </p>
               </div>
             </div>
@@ -852,6 +753,7 @@ export default async function SupportRequestDetailPage({
                   <article
                     className={styles.activityItem}
                     key={activity.id}
+                    id={"mensaje-" + activity.id}
                   >
                     <div
                       className={styles.activityMarker}
@@ -867,6 +769,16 @@ export default async function SupportRequestDetailPage({
                           "Actividad registrada en el sistema."}
                       </p>
 
+                      {activity.action.startsWith("SUPPORT_REPLY_") && (
+                        <MailReader
+                          query={new URLSearchParams({
+                            tipo: "correo",
+                            id: activity.id,
+                            ...(activity.clientId && { cliente: activity.clientId }),
+                          }).toString()}
+                          subject={request.subject}
+                        />
+                      )}
                       <div className={styles.activityMeta}>
                         <span>
                           {activity.user?.name ??

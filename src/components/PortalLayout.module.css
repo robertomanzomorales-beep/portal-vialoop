@@ -530,8 +530,12 @@
   position: absolute;
   top: calc(100% + 7px);
   right: 0;
-  width: min(370px, calc(100vw - 28px));
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  width: min(400px, calc(100vw - 28px));
+  max-height: calc(100dvh - 74px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--portal-border-strong);
   border-radius: var(--portal-radius-lg);
   background: var(--portal-surface-elevated);
@@ -563,8 +567,26 @@
 }
 
 .alertList {
-  max-height: min(520px, max(96px, calc(100dvh - 230px)));
+  min-height: min(104px, 25dvh);
+  max-height: 520px;
   overflow-y: auto;
+  scroll-padding: 4px;
+}
+
+.alertRetry {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-caption);
+}
+
+.alertRetry button {
+  color: var(--portal-accent);
+  font-weight: var(--portal-weight-label);
+  cursor: pointer;
 }
 
 .alertItem {
@@ -577,6 +599,12 @@
   text-decoration: none;
   transition: background-color var(--portal-motion-fast) var(--portal-ease);
 }
+
+.alertItem:focus-visible {
+  outline-offset: -3px;
+}
+
+.alertItem:last-child { border-bottom: 0; }
 
 .alertItem:hover {
   background: var(--portal-surface-hover);
@@ -668,9 +696,12 @@
   color: var(--portal-muted);
 }
 
-.alertFilters button:hover,
-.alertFilters button[aria-pressed="true"] {
+.alertFilters button:hover {
   background: var(--portal-surface-hover);
+}
+
+.alertFilters button[aria-pressed="true"] {
+  background: var(--portal-accent-soft);
   color: var(--portal-accent);
 }
 
@@ -681,7 +712,19 @@
   }
 }
 
+.navigationPending {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.shell:has(.navigationPending) .routeProgress {
+  display: block;
+}
+
 .routeProgress {
+  display: none;
   position: absolute;
   inset: auto 0 -1px;
   height: 2px;
@@ -750,6 +793,9 @@
 
   .menuButton:hover { background: var(--portal-surface-hover); }
   .alertButton { min-height: 38px; }
+  .alertFilters button { min-height: 34px; }
+  .navigation a { min-height: 40px; }
+  .sidebarFooter { padding-bottom: env(safe-area-inset-bottom); }
 
   .menuButton span {
     width: 16px;
@@ -761,6 +807,9 @@
   .sidebar {
     inset: 0 0 0 auto;
     width: 100vw;
+    min-height: 0;
+    height: 100dvh;
+    overscroll-behavior: contain;
     visibility: hidden;
     padding: 16px 14px 14px;
     border-right: 0;

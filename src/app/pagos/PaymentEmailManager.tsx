@@ -1,12 +1,9 @@
 "use client";
 
-import { useFormStatus } from "react-dom";
-import {
-  resendPaymentInvoice,
-  resendPaymentReceipt,
-  sendPaymentReceipt,
-  uploadAndSendPaymentInvoice,
-} from "./actions";
+import { useRef, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import { MAX_INVOICE_BYTES } from "@/app/ventas/invoice-summary";
+import { sendPaymentDocument } from "./actions";
 import styles from "./pagos.module.css";
 
 type EmailStatus =
@@ -31,7 +28,7 @@ type ReceiptData = {
   netAmount: number;
   taxAmount: number;
   totalAmount: number;
-  balanceAmount: number;
+  version: string;
   emailStatus: EmailStatus;
   lastError:
     | string
@@ -40,16 +37,8 @@ type ReceiptData = {
 
 type InvoiceData = {
   invoiceNumber: string;
-  issueDate: string;
-  recipientName: string;
+  version: string;
   recipientEmail: string;
-  serviceDescription: string;
-  netAmount: number;
-  taxAmount: number;
-  totalAmount: number;
-  paymentCondition:
-    | string
-    | null;
   fileName: string;
   emailStatus: EmailStatus;
   lastError:
@@ -80,17 +69,7 @@ type Props = {
 };
 
 function today() {
-  const value = new Date();
-  const local = new Date(
-    value.getTime() -
-      value.getTimezoneOffset() *
-        60 *
-        1000,
-  );
-
-  return local
-    .toISOString()
-    .slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago" }).format(new Date());
 }
 
 function calculatedAmounts(
@@ -103,29 +82,6 @@ function calculatedAmounts(
     net,
     tax: total - net,
   };
-}
-
-function SubmitButton({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
-  const { pending } =
-    useFormStatus();
-
-  return (
-    <button
-      className={
-        styles.emailSubmitButton
-      }
-      disabled={pending}
-      type="submit"
-    >
-      {pending
-        ? "Enviando..."
-        : children}
-    </button>
-  );
 }
 
 function Status({
@@ -147,7 +103,7 @@ function Status({
         ? "Enviado"
         : value === "FAILED"
           ? "Error de envío"
-          : "Pendiente"}
+          : "Por confirmar"}
     </span>
   );
 }
@@ -166,49 +122,58 @@ export default function PaymentEmailManager({
   const defaults =
     calculatedAmounts(amount);
 
-  const sendReceiptAction =
-    sendPaymentReceipt.bind(
-      null,
-      paymentId,
-    );
+  const dialog = useRef<HTMLDialogElement>(null);
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [sending, setSending] = useState<"invoice" | "receipt" | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
-  const resendReceiptAction =
-    resendPaymentReceipt.bind(
-      null,
-      paymentId,
-    );
-
-  const sendInvoiceAction =
-    uploadAndSendPaymentInvoice.bind(
-      null,
-      paymentId,
-    );
-
-  const resendInvoiceAction =
-    resendPaymentInvoice.bind(
-      null,
-      paymentId,
-    );
+  async function submit(kind: "receipt" | "invoice", event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (sending) return;
+    const data = new FormData(event.currentTarget);
+    const file = data.get("invoiceFile");
+    if (file instanceof File && file.size > MAX_INVOICE_BYTES) {
+      setFeedback({ ok: false, message: "El PDF supera los 4 MB. Selecciona un archivo más pequeño." });
+      return;
+    }
+    const document = kind === "invoice" ? invoice : receipt;
+    if (document && document.emailStatus !== "FAILED" &&
+        !window.confirm("Este documento ya registra un envío o un intento. ¿Quieres enviarlo nuevamente?")) return;
+    setSending(kind);
+    setFeedback(null);
+    try {
+      setFeedback(await sendPaymentDocument(paymentId, kind, document?.version ?? "", data));
+    } catch {
+      setFeedback({ ok: false, message: "Se interrumpió la respuesta. Verifica el estado antes de repetir el envío." });
+      router.refresh();
+    } finally {
+      setSending(null);
+    }
+  }
 
   return (
-    <details
-      className={
-        styles.emailManager
-      }
-    >
-      <summary
-        className={
-          styles.emailManagerToggle
-        }
+    <>
+      <button type="button" className={styles.emailManagerToggle} onClick={() => {
+        setOpen(true);
+        dialog.current?.showModal();
+      }}>Correos</button>
+      <dialog
+        ref={dialog}
+        aria-label={`Documentos de ${clientName}`}
+        className={styles.emailManagerPanel}
+        onCancel={(event) => { if (sending) event.preventDefault(); }}
+        onClose={() => { setOpen(false); setFeedback(null); }}
       >
-        Correos
-      </summary>
-
-      <div
-        className={
-          styles.emailManagerPanel
-        }
-      >
+        {open && <>
+        <div className={styles.mailHeader}>
+          <strong>{clientName}</strong>
+          <button className={styles.viewButton} type="button" disabled={Boolean(sending)} onClick={() => dialog.current?.close()}>Cerrar</button>
+          <div role="status">
+            {sending && "Enviando correo…"}
+            {feedback && <span className={feedback.ok ? styles.emailSent : styles.emailError}>{feedback.message}</span>}
+          </div>
+        </div>
         <section
           className={
             styles.emailCard
@@ -238,9 +203,8 @@ export default function PaymentEmailManager({
           </header>
 
           <form
-            action={
-              sendReceiptAction
-            }
+            method="post"
+            onSubmit={event => submit("receipt", event)}
             className={
               styles.emailForm
             }
@@ -384,10 +348,7 @@ export default function PaymentEmailManager({
                   Saldo pendiente
                 </span>
                 <input
-                  defaultValue={
-                    receipt?.balanceAmount ??
-                    0
-                  }
+                  defaultValue={0}
                   min="0"
                   name="receiptBalanceAmount"
                   required
@@ -404,6 +365,7 @@ export default function PaymentEmailManager({
                   defaultValue={
                     paidAt ?? today()
                   }
+                  readOnly
                   name="paidAt"
                   required
                   type="date"
@@ -416,9 +378,9 @@ export default function PaymentEmailManager({
                 </span>
                 <select
                   defaultValue={
-                    paymentMethod ??
-                    "BANK_TRANSFER"
+                    paymentMethod ?? "OTHER"
                   }
+                  disabled
                   name="paymentMethod"
                 >
                   <option value="BANK_TRANSFER">
@@ -468,7 +430,6 @@ export default function PaymentEmailManager({
                   styles.emailError
                 }
               >
-                Error SMTP:{" "}
                 {receipt.lastError}
               </p>
             )}
@@ -478,26 +439,18 @@ export default function PaymentEmailManager({
                 styles.emailFormFooter
               }
             >
-              <SubmitButton>
+              <button className={styles.emailSubmitButton} disabled={Boolean(sending)} type="submit">
                 {receipt
                   ? "Guardar y enviar nuevamente"
                   : "Crear y enviar recibo"}
-              </SubmitButton>
+              </button>
             </div>
           </form>
 
           {receipt && (
-            <form
-              action={
-                resendReceiptAction
-              }
-            >
-              <button
-                className={
-                  styles.emailSecondaryButton
-                }
-                type="submit"
-              >
+            <form method="post" onSubmit={event => submit("receipt", event)}>
+              <input type="hidden" name="unchanged" value="on" />
+              <button className={styles.emailSecondaryButton} disabled={Boolean(sending)} type="submit">
                 Reenviar sin modificar
               </button>
             </form>
@@ -557,26 +510,26 @@ export default function PaymentEmailManager({
                     styles.emailError
                   }
                 >
-                  Error SMTP:{" "}
                   {invoice.lastError}
                 </p>
               )}
 
-              <form
-                action={
-                  resendInvoiceAction
-                }
-              >
-                <SubmitButton>
+              <form className={styles.emailForm} method="post" onSubmit={event => submit("invoice", event)}>
+                <div className={styles.emailFormGrid}>
+                  <label>
+                    <span>Correo de destino</span>
+                    <input name="invoiceRecipientEmail" type="email" required defaultValue={invoice.recipientEmail} />
+                  </label>
+                </div>
+                <button className={styles.emailSubmitButton} disabled={Boolean(sending)} type="submit">
                   Reenviar factura
-                </SubmitButton>
+                </button>
               </form>
             </div>
           ) : (
             <form
-              action={
-                sendInvoiceAction
-              }
+              method="post"
+              onSubmit={event => submit("invoice", event)}
               className={
                 styles.emailForm
               }
@@ -592,6 +545,7 @@ export default function PaymentEmailManager({
                     Número de factura
                   </span>
                   <input
+                    maxLength={80}
                     name="invoiceNumber"
                     placeholder="Ej. 4"
                     required
@@ -718,7 +672,7 @@ export default function PaymentEmailManager({
                   }
                 >
                   <span>
-                    Factura PDF
+                    Factura PDF · hasta 4 MB
                   </span>
                   <input
                     accept="application/pdf,.pdf"
@@ -737,14 +691,15 @@ export default function PaymentEmailManager({
                   styles.emailFormFooter
                 }
               >
-                <SubmitButton>
+                <button className={styles.emailSubmitButton} disabled={Boolean(sending)} type="submit">
                   Adjuntar y enviar factura
-                </SubmitButton>
+                </button>
               </div>
             </form>
           )}
         </section>
-      </div>
-    </details>
+        </>}
+      </dialog>
+    </>
   );
 }

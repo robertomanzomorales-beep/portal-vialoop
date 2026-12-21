@@ -26,6 +26,38 @@ import {
   type ClientOperationServiceType,
 } from "@/lib/scheduled-task";
 
+export type ClientIssue = { message: string; clientId?: string };
+
+class ClientInputError extends Error {
+  constructor(message: string, readonly clientId?: string) {
+    super(message);
+  }
+}
+
+async function checkClientRut(tx: Prisma.TransactionClient, rut: string | null, clientId?: string) {
+  if (!rut) return;
+  const key = rut.replace(/[.\s-]/g, "").toUpperCase();
+  if (!key) throw new ClientInputError("Escribe el RUT o deja el campo en blanco.");
+  // Serialize equivalent RUTs while preserving the display format of existing records.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('client-rut'), hashtext(${key}))`;
+  const clients = await tx.$queryRaw<{ id: string; businessName: string }[]>`
+    SELECT id, "businessName" FROM "Client"
+    WHERE upper(regexp_replace(rut, '[.[:space:]-]', '', 'g')) = ${key}
+  `;
+  if (clients.some(client => client.id === clientId)) return;
+  if (clients.length) {
+    throw new ClientInputError("Este RUT ya está registrado en " + clients[0].businessName + ".", clients[0].id);
+  }
+}
+
+function clientIssue(error: unknown): ClientIssue {
+  if (error instanceof ClientInputError) return { message: error.message, clientId: error.clientId };
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+    return { message: "Ya existe una ficha con estos datos. Revisa el RUT ingresado." };
+  }
+  throw error;
+}
+
 export type WelcomeEmailActionState = {
   status: "idle" | "success" | "error" | "pending";
   message: string;
@@ -56,7 +88,7 @@ function getRequiredString(formData: FormData, field: string) {
   const value = getOptionalString(formData, field);
 
   if (!value) {
-    throw new Error(`El campo ${field} es obligatorio.`);
+    throw new ClientInputError(`El campo ${field} es obligatorio.`);
   }
 
   return value;
@@ -69,10 +101,10 @@ function getOptionalDate(formData: FormData, field: string) {
     return null;
   }
 
-  const date = new Date(`${value}T12:00:00`);
+  const date = new Date(value + "T12:00:00Z");
 
   if (Number.isNaN(date.getTime())) {
-    throw new Error(`La fecha ingresada en ${field} no es válida.`);
+    throw new ClientInputError(`La fecha ingresada en ${field} no es válida.`);
   }
 
   return date;
@@ -85,11 +117,10 @@ function getOptionalAmount(formData: FormData, field: string) {
     return null;
   }
 
-  const normalizedValue = value.replace(/[^\d.-]/g, "");
-  const amount = Number(normalizedValue);
+  const amount = Number(value);
 
   if (!Number.isFinite(amount) || amount < 0) {
-    throw new Error("El monto ingresado no es válido.");
+    throw new ClientInputError("El monto ingresado no es válido.");
   }
 
   return amount;
@@ -99,7 +130,7 @@ function validateEmail(email: string | null) {
   const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
   if (email && !emailPattern.test(email)) {
-    throw new Error("El correo ingresado no es válido.");
+    throw new ClientInputError("El correo ingresado no es válido.");
   }
 }
 
@@ -132,7 +163,7 @@ async function getClientOperationInput(
       serviceTypeValue as ClientOperationServiceType,
     )
   ) {
-    throw new Error("Selecciona un tipo de servicio válido.");
+    throw new ClientInputError("Selecciona un tipo de servicio válido.");
   }
 
   const serviceName = getRequiredString(formData, "serviceName");
@@ -144,11 +175,11 @@ async function getClientOperationInput(
     fallbackResponsible.id;
 
   if (!targetDate || targetDate < chileDateKey()) {
-    throw new Error("La fecha objetivo debe ser válida y no puede estar vencida.");
+    throw new ClientInputError("La fecha objetivo debe ser válida y no puede estar vencida.");
   }
 
   if (serviceName.length > 160) {
-    throw new Error("El nombre del servicio no puede superar 160 caracteres.");
+    throw new ClientInputError("El nombre del servicio no puede superar 160 caracteres.");
   }
 
   const responsible = await prisma.user.findFirst({
@@ -169,6 +200,10 @@ async function getClientOperationInput(
 }
 
 export async function createClient(formData: FormData) {
+  return registerClient(formData).catch(clientIssue);
+}
+
+async function registerClient(formData: FormData) {
   const user = await requireUser();
 
   const businessName = getRequiredString(formData, "businessName");
@@ -177,7 +212,7 @@ export async function createClient(formData: FormData) {
 
   validateEmail(email);
 
-  const operation = await getClientOperationInput(formData, {
+  const operation = formData.get("operation") === "later" ? null : await getClientOperationInput(formData, {
     id: user.id,
     name: user.name,
   });
@@ -185,6 +220,7 @@ export async function createClient(formData: FormData) {
   const updatedAt = new Date().toISOString();
 
   const client = await prisma.$transaction(async (transaction) => {
+    await checkClientRut(transaction, rut);
     const createdClient = await transaction.client.create({
       data: {
         businessName,
@@ -199,6 +235,7 @@ export async function createClient(formData: FormData) {
         status: "ACTIVE",
       },
     });
+    if (!operation) return createdClient;
     const clientName = createdClient.tradeName || createdClient.businessName;
     const tasks = buildClientOperationTasks({
       workflowId: randomUUID(),
@@ -428,7 +465,7 @@ function getWelcomeEmailInteger(
   const value = Number(rawValue);
 
   if (!Number.isInteger(value) || value < 0 || value > 500) {
-    throw new Error(`El valor de ${field} no es válido.`);
+    throw new ClientInputError(`El valor de ${field} no es válido.`);
   }
 
   return value;
@@ -438,7 +475,7 @@ function getWelcomeEmailRequirements(formData: FormData) {
   const value = getRequiredString(formData, "requirements");
 
   if (value.length > 5000) {
-    throw new Error("La lista de materiales requeridos es demasiado extensa.");
+    throw new ClientInputError("La lista de materiales requeridos es demasiado extensa.");
   }
 
   const requirements = value
@@ -448,7 +485,7 @@ function getWelcomeEmailRequirements(formData: FormData) {
     .slice(0, 15);
 
   if (requirements.length === 0) {
-    throw new Error("Debes indicar al menos un material requerido.");
+    throw new ClientInputError("Debes indicar al menos un material requerido.");
   }
 
   return requirements;
@@ -577,7 +614,11 @@ export async function sendClientWelcomeEmail(
   }
 }
 
-export async function updateClient(
+export async function updateClient(clientId: string, formData: FormData) {
+  return editClient(clientId, formData).catch(clientIssue);
+}
+
+async function editClient(
   clientId: string,
   formData: FormData,
 ) {
@@ -650,7 +691,7 @@ export async function updateClient(
         throw new Error();
       }
     } catch {
-      throw new Error("La URL del panel de hosting no es válida.");
+      throw new ClientInputError("La URL del panel de hosting no es válida.");
     }
   }
 
@@ -680,9 +721,12 @@ export async function updateClient(
   };
 
   await prisma.$transaction(async (transaction) => {
-    await transaction.client.update({
+    await checkClientRut(transaction, rut, clientId);
+    const version = getOptionalString(formData, "clientVersion");
+    const updated = await transaction.client.updateMany({
       where: {
         id: clientId,
+        updatedAt: version ? new Date(version) : undefined,
       },
       data: {
         businessName,
@@ -706,6 +750,10 @@ export async function updateClient(
           | "FINISHED",
       },
     });
+
+    if (!updated.count) {
+      throw new ClientInputError("La ficha cambió durante la edición. Abre la versión vigente antes de guardar.", clientId);
+    }
 
     // Lock the same cycle as the payment action before editing its service date.
     if (renewalId) {

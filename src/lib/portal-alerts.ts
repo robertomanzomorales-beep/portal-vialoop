@@ -1,6 +1,11 @@
 import "server-only";
 
 import { cache } from "react";
+import { Prisma } from "@/generated/prisma/client";
+import { balanceFields, chargeBalances } from "@/app/cobros/balance";
+import { closedRequests } from "@/app/clientes/client-view";
+import { getPendingRenewalIds, operationalRenewalSelect, operationalRenewalWhere } from "@/lib/operational-renewals";
+import { serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
 import { failedMailActions, pendingMailActions, sentMailActions } from "@/lib/mail-history";
 import { maskMailCredentials } from "@/lib/mail-archive";
 import { parseScheduledTaskMetadata } from "@/lib/scheduled-task";
@@ -9,7 +14,7 @@ import { prisma } from "@/lib/prisma";
 
 export type PortalAlert = {
   id: string;
-  kind: "renewal" | "payment" | "expense" | "mail" | "task";
+  kind: "renewal" | "payment" | "expense" | "mail" | "task" | "request";
   tone: "critical" | "warning" | "neutral";
   label: string;
   title: string;
@@ -26,13 +31,9 @@ export type PortalAlertSummary = {
   critical: number;
 };
 
-function chileDateKey(date = new Date()) {
-  return new Intl.DateTimeFormat("en-CA", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    timeZone: "America/Santiago",
-  }).format(date);
+function validDay(value: string) {
+  const date = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 function addDays(dateKey: string, days: number) {
@@ -89,29 +90,62 @@ function deadline(dateKey: string, today: string) {
   };
 }
 
-async function getMailAlerts(): Promise<PortalAlert[]> {
-  const logs = await prisma.activityLog.findMany({
-    where: {
-      action: { in: [...failedMailActions, ...pendingMailActions, ...sentMailActions, "RENEWAL_CONFIRMATION_QUEUED", "HOSTING_EMAIL_QUEUED"] },
-      createdAt: { gte: new Date(Date.now() - 7 * 86_400_000) },
-      OR: [{ clientId: null }, { client: { status: "ACTIVE" } }],
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    select: {
-      id: true, action: true, clientId: true, supportRequestId: true,
-      createdAt: true, metadata: true, description: true,
-      client: { select: { businessName: true, tradeName: true } },
-    },
-  });
+type MailHeader = {
+  id: string;
+  clientId: string | null;
+  clientName: string | null;
+  supportRequestId: string | null;
+  entityId: string | null;
+  createdAt: Date;
+  action: string;
+  subject: string;
+  recipient: string;
+};
 
+function recentMail(since: Date) {
+  const actions = [
+    ...failedMailActions, ...pendingMailActions, ...sentMailActions,
+    "RENEWAL_CONFIRMATION_QUEUED", "HOSTING_EMAIL_QUEUED",
+  ];
+
+  // The layout only needs headers. Avoid downloading encrypted copies of
+  // every message (including HTML) on each page load.
+  return prisma.$queryRaw<MailHeader[]>`
+    SELECT log.id, log."clientId", log."supportRequestId", log."entityId", log."createdAt", log.action,
+           COALESCE(NULLIF(c."tradeName", ''), c."businessName") AS "clientName",
+           COALESCE(NULLIF(log.metadata->>'subject', ''), log.description, 'Correo de cliente') AS subject,
+           COALESCE(log.metadata->>'recipient', log.metadata->>'recipientEmail', '') AS recipient
+    FROM "ActivityLog" log
+    LEFT JOIN "Client" c ON c.id = log."clientId"
+    WHERE log."createdAt" >= ${since}
+      AND log.action IN (${Prisma.join(actions)})
+      AND (c.status = 'ACTIVE' OR log."clientId" IS NULL)
+      AND (log.action NOT LIKE 'QUOTATION_EMAIL_%' OR EXISTS (
+        SELECT 1 FROM "ActivityLog" q WHERE q.id = log."entityId" AND q."entityType" = 'Quotation'
+      ))
+    ORDER BY log."createdAt" DESC, log.id DESC
+  `;
+}
+
+function getMailAlerts(logs: MailHeader[], pendingIds: Set<string>, chargeIds: Set<string>) {
   const items: PortalAlert[] = [];
+  const requests = new Set<string>();
+  const charges = new Set<string>();
   const handled = new Set<string>();
   for (const log of logs) {
-    const data = log.metadata as { subject?: string; recipient?: string; recipientEmail?: string } | null;
-    const subject = data?.subject || log.description || "Correo de cliente";
-    const recipient = String(data?.recipient ?? data?.recipientEmail ?? "").trim().toLowerCase();
-    const topic = log.supportRequestId || subject;
-    const key = JSON.stringify([log.clientId, topic, recipient]);
+    const { subject, entityId } = log;
+    const reminder = /^(?:AUTOMATIC_|MANUAL_)?RENEWAL_EMAIL_/.test(log.action);
+    const charge = log.action.startsWith("MANUAL_SALE_CHARGE_");
+    if (reminder && (!entityId || !pendingIds.has(entityId))) continue;
+    if (charge && (!entityId || !chargeIds.has(entityId))) continue;
+
+    // A corrected recipient on the same document supersedes the failed
+    // attempt. Separate free-form messages still belong to their addressee.
+    const scope = reminder ? "reminder" : log.action.replace(/_[A-Z]+$/, "");
+    const topic = log.action.startsWith("HOSTING_EMAIL_") || !entityId
+      ? [subject, log.recipient.trim().toLowerCase()]
+      : entityId;
+    const key = JSON.stringify([log.clientId, scope, topic]);
     if (handled.has(key)) continue;
     handled.add(key);
     if (sentMailActions.includes(log.action)) continue;
@@ -120,53 +154,41 @@ async function getMailAlerts(): Promise<PortalAlert[]> {
     if (!failed && Date.now() - log.createdAt.getTime() < 60_000) continue;
     const params = new URLSearchParams({ estado: failed ? "fallidos" : "pendientes" });
     if (log.clientId) params.set("cliente", log.clientId);
-    const dateKey = chileDateKey(log.createdAt);
+    // Position the selected attempt at the top even beyond the first page of history.
+    params.set("antes", `${log.createdAt.getTime() + 1}~${log.id}`);
+    if (log.supportRequestId) requests.add(log.supportRequestId);
+    if (charge && entityId) charges.add(entityId);
+    const dateKey = serviceDay(log.createdAt);
     items.push({
       id: `mail-${log.id}`, kind: "mail", tone: failed ? "critical" : "warning",
       label: failed ? "Correo no enviado" : queued ? "Correo en espera" : "Envío por verificar",
-      title: log.client?.tradeName || log.client?.businessName || "Correo sin cliente",
+      title: log.clientName || "Correo sin cliente",
       detail: maskMailCredentials(subject),
       dateKey,
       dateLabel: formatDate(dateKey),
-      href: `/hosting/correos?${params}#historial`,
+      href: `/hosting/correos?${params}#correo-${log.id}`,
     });
   }
-  return items;
+  return { items, requests, charges };
 }
 
 export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
-  const today = chileDateKey();
+  const today = serviceDay(new Date());
+  const nextWeek = addDays(today, 7);
+  const recent = new Date(Date.now() - 7 * 86_400_000);
   const limit = addDays(today, 30);
   const limitDate = new Date(`${limit}T23:59:59.999Z`);
 
-  const [renewals, hostingProjects, payments, expenseLogs, tasks, mailAlerts] = await Promise.all([
+  const [renewals, hostingProjects, payments, expenseLogs, tasks, logs, requests, sales] = await Promise.all([
     prisma.renewal.findMany({
-      where: {
-        status: { in: ["UPCOMING", "NOTIFIED", "EXPIRED"] },
-        dueDate: { lte: limitDate },
-        client: { status: "ACTIVE" },
-        AND: [
-          { OR: [
-            { projectId: null },
-            { project: { status: { in: ["DEVELOPMENT", "ACTIVE", "MAINTENANCE"] } } },
-          ] },
-          { OR: [
-            { type: { not: "SUBSCRIPTION" }, subscriptionId: null },
-            { subscription: { status: "ACTIVE" } },
-          ] },
-        ],
-      },
+      where: operationalRenewalWhere,
       orderBy: { dueDate: "asc" },
       select: {
-        id: true,
-        projectId: true,
-        type: true,
+        ...operationalRenewalSelect,
         description: true,
-        dueDate: true,
         amount: true,
-        client: { select: { businessName: true, tradeName: true } },
-        project: { select: { domain: true, name: true, hostingRenewalDate: true, domainRenewalDate: true } },
-        subscription: { select: { renewsAt: true, endsAt: true } },
+        client: { select: { ...operationalRenewalSelect.client.select, businessName: true, tradeName: true } },
+        project: { select: { ...operationalRenewalSelect.project.select, domain: true, name: true } },
       },
     }),
     prisma.project.findMany({
@@ -195,6 +217,7 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
     prisma.payment.findMany({
       where: {
         status: { in: ["PENDING", "OVERDUE"] },
+        flowOrders: { none: { status: "PAID" } },
         dueDate: { not: null, lte: limitDate },
         client: { status: "ACTIVE" },
         AND: [
@@ -212,7 +235,7 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
         description: true,
         amount: true,
         dueDate: true,
-        subscription: { select: { endsAt: true } },
+        subscription: { select: { startsAt: true, endsAt: true, project: { select: { status: true } } } },
         client: { select: { businessName: true, tradeName: true } },
       },
     }),
@@ -222,18 +245,96 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
       select: { id: true, metadata: true },
     }),
     prisma.activityLog.findMany({
-      where: { entityType: "ScheduledTask", client: { status: "ACTIVE" } },
+      where: {
+        entityType: "ScheduledTask",
+        client: { status: "ACTIVE" },
+        OR: [{ projectId: null }, { project: { status: { in: ["ACTIVE", "DEVELOPMENT", "MAINTENANCE"] } } }],
+      },
+      orderBy: { createdAt: "desc" },
       select: {
-        id: true, clientId: true, metadata: true,
+        id: true, clientId: true, projectId: true, metadata: true,
         client: { select: { tradeName: true, businessName: true } },
       },
     }),
-    getMailAlerts(),
+    recentMail(recent),
+    prisma.supportRequest.findMany({
+      where: {
+        status: { notIn: [...closedRequests, "WAITING_FOR_CLIENT"] },
+        AND: [
+          { OR: [{ client: { status: "ACTIVE" } }, { clientId: null, source: "EMAIL" }] },
+          { OR: [{ projectId: null }, { project: { status: { in: ["ACTIVE", "DEVELOPMENT", "MAINTENANCE"] } } }] },
+          { OR: [
+            { estimatedDelivery: { lte: new Date(`${nextWeek}T23:59:59Z`) } },
+            { createdAt: { gte: recent }, status: "RECEIVED" },
+            { comments: { some: { authorType: "CLIENT", internal: false, createdAt: { gte: recent } } } },
+          ] },
+        ],
+      },
+      select: {
+        id: true, number: true, status: true, priority: true, createdAt: true,
+        estimatedDelivery: true, subject: true, requesterName: true,
+        client: { select: { businessName: true, tradeName: true } },
+        comments: {
+          where: { internal: false },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          select: { authorType: true, createdAt: true },
+        },
+      },
+    }),
+    prisma.sale.findMany({
+      where: {
+        status: "ACTIVE", client: { status: "ACTIVE" },
+        manualCharges: { some: {
+          status: { in: ["PENDING", "SENT", "ERROR"] }, payment: null,
+          OR: [{ dueDate: { lte: limitDate } }, { updatedAt: { gte: recent } }],
+        } },
+      },
+      select: {
+        ...balanceFields,
+        client: { select: { businessName: true, tradeName: true } },
+        manualCharges: {
+          ...balanceFields.manualCharges,
+          where: { payment: null, flowOrders: { none: { status: "PAID" } } },
+          select: { ...balanceFields.manualCharges.select, number: true, dueDate: true, concept: true, emailStatus: true },
+        },
+      },
+    }),
   ]);
 
+  const pendingIds = await getPendingRenewalIds(renewals);
+  const chargeIds = new Set(sales.flatMap(sale => [...chargeBalances(sale).openIds]));
+  const mail = getMailAlerts(logs, pendingIds, chargeIds);
+  const requestAlerts: PortalAlert[] = requests.flatMap((request) => {
+    if (mail.requests.has(request.id)) return [];
+    const lastReply = request.comments[0];
+    const deadlineKey = request.estimatedDelivery && serviceDay(request.estimatedDelivery);
+    const due = deadlineKey && deadlineKey <= nextWeek ? deadlineKey : null;
+    const awaitingReply = lastReply?.authorType === "CLIENT";
+    if (!due && !awaitingReply && (request.status !== "RECEIVED" || lastReply)) return [];
+    const dateKey = due || serviceDay(lastReply?.createdAt || request.createdAt);
+    const timing = due ? deadline(dateKey, today) : null;
+    return [{
+      id: `request-${request.id}`,
+      kind: "request",
+      tone: request.priority === "URGENT" ? "critical" : timing?.tone ?? "warning",
+      label: timing?.label ?? (awaitingReply ? "Respuesta del cliente" : "Solicitud recibida"),
+      title: request.client?.tradeName || request.client?.businessName || request.requesterName || "Soporte",
+      detail: `Solicitud #${request.number} · ${maskMailCredentials(request.subject)}`,
+      dateKey, dateLabel: formatDate(dateKey),
+      href: `/solicitudes/${request.id}`,
+    }];
+  });
+
+  const activeWorkflows = new Map<string, string>();
   const taskAlerts: PortalAlert[] = tasks.flatMap((log) => {
     const task = parseScheduledTaskMetadata(log.metadata);
-    if (!task || !log.client || task.status === "COMPLETED" || task.dueDate > addDays(today, 7)) return [];
+    if (!task || !log.client || !log.clientId || (task.projectId && task.projectId !== log.projectId)) return [];
+    if (task.workflow) {
+      if (!activeWorkflows.has(log.clientId)) activeWorkflows.set(log.clientId, task.workflow.id);
+      if (activeWorkflows.get(log.clientId) !== task.workflow.id) return [];
+    }
+    if (task.status === "COMPLETED" || task.dueDate > nextWeek || !validDay(task.dueDate)) return [];
     return [{
       ...deadline(task.dueDate, today),
       id: `task-${log.id}`,
@@ -246,16 +347,9 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
     }];
   });
 
-  const renewalAlerts: PortalAlert[] = renewals.filter((renewal) => {
-    const currentDate = renewal.type === "HOSTING"
-      ? renewal.project?.hostingRenewalDate
-      : renewal.type === "DOMAIN" ? renewal.project?.domainRenewalDate : renewal.subscription?.renewsAt;
-    const due = renewal.dueDate.toISOString().slice(0, 10);
-    if (currentDate && currentDate.toISOString().slice(0, 10) > due) return false;
-    const end = renewal.subscription?.endsAt && chileDateKey(renewal.subscription.endsAt);
-    return !end || (end >= today && end >= due);
-  }).map((renewal) => {
-    const dateKey = renewal.dueDate.toISOString().slice(0, 10);
+  const currentRenewals = renewals.filter(renewal => pendingIds.has(renewal.id) && renewal.dueDate <= limitDate);
+  const renewalAlerts: PortalAlert[] = currentRenewals.map((renewal) => {
+    const dateKey = serviceDay(renewal.dueDate);
     const timing = deadline(dateKey, today);
     const clientName = renewal.client.tradeName || renewal.client.businessName;
     const reference = renewal.project?.domain || renewal.project?.name;
@@ -274,7 +368,7 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
   });
 
   const openHostingProjectIds = new Set(
-    renewals
+    currentRenewals
       .filter((renewal) => renewal.type === "HOSTING" && renewal.projectId)
       .map((renewal) => renewal.projectId),
   );
@@ -283,13 +377,12 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
       if (
         !project.hostingRenewalDate ||
         openHostingProjectIds.has(project.id) ||
-        (project.renewals[0] && project.renewals[0].dueDate.toISOString().slice(0, 10) >=
-          project.hostingRenewalDate.toISOString().slice(0, 10))
+        (project.renewals[0] && serviceDay(project.renewals[0].dueDate) >= serviceDay(project.hostingRenewalDate))
       ) {
         return [];
       }
 
-      const dateKey = project.hostingRenewalDate.toISOString().slice(0, 10);
+      const dateKey = serviceDay(project.hostingRenewalDate);
       const timing = deadline(dateKey, today);
       const clientName = project.client.tradeName || project.client.businessName;
 
@@ -301,16 +394,18 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
         title: `${clientName} · ${project.domain || project.name}`,
         detail: "Hosting con fecha técnica pendiente de regularizar",
         dateLabel: formatDate(dateKey),
-        href: `/clientes/${project.client.id}#renovaciones`,
+        href: `/clientes/${project.client.id}/editar?proyecto=${project.id}&renovacion=nueva#renovacion`,
         dateKey,
       }];
     },
   );
 
   const paymentAlerts: PortalAlert[] = payments.flatMap((payment) => {
-    if (!payment.dueDate || (payment.subscription?.endsAt && chileDateKey(payment.subscription.endsAt) < today)) return [];
-
-    const dateKey = payment.dueDate.toISOString().slice(0, 10);
+    if (!payment.dueDate) return [];
+    const dateKey = serviceDay(payment.dueDate);
+    const plan = payment.subscription;
+    if (plan && (subscriptionTermEnded(plan.endsAt, today) || subscriptionTermEnded(plan.endsAt, dateKey) ||
+        serviceDay(plan.startsAt) > dateKey || plan.project?.status === "FINISHED" || plan.project?.status === "SUSPENDED")) return [];
     const timing = deadline(dateKey, today);
     const clientName = payment.client.tradeName || payment.client.businessName;
 
@@ -322,9 +417,27 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
       title: `${clientName} · ${payment.description}`,
       detail: `Cobro pendiente · ${formatCurrency(payment.amount)}`,
       dateLabel: formatDate(dateKey),
-      href: "/pagos",
+      href: `/pagos?filtro=todos#pago-${payment.id}`,
       dateKey,
     }];
+  });
+
+  const chargeAlerts: PortalAlert[] = sales.flatMap((sale) => {
+    return sale.manualCharges.flatMap((charge) => {
+      if (!charge.dueDate || charge.dueDate > limitDate || !chargeIds.has(charge.id) || mail.charges.has(charge.id)) return [];
+      const dateKey = charge.dueDate.toISOString().slice(0, 10);
+      const timing = deadline(dateKey, today);
+      const failed = charge.emailStatus === "FAILED" || charge.status === "ERROR";
+      return [{
+        id: `charge-${charge.id}`, kind: "payment" as const,
+        tone: failed ? "critical" as const : timing.tone,
+        label: failed ? "Revisar cobro" : timing.label,
+        title: `${sale.client.tradeName || sale.client.businessName} · Cobro #${charge.number}`,
+        detail: `${charge.concept} · ${formatCurrency(charge.amount)}`,
+        dateKey, dateLabel: formatDate(dateKey),
+        href: `/cobros#cobro-${charge.id}`,
+      }];
+    });
   });
 
   const expenseAlerts: PortalAlert[] = expenseLogs.flatMap((log) => {
@@ -333,7 +446,7 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
     if (
       !expense?.active ||
       expense.category !== "VIALOOP" ||
-      !expense.nextDueDate ||
+      !validDay(expense.nextDueDate) ||
       expense.nextDueDate > limit
     ) {
       return [];
@@ -349,13 +462,15 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
       title: expense.concept,
       detail: `Pago Vialoop · ${formatCurrency(expense.amount)}`,
       dateLabel: formatDate(expense.nextDueDate),
-      href: "/gastos",
+      href: `/gastos#gasto-${log.id}`,
       dateKey: expense.nextDueDate,
     }];
   });
 
   const items = [
-    ...mailAlerts,
+    ...mail.items,
+    ...requestAlerts,
+    ...chargeAlerts,
     ...taskAlerts,
     ...renewalAlerts,
     ...hostingProjectAlerts,

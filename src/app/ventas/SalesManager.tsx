@@ -58,8 +58,10 @@ type SalesManagerProps = {
   today: string;
 };
 
-function hasLinkedPayment(sale: SaleListItem) {
-  return sale.payments.some((payment) => payment.reference.startsWith("payment:"));
+function hasDocuments(sale: SaleListItem) {
+  return sale.hasCharges || sale.payments.some((payment) =>
+    payment.reference.startsWith("payment:") || payment.invoice || payment.receipt,
+  );
 }
 
 function searchText(value: string) {
@@ -125,7 +127,7 @@ function SaleEditor({
 
           <label className={styles.field}>
             <span>Cliente</span>
-            {sale && hasLinkedPayment(sale) ? (
+            {sale && (sale.hasCharges || sale.payments.length > 0) ? (
               <>
                 <input name="clientId" type="hidden" value={sale.clientId} />
                 <strong>{sale.clientName}</strong>
@@ -206,7 +208,7 @@ function SaleEditor({
           ) : null}
 
           <div className={styles.formActions}>
-            {sale && !hasLinkedPayment(sale) ? (
+            {sale && !hasDocuments(sale) ? (
               <button
                 className={styles.deleteButton}
                 disabled={pending || deletePending}
@@ -214,7 +216,7 @@ function SaleEditor({
                 formNoValidate
                 onClick={(event) => {
                   const confirmed = window.confirm(
-                    `¿Eliminar definitivamente la venta N.º ${sale.number}?\n\nTambién se eliminarán sus pagos, comprobantes, facturas, cobros y órdenes Flow asociadas. Esta acción no se puede deshacer.`,
+                    `¿Eliminar definitivamente la venta N.º ${sale.number} y sus abonos manuales? Esta acción no se puede deshacer.`,
                   );
 
                   if (!confirmed) {
@@ -274,6 +276,23 @@ export default function SalesManager({
   const [limit, setLimit] = useState(20);
   const query = searchText(search.trim());
 
+  useEffect(() => {
+    function revealSale() {
+      const id = window.location.hash.match(/^#venta-(.+)$/)?.[1];
+      if (!id || !sales.some((sale) => sale.id === id)) return;
+      setSearch("");
+      setFilter("all");
+      setEditorOpen(false);
+      setFinancialSaleId(id);
+    }
+    const frame = requestAnimationFrame(revealSale);
+    window.addEventListener("hashchange", revealSale);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("hashchange", revealSale);
+    };
+  }, [sales]);
+
   const rows = [...sales, ...recurringSales]
     .filter((sale) => {
       const recurring = "source" in sale;
@@ -285,6 +304,17 @@ export default function SalesManager({
       return searchText(`${sale.clientName} ${sale.service} ${reference}`).includes(query);
     })
     .sort((a, b) => b.saleDate.localeCompare(a.saleDate));
+
+  const visibleCount = Math.max(limit, rows.findIndex((sale) => sale.id === financialSaleId) + 1);
+
+  function closePayments() {
+    if (window.location.hash === `#venta-${financialSaleId}`) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      setLimit(visibleCount);
+      document.getElementById(`venta-${financialSaleId}`)?.scrollIntoView({ block: "center" });
+    }
+    setFinancialSaleId(null);
+  }
 
   const closeEditor = () => {
     setEditorOpen(false);
@@ -365,7 +395,7 @@ export default function SalesManager({
               </tr>
             </thead>
             <tbody>
-              {rows.slice(0, limit).map((sale) => (
+              {rows.slice(0, visibleCount).map((sale) => (
                 <tr
                   className={"status" in sale && sale.status === "CANCELLED" ? styles.cancelledRow : undefined}
                   key={sale.id}
@@ -431,15 +461,19 @@ export default function SalesManager({
                           Gestionar pagos
                         </button>
 
-                        <button
+                        {sale.openCharges.length ? (
+                          <Link href={`/cobros#cobro-${sale.openCharges[0].id}`} className={styles.textButton} prefetch={false}>
+                            Ver cobro
+                          </Link>
+                        ) : <button
                           className={styles.textButton}
                           onClick={() => editSale(sale)}
                           type="button"
                         >
                           Editar
-                        </button>
+                        </button>}
 
-                        {sale.payments.length === 0 ? (
+                        {sale.payments.length === 0 && !sale.openCharges.length ? (
                           <form
                             action={cancelSale}
                             onSubmit={(event) => {
@@ -483,9 +517,9 @@ export default function SalesManager({
         </div>
       )}
 
-      {rows.length > limit && (
-        <button className={styles.showMore} onClick={() => setLimit(limit + 20)} type="button">
-          Ver más ventas ({rows.length - limit} restantes)
+      {rows.length > visibleCount && (
+        <button className={styles.showMore} onClick={() => setLimit(visibleCount + 20)} type="button">
+          Ver más ventas ({rows.length - visibleCount} restantes)
         </button>
       )}
 
@@ -501,7 +535,7 @@ export default function SalesManager({
 
       {financialSale ? (
         <SalePaymentManager
-          onClose={() => setFinancialSaleId(null)}
+          onClose={closePayments}
           sale={financialSale}
         />
       ) : null}

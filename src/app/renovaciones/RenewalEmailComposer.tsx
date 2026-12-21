@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useActionState,
   useEffect,
   useState,
 } from "react";
@@ -278,11 +279,12 @@ export default function RenewalEmailComposer({
   const [body, setBody] =
     useState(defaultBody);
 
-  const action =
-    markRenewalAsNotified.bind(
-      null,
-      renewalId,
-    );
+  const [failure, action, pending] = useActionState(
+    async (_previous: string | undefined, formData: FormData) => {
+      return markRenewalAsNotified(renewalId, formData);
+    },
+    undefined,
+  );
 
   const recipientIsValid =
     isValidEmail(recipient);
@@ -324,9 +326,11 @@ export default function RenewalEmailComposer({
   }
 
   function openModal() {
-    setRecipient(initialRecipient);
-    setSubject(defaultSubject);
-    setBody(defaultBody);
+    if (!failure) {
+      setRecipient(initialRecipient);
+      setSubject(defaultSubject);
+      setBody(defaultBody);
+    }
     setIsOpen(true);
   }
 
@@ -339,8 +343,7 @@ export default function RenewalEmailComposer({
     const confirmed =
       window.confirm(
         [
-          "ATENCIÓN: este correo se enviará realmente.",
-          "",
+          "Aviso de renovación",
           `Destinatario: ${normalizedRecipient}`,
           `Asunto: ${subject.trim()}`,
           "",
@@ -517,7 +520,7 @@ export default function RenewalEmailComposer({
                   styles.todayNotice
                 }
               >
-                Este tipo de aviso ya fue
+                Un aviso de esta renovación ya fue
                 enviado hoy. El sistema
                 no permitirá enviarlo
                 nuevamente durante el
@@ -581,6 +584,7 @@ export default function RenewalEmailComposer({
 
                 <input
                   name="subject"
+                  maxLength={180}
                   onChange={(event) => {
                     setSubject(
                       event.target.value,
@@ -601,6 +605,7 @@ export default function RenewalEmailComposer({
 
                 <textarea
                   name="body"
+                  maxLength={10000}
                   onChange={(event) => {
                     setBody(
                       event.target.value,
@@ -611,26 +616,6 @@ export default function RenewalEmailComposer({
                   value={body}
                 />
               </label>
-
-              <div
-                className={
-                  styles.manualNotice
-                }
-              >
-                <strong>
-                  Envío real por SMTP
-                </strong>
-
-                <p>
-                  Al presionar “Enviar
-                  correo” aparecerá una
-                  confirmación final.
-                  Después de aceptarla,
-                  el mensaje se enviará
-                  inmediatamente al
-                  destinatario indicado.
-                </p>
-              </div>
 
               {notificationHistory.length >
                 0 && (
@@ -710,6 +695,7 @@ export default function RenewalEmailComposer({
                 </section>
               )}
 
+              {failure && !pending && <p role="alert" className={styles.noticeMessage}>{failure}</p>}
               <footer
                 className={
                   styles.modalFooter

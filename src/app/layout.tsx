@@ -99,7 +99,7 @@ export default async function RootLayout({
   }
 
   const alerts =
-    user && !isLoginPage
+    user && pathname === "/"
       ? await getPortalAlerts().catch((error) => {
           console.error("No fue posible cargar los avisos del portal:", error);
           return { items: [], total: 0, critical: 0, timestamp: 0 };

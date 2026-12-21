@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { openRenewals, serviceLabels } from "../../client-view";
 import { parseHostingAccessMetadata } from "@/lib/hosting-access";
 import { prisma } from "@/lib/prisma";
-import { updateClient } from "../../actions";
+import ClientEditor from "../../ClientEditor";
 import styles from "../../clientes.module.css";
 
 type EditClientPageProps = {
@@ -76,8 +76,6 @@ export default async function EditClientPage({
     : null;
   const hostingAccess = parseHostingAccessMetadata(hostingAccessLog?.metadata);
 
-  const updateClientWithId = updateClient.bind(null, client.id);
-
   return (
     <main className={styles.page}>
       <header className={styles.header}>
@@ -102,7 +100,8 @@ export default async function EditClientPage({
         </div>
       </header>
 
-      <form action={updateClientWithId} className={styles.formPanel}>
+      <ClientEditor clientId={id} key={[id, projectId, renovacion, client.updatedAt.toISOString()].join("-")}>
+        <input type="hidden" name="clientVersion" value={client.updatedAt.toISOString()} />
         <input
           type="hidden"
           name="projectId"
@@ -594,7 +593,7 @@ export default async function EditClientPage({
             Guardar cambios
           </button>
         </footer>
-      </form>
+      </ClientEditor>
     </main>
   );
 }

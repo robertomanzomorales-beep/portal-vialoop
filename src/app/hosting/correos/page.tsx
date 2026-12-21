@@ -18,9 +18,10 @@ export default async function HostingEmailsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
-  const { cliente, recuperar, estado, antes } = await searchParams;
+  const { cliente, recuperar, estado, antes, buscar } = await searchParams;
   const clientId = typeof cliente === "string" && cliente ? cliente : undefined;
-  const filter = estado === "fallidos" || estado === "pendientes" ? estado : undefined;
+  const filter = estado === "fallidos" || estado === "pendientes" || estado === "enviados" ? estado : undefined;
+  const search = typeof buscar === "string" ? buscar.trim().slice(0, 150) : "";
   const before = typeof antes === "string" ? antes : undefined;
   const draftId = typeof recuperar === "string" ? recuperar : undefined;
 
@@ -69,7 +70,7 @@ export default async function HostingEmailsPage({
         initialClient={selectedClient}
         draft={draft}
       />
-      <ClientMailHistory clientId={clientId} full filter={filter} before={before} />
+      <ClientMailHistory clientId={clientId} full filter={filter} before={before} search={search} />
     </main>
   );
 }

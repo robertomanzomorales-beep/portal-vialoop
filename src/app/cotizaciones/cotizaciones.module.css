@@ -2,20 +2,21 @@
   display: grid;
   width: 100%;
   max-width: 1680px;
-  min-height: 100vh;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   margin: 0 auto;
   gap: 24px;
-  padding: 38px clamp(24px, 4vw, 52px) 58px;
+  padding: 0 0 36px;
   background: var(--portal-bg);
   color: var(--portal-text);
 }
 
 .header {
   display: flex;
-  align-items: flex-end;
   justify-content: space-between;
-  gap: 28px;
-  padding: 0 2px 6px;
+  gap: 6px 18px;
+  flex-wrap: wrap;
+  align-items: center;
 }
 
 .header > div {
@@ -23,7 +24,14 @@
 }
 
 .header h1 {
-  margin: 7px 0 9px;
+  margin: 0;
+}
+
+.historyLink {
+  color: var(--portal-accent);
+  font-size: var(--portal-font-label);
+  font-weight: var(--portal-weight-label);
+  text-underline-offset: 3px;
 }
 
 .header p,
@@ -82,6 +90,7 @@
 
 .quotationForm,
 .historyPanel {
+  scroll-margin-top: 90px;
   overflow: hidden;
   border: 1px solid var(--portal-border);
   border-radius: var(--portal-radius-md);
@@ -90,10 +99,14 @@
 }
 
 .quotationForm {
-  border-top: 4px solid #2ca3dd;
+  min-width: 0;
 }
 
 .quotationWorkspace {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 310px;
 }
@@ -106,7 +119,8 @@
 .formSection {
   display: grid;
   gap: 24px;
-  padding: 30px;
+  padding: clamp(18px, 2.1vw, 28px);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .formSection:not(:last-child) {
@@ -176,7 +190,10 @@
 
 .field,
 .itemRow label {
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 7px;
 }
 
@@ -189,6 +206,7 @@
 }
 
 .field > small {
+  overflow-wrap: anywhere;
   color: var(--portal-text-tertiary);
   font-size: 0.65rem;
   line-height: 1.45;
@@ -200,6 +218,8 @@
 .itemRow input,
 .itemRow textarea {
   width: 100%;
+  min-width: 0;
+  scroll-margin-top: 110px;
   min-height: 42px;
   border: 0;
   border-bottom: 1px solid var(--portal-border-strong);
@@ -227,8 +247,8 @@
 .field textarea:focus,
 .itemRow input:focus,
 .itemRow textarea:focus {
-  border-color: #175cd3;
-  box-shadow: 0 1px 0 #175cd3;
+  border-color: var(--portal-accent);
+  box-shadow: 0 1px 0 var(--portal-accent);
 }
 
 .fullWidth {
@@ -437,7 +457,7 @@
   min-height: 56px;
   margin-top: 8px;
   border-bottom: 0;
-  border-top: 3px solid #2ca3dd;
+  border-top: 0;
   border-radius: 10px;
   background: #111827;
   padding: 0 14px;
@@ -458,10 +478,11 @@
   position: sticky;
   top: 0;
   display: flex;
-  min-height: 670px;
+  min-height: 0;
+  overflow-wrap: anywhere;
   flex-direction: column;
   align-self: start;
-  border-top: 6px solid #2ca3dd;
+  border-top: 3px solid var(--portal-action);
   background: #ffffff;
   box-shadow: inset 1px 0 0 #e4e7ec;
   padding: 31px 27px 29px;
@@ -582,9 +603,7 @@
 }
 
 .documentPreview > p {
-  margin: 20px 0 0;
-  border-left: 3px solid #2ca3dd;
-  padding-left: 12px;
+  margin: 14px 0 0;
   color: #667085;
   font-size: 0.66rem;
   line-height: 1.65;
@@ -596,7 +615,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin: 22px 26px 0;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
   border: 1px solid;
   border-radius: 10px;
   padding: 12px 14px;
@@ -621,7 +641,18 @@
   color: inherit;
 }
 
+.formFooter .errorMessage {
+  flex: 1 1 420px;
+}
+
+.field .changedContact {
+  color: var(--portal-warning);
+}
+
 .formFooter {
+  flex-wrap: wrap;
+  scroll-margin-top: 100px;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -639,9 +670,9 @@
 
 .formFooter button {
   min-height: 42px;
-  border: 1px solid #175cd3;
+  border: 1px solid var(--portal-action);
   border-radius: 9px;
-  background: #175cd3;
+  background: var(--portal-action);
   padding: 0 19px;
   color: #ffffff;
   font: inherit;
@@ -655,8 +686,8 @@
 }
 
 .formFooter button:hover:not(:disabled) {
-  border-color: #0f4fb8;
-  background: #0f4fb8;
+  border-color: var(--portal-action-hover);
+  background: var(--portal-action-hover);
 }
 
 .formFooter button:disabled {
@@ -665,6 +696,7 @@
 }
 
 .historyPanel {
+  scroll-margin-top: 90px;
   overflow: hidden;
   content-visibility: auto;
   contain-intrinsic-size: 520px;
@@ -689,6 +721,11 @@
   border-collapse: collapse;
 }
 
+.tableWrap tr:target {
+  scroll-margin-top: 88px;
+  background: var(--portal-accent-soft);
+}
+
 .tableWrap th,
 .tableWrap td {
   border-bottom: 1px solid var(--portal-border);
@@ -705,6 +742,7 @@
 }
 
 .tableWrap td {
+  overflow-wrap: anywhere;
   color: var(--portal-text-secondary);
   font-size: var(--portal-font-body);
 }
@@ -713,6 +751,8 @@
 .tableWrap td small {
   display: block;
 }
+
+.tableWrap td:first-child strong { white-space: nowrap; }
 
 .tableWrap td strong {
   color: var(--portal-text);
@@ -727,10 +767,10 @@
 
 .status {
   display: inline-flex;
-  border-radius: 1px;
-  padding: 5px 9px;
-  font-size: 0.66rem;
-  font-weight: 800;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: var(--portal-font-caption);
+  font-weight: var(--portal-weight-label);
 }
 
 .statusSent {
@@ -790,9 +830,9 @@
 .acceptButton,
 .flowLink {
   min-height: 30px;
-  border: 1px solid #175cd3;
+  border: 1px solid var(--portal-action);
   border-radius: 7px;
-  background: #175cd3;
+  background: var(--portal-action);
   padding: 0 10px;
   color: #ffffff;
   font: inherit;
@@ -806,8 +846,8 @@
 
 .acceptButton:hover:not(:disabled),
 .flowLink:hover {
-  border-color: #0f4fb8;
-  background: #0f4fb8;
+  border-color: var(--portal-action-hover);
+  background: var(--portal-action-hover);
 }
 
 .acceptButton:disabled {
@@ -872,8 +912,12 @@
   margin-bottom: 7px;
 }
 
-@media (max-width: 1180px) {
+@container portal-content (max-width: 1180px) {
   .quotationWorkspace {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
     grid-template-columns: minmax(0, 1fr) 270px;
   }
 
@@ -883,8 +927,12 @@
   }
 }
 
-@media (max-width: 980px) {
+@container portal-content (max-width: 1050px) {
   .quotationWorkspace {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
     grid-template-columns: 1fr;
   }
 
@@ -893,8 +941,7 @@
   }
 
   .documentPreview {
-    position: static;
-    min-height: 440px;
+    display: none;
   }
 
   .itemsHeader {
@@ -924,23 +971,28 @@
   }
 }
 
-@media (max-width: 760px) {
+@container portal-content (max-width: 760px) {
   .page {
-    padding: 25px 17px 42px;
+    gap: 16px;
   }
 
-  .metrics,
   .formGrid {
     grid-template-columns: 1fr;
   }
 
-  .metrics article {
-    padding: 15px 5px;
+  .metrics {
+    grid-template-columns: 1fr 1fr;
   }
 
-  .metrics article:not(:last-child) {
-    border-right: 0;
-    border-bottom: 1px solid var(--portal-border);
+  .metrics article {
+    padding: 12px;
+    align-content: start;
+  }
+
+  .metrics article:nth-child(2) { border-right: 0; }
+  .metrics article:last-child {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--portal-border);
   }
 
   .fullWidth {
@@ -952,7 +1004,7 @@
   }
 
   .itemRow {
-    grid-template-columns: 30px 1fr 38px;
+    grid-template-columns: 24px minmax(0, 1fr) 34px;
     padding: 15px 10px;
   }
 
@@ -986,6 +1038,8 @@
     align-items: stretch;
     flex-direction: column;
   }
+
+  .formFooter .errorMessage { flex-basis: auto; }
 
   .formFooter button {
     width: 100%;

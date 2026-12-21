@@ -1,8 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useRef, useState, type FormEvent } from "react";
-import { useFormStatus } from "react-dom";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   getSalePaymentInvoiceStatus,
@@ -12,7 +11,7 @@ import {
   sendSalePaymentReceipt,
   type FinancialActionState,
 } from "./financial-actions";
-import { SALE_INVOICE_ATTEMPT_WINDOW, type SaleInvoiceSummary } from "./invoice-summary";
+import { MAX_INVOICE_BYTES, SALE_INVOICE_ATTEMPT_WINDOW, type SaleInvoiceSummary } from "./invoice-summary";
 import styles from "./ventas.module.css";
 
 type EmailStatus = "PENDING" | "SENT" | "FAILED";
@@ -39,6 +38,7 @@ export type SalePaymentItem = {
     totalAmount: number;
     balanceAmount: number;
     emailStatus: EmailStatus;
+    sendAttempts: number;
     lastError: string;
   } | null;
   invoice: SaleInvoiceSummary | null;
@@ -47,6 +47,10 @@ export type SalePaymentItem = {
 export type SaleFinancialItem = {
   id: string;
   number: number;
+  status: "ACTIVE" | "CANCELLED";
+  hasCharges: boolean;
+  available: number;
+  openCharges: { id: string; number: number; amount: number }[];
   clientName: string;
   contactName: string;
   clientEmail: string;
@@ -84,24 +88,28 @@ function amountsFromTotal(total: number) {
   };
 }
 
-function SubmitButton({
-  idle,
-  pending,
-}: {
-  idle: string;
-  pending: string;
-}) {
-  const status = useFormStatus();
-
-  return (
-    <button
-      className={styles.primaryButton}
-      disabled={status.pending}
-      type="submit"
-    >
-      {status.pending ? pending : idle}
-    </button>
-  );
+function usePaymentForm(
+  action: (previous: FinancialActionState, form: FormData) => Promise<FinancialActionState>,
+) {
+  const [state, setState] = useState(initialState);
+  const [pending, setPending] = useState(false);
+  const busy = useRef(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setState(initialState);
+    try {
+      setState(await action(state, new FormData(event.currentTarget)));
+    } catch {
+      setState({ ok: false, message: "Se interrumpió la respuesta. Revisa el historial antes de repetir la operación." });
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
+  return { state, pending, submit };
 }
 
 function ActionMessage({ state }: { state: FinancialActionState }) {
@@ -111,6 +119,7 @@ function ActionMessage({ state }: { state: FinancialActionState }) {
 
   return (
     <p
+      role={state.ok ? "status" : "alert"}
       className={
         state.ok ? styles.formSuccess : styles.formError
       }
@@ -134,7 +143,7 @@ function EmailStatusBadge({ status, pendingLabel = "Pendiente" }: { status: Emai
       {status === "SENT"
         ? "Enviado"
         : status === "FAILED"
-          ? "Error"
+          ? "No enviado"
           : pendingLabel}
     </span>
   );
@@ -145,72 +154,82 @@ function RegisterPaymentForm({
 }: {
   sale: SaleFinancialItem;
 }) {
-  const router = useRouter();
-  const action = registerSalePayment.bind(null, sale.id);
-  const [state, formAction] = useActionState(action, initialState);
-
-  useEffect(() => {
-    if (state.ok) {
-      router.refresh();
-    }
-  }, [router, state.ok]);
+  const { state, pending, submit } = usePaymentForm(registerSalePayment.bind(null, sale.id));
+  const { available } = sale;
 
   return (
-    <form action={formAction} className={styles.financeForm}>
-      <div className={styles.financeSectionHeader}>
-        <div>
-          <span className={styles.eyebrow}>Dinero recibido</span>
-          <h3>Registrar pago o abono</h3>
-        </div>
-      </div>
+    <form method="post" onSubmit={submit} className={styles.financeForm}>
+      <input type="hidden" name="expectedBalance" value={sale.balanceAmount} />
+      {sale.openCharges.length > 0 && (
+        <p className={styles.documentNote}>
+          Si recibiste una transferencia para un cobro activo, confírmala desde el cobro correspondiente.
+        </p>
+      )}
+      {sale.openCharges.map((charge) => (
+        <Link className={styles.textButton} href={`/cobros#cobro-${charge.id}`} key={charge.id} prefetch={false}>
+          Gestionar cobro N.º {charge.number} · ${charge.amount.toLocaleString("es-CL")}
+        </Link>
+      ))}
+      {available > 0 && (
+        <>
+          <div className={styles.financeSectionHeader}>
+            <div>
+              <span className={styles.eyebrow}>Dinero recibido</span>
+              <h3>Registrar pago o abono</h3>
+            </div>
+          </div>
 
-      <div className={styles.formGrid}>
-        <label className={styles.field}>
-          <span>Monto recibido, IVA incluido</span>
-          <input
-            defaultValue={sale.balanceAmount}
-            max={sale.balanceAmount}
-            min="1"
-            name="amount"
-            required
-            step="1"
-            type="number"
-          />
-        </label>
+          <div className={styles.formGrid}>
+            <label className={styles.field}>
+              <span>Monto recibido, IVA incluido</span>
+              <input
+                defaultValue={available}
+                max={available}
+                min="1"
+                name="amount"
+                required
+                step="1"
+                type="number"
+              />
+            </label>
 
-        <label className={styles.field}>
-          <span>Fecha del pago</span>
-          <input defaultValue={today()} name="paidAt" required type="date" />
-        </label>
+            <label className={styles.field}>
+              <span>Fecha del pago</span>
+              <input defaultValue={today()} name="paidAt" required type="date" />
+            </label>
 
-        <label className={styles.field}>
-          <span>Medio de pago</span>
-          <select defaultValue="BANK_TRANSFER" name="method">
-            <option value="BANK_TRANSFER">Transferencia bancaria</option>
-            <option value="FLOW">Flow</option>
-            <option value="CREDIT_CARD">Tarjeta de crédito</option>
-            <option value="DEBIT_CARD">Tarjeta de débito</option>
-            <option value="CASH">Efectivo</option>
-            <option value="OTHER">Otro</option>
-          </select>
-        </label>
+            <label className={styles.field}>
+              <span>Medio de pago</span>
+              <select defaultValue="BANK_TRANSFER" name="method">
+                <option value="BANK_TRANSFER">Transferencia bancaria</option>
+                <option value="FLOW">Flow</option>
+                <option value="CREDIT_CARD">Tarjeta de crédito</option>
+                <option value="DEBIT_CARD">Tarjeta de débito</option>
+                <option value="CASH">Efectivo</option>
+                <option value="OTHER">Otro</option>
+              </select>
+            </label>
 
-        <label className={styles.field}>
-          <span>N.º de operación</span>
-          <input name="reference" placeholder="Opcional" type="text" />
-        </label>
+            <label className={styles.field}>
+              <span>N.º de operación</span>
+              <input name="reference" placeholder="Opcional" type="text" />
+            </label>
 
-        <label className={`${styles.field} ${styles.fullWidth}`}>
-          <span>Observaciones</span>
-          <textarea name="notes" placeholder="Opcional" rows={2} />
-        </label>
-      </div>
+            <label className={`${styles.field} ${styles.fullWidth}`}>
+              <span>Observaciones</span>
+              <textarea name="notes" placeholder="Opcional" rows={2} />
+            </label>
+          </div>
 
-      <ActionMessage state={state} />
+          <ActionMessage state={state} />
 
-      <div className={styles.formActions}>
-        <SubmitButton idle="Registrar pago" pending="Registrando..." />
-      </div>
+          <div className={styles.formActions}>
+            <button className={styles.primaryButton} disabled={pending} type="submit">
+              {pending ? "Registrando…" : "Registrar pago"}
+            </button>
+          </div>
+        </>
+      )}
     </form>
   );
 }
@@ -224,11 +243,20 @@ function ReceiptForm({
 }) {
   const defaults = amountsFromTotal(payment.amount);
   const reference = payment.receipt?.paymentReference || payment.reference;
-  const action = sendSalePaymentReceipt.bind(null, payment.id);
-  const [state, formAction] = useActionState(action, initialState);
+  const { state, pending, submit } = usePaymentForm(sendSalePaymentReceipt.bind(null, payment.id));
+
+  function sendReceipt(event: FormEvent<HTMLFormElement>) {
+    if (payment.receipt && payment.receipt.emailStatus !== "FAILED" &&
+      !window.confirm("Este recibo ya registra un envío o un intento. ¿Quieres reenviarlo?")) {
+      event.preventDefault();
+      return;
+    }
+    return submit(event);
+  }
 
   return (
-    <form action={formAction} className={styles.documentForm}>
+    <form method="post" onSubmit={sendReceipt} className={styles.documentForm}>
+      <input name="sendAttempts" type="hidden" value={payment.receipt?.sendAttempts ?? 0} />
       <div className={styles.documentTitle}>
         <div>
           <strong>Recibo desde pagos@vialoop.cl</strong>
@@ -334,9 +362,7 @@ function ReceiptForm({
         <label className={styles.field}>
           <span>Saldo después del pago</span>
           <input
-            defaultValue={
-              payment.receipt?.balanceAmount ?? sale.balanceAmount
-            }
+            value={sale.balanceAmount}
             disabled
             type="number"
           />
@@ -344,15 +370,14 @@ function ReceiptForm({
       </div>
 
       <ActionMessage state={state} />
-      {payment.receipt?.lastError ? (
+      {!state.message && payment.receipt?.lastError ? (
         <p className={styles.formError}>{payment.receipt.lastError}</p>
       ) : null}
 
       <div className={styles.formActions}>
-        <SubmitButton
-          idle={payment.receipt ? "Actualizar y reenviar recibo" : "Enviar recibo"}
-          pending="Enviando..."
-        />
+        <button className={styles.primaryButton} disabled={pending} type="submit">
+          {pending ? "Enviando…" : payment.receipt ? "Actualizar y reenviar recibo" : "Enviar recibo"}
+        </button>
       </div>
     </form>
   );
@@ -366,12 +391,47 @@ function InvoiceForm({
   payment: SalePaymentItem;
 }) {
   const defaults = amountsFromTotal(payment.amount);
+  const router = useRouter();
   const [updatedInvoice, setUpdatedInvoice] = useState<SaleInvoiceSummary>();
   const [state, setState] = useState(initialState);
   const [operation, setOperation] = useState<"saving" | "sending" | "checking" | null>(null);
   const busy = useRef(false);
-  const invoice = updatedInvoice ?? payment.invoice;
+  const previous = payment.invoice;
+  const invoice = previous && updatedInvoice && previous.sendAttempts > updatedInvoice.sendAttempts
+    ? previous : updatedInvoice ?? previous;
   const pendingConfirmation = invoice?.emailStatus === "PENDING" && invoice.sendAttempts > 0;
+
+  const lastAttempt = pendingConfirmation && !invoice.lastError ? invoice.lastAttemptAt : null;
+  const [timedOut, setTimedOut] = useState<string | null>(null);
+  const inProgress = Boolean(lastAttempt && lastAttempt !== timedOut);
+
+  useEffect(() => {
+    if (!lastAttempt) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const startedAt = Date.parse(lastAttempt);
+    async function refresh() {
+      if (cancelled) return;
+      const result = await getSalePaymentInvoiceStatus(payment.id).catch(() => null);
+      if (cancelled) return;
+      if (result?.invoice && (result.invoice.emailStatus !== "PENDING" || result.invoice.lastError)) {
+        setUpdatedInvoice(result.invoice);
+        setState(result);
+        router.refresh();
+        return;
+      }
+      if (Date.now() - startedAt >= 30_000) {
+        setTimedOut(lastAttempt);
+        return;
+      }
+      timer = setTimeout(refresh, 3500);
+    }
+    timer = setTimeout(refresh, 1800);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [lastAttempt, payment.id, router]);
 
   async function checkStatus() {
     if (busy.current) return;
@@ -379,7 +439,10 @@ function InvoiceForm({
     setOperation("checking");
     try {
       const result = await getSalePaymentInvoiceStatus(payment.id);
-      if (result.invoice) setUpdatedInvoice(result.invoice);
+      if (result.invoice) {
+        setUpdatedInvoice(result.invoice);
+        router.refresh();
+      }
       setState(result);
     } catch {
       setState({ ok: false, message: "No pudimos consultar el estado. Vuelve a consultar en unos segundos." });
@@ -401,13 +464,19 @@ function InvoiceForm({
     }
     if (repeating && !window.confirm("Esta factura ya registra un envío o un intento. ¿Confirmas que quieres enviarla otra vez?")) return;
 
-    const formData = invoice ? null : new FormData(event.currentTarget);
+    const formData = new FormData(event.currentTarget);
+    const recipient = String(formData.get("recipientEmail") ?? "").trim();
+    const file = formData.get("invoiceFile");
+    if (file instanceof File && file.size > MAX_INVOICE_BYTES) {
+      setState({ ok: false, message: "La factura supera los 4 MB. Adjunta un PDF más liviano." });
+      return;
+    }
     busy.current = true;
     setState(initialState);
-    setOperation(formData ? "saving" : "sending");
+    setOperation(invoice ? "sending" : "saving");
 
     try {
-      if (formData) {
+      if (!invoice) {
         const saved = await saveSalePaymentInvoice(payment.id, formData);
         if (saved.invoice) setUpdatedInvoice(saved.invoice);
         setState(saved);
@@ -415,9 +484,10 @@ function InvoiceForm({
         setOperation("sending");
       }
 
-      const sent = await sendSalePaymentInvoice(payment.id, repeating === true);
+      const sent = await sendSalePaymentInvoice(payment.id, repeating === true, recipient, invoice?.sendAttempts ?? 0);
       if (sent.invoice) setUpdatedInvoice(sent.invoice);
       setState(sent);
+      router.refresh();
     } catch {
       setState({ ok: false, message: "Se interrumpió la respuesta. Consulta el estado antes de volver a enviar." });
     } finally {
@@ -440,12 +510,15 @@ function InvoiceForm({
             <strong>Factura {invoice.invoiceNumber}</strong>
             <small>{invoice.fileName}</small>
           </div>
-          <EmailStatusBadge status={invoice.emailStatus} pendingLabel={pendingConfirmation ? "Por confirmar" : "Por enviar"} />
+          <EmailStatusBadge
+            status={invoice.emailStatus}
+            pendingLabel={inProgress ? "Enviando…" : pendingConfirmation ? "Por confirmar" : "Por enviar"}
+          />
         </div>
 
         <dl className={styles.documentSummary}>
           <div>
-            <dt>Destinatario</dt>
+            <dt>{invoice.sendAttempts ? "Último destinatario" : "Destinatario"}</dt>
             <dd>{invoice.recipientEmail}</dd>
           </div>
           <div>
@@ -460,16 +533,35 @@ function InvoiceForm({
           </div>
         </dl>
 
+        {inProgress ? (
+          <p className={styles.documentNote} role="status">El PDF está guardado. Puedes cerrar esta ventana mientras se confirma el envío.</p>
+        ) : (
+          <label className={styles.field}>
+            <span>Correo de destino</span>
+            <input
+              key={invoice.recipientEmail}
+              name="recipientEmail"
+              type="email"
+              required
+              defaultValue={invoice.recipientEmail}
+            />
+          </label>
+        )}
         <div role="status">
+          {pendingConfirmation && !inProgress && !invoice.lastError && (
+            <p className={styles.formError}>El servidor aún no confirma el envío. Consulta el estado antes de repetirlo.</p>
+          )}
           <ActionMessage state={state} />
           {!state.message && invoice.lastError ? <p className={styles.formError}>{invoice.lastError}</p> : null}
         </div>
 
         <div className={styles.formActions}>
           {checkButton}
-          <button className={styles.primaryButton} disabled={operation !== null} type="submit">
-            {operation === "sending" ? "Enviando correo…" : invoice.sendAttempts > 0 ? "Reenviar factura" : "Enviar factura"}
-          </button>
+          {!inProgress && (
+            <button className={styles.primaryButton} disabled={operation !== null} type="submit">
+              {operation === "sending" ? "Preparando envío…" : invoice.sendAttempts > 0 ? "Reenviar factura" : "Enviar factura"}
+            </button>
+          )}
         </div>
       </form>
     );
@@ -492,7 +584,7 @@ function InvoiceForm({
       <div className={styles.formGrid}>
         <label className={styles.field}>
           <span>N.º de factura</span>
-          <input name="invoiceNumber" required />
+          <input name="invoiceNumber" maxLength={80} required />
         </label>
 
         <label className={styles.field}>
@@ -567,7 +659,7 @@ function InvoiceForm({
         </label>
 
         <label className={`${styles.field} ${styles.fullWidth}`}>
-          <span>Factura PDF, máximo 5 MB</span>
+          <span>Factura PDF, máximo 4 MB</span>
           <input
             accept="application/pdf,.pdf"
             name="invoiceFile"
@@ -599,6 +691,7 @@ export default function SalePaymentManager({
   return (
     <div
       aria-modal="true"
+      aria-labelledby="sale-payment-title"
       className={styles.modalBackdrop}
       role="dialog"
     >
@@ -608,7 +701,7 @@ export default function SalePaymentManager({
             <span className={styles.eyebrow}>
               Venta N.º {sale.number}
             </span>
-            <h2>Pagos y documentos</h2>
+            <h2 id="sale-payment-title">Pagos y documentos</h2>
             <p>
               {sale.clientName} · {sale.service}
             </p>
@@ -639,8 +732,10 @@ export default function SalePaymentManager({
           </article>
         </div>
 
-        {sale.financialStatus !== "PAID" ? (
-          <RegisterPaymentForm sale={sale} />
+        {sale.status === "CANCELLED" ? (
+          <p className={styles.formError}>Venta anulada</p>
+        ) : sale.financialStatus !== "PAID" ? (
+          <RegisterPaymentForm key={sale.available} sale={sale} />
         ) : sale.paidAmount > sale.grossAmount ? (
           <p role="alert" className={styles.formError}>
             Los abonos superan la venta en ${(sale.paidAmount - sale.grossAmount).toLocaleString("es-CL")}.
@@ -690,12 +785,23 @@ export default function SalePaymentManager({
                 </header>
 
                 <details className={styles.documentDisclosure}>
-                  <summary>Recibo de pago</summary>
+                  <summary>
+                    Recibo de pago
+                    {payment.receipt && <EmailStatusBadge status={payment.receipt.emailStatus} />}
+                  </summary>
                   <ReceiptForm payment={payment} sale={sale} />
                 </details>
 
                 <details className={styles.documentDisclosure}>
-                  <summary>Factura electrónica</summary>
+                  <summary>
+                    Factura electrónica
+                    {payment.invoice && (
+                      <EmailStatusBadge
+                        status={payment.invoice.emailStatus}
+                        pendingLabel={payment.invoice.sendAttempts ? "Por confirmar" : "Por enviar"}
+                      />
+                    )}
+                  </summary>
                   <InvoiceForm payment={payment} sale={sale} />
                 </details>
               </article>

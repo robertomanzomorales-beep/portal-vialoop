@@ -5,6 +5,8 @@ import { revalidatePath } from "next/cache";
 import { Prisma } from "@/generated/prisma/client";
 import { requireUser } from "@/lib/auth";
 import { createFlowPayment } from "@/lib/flow";
+import { protectMailText } from "@/lib/mail-archive";
+import { deliveryInProgress, recipientAddress } from "./delivery";
 import { sendEmail } from "@/lib/mail";
 import { prisma } from "@/lib/prisma";
 import {
@@ -28,6 +30,10 @@ export type QuotationActionState = {
   message: string;
   quotationId?: string;
   deliveryUnconfirmed?: boolean;
+  quotationNumber?: string;
+  version?: string;
+  blocked?: boolean;
+  revisionKey?: string;
 };
 
 export type DeleteQuotationResult = {
@@ -70,46 +76,22 @@ function parseItems(
     return [];
   }
 
-  if (!Array.isArray(parsed)) {
-    return [];
+  if (!Array.isArray(parsed) || parsed.length > 50) return [];
+  const items: QuotationItem[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item.description !== "string" || !item.description.trim() ||
+        !Number.isSafeInteger(item.quantity) || item.quantity < 1 ||
+        !Number.isSafeInteger(item.unitPrice) || item.unitPrice < 1) {
+      return [];
+    }
+    items.push({
+      description: item.description.trim(),
+      detail: typeof item.detail === "string" ? item.detail.trim() : "",
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+    });
   }
-
-  return parsed
-    .filter(
-      (item): item is Record<string, unknown> =>
-        typeof item === "object" &&
-        item !== null,
-    )
-    .map((item) => ({
-      description:
-        typeof item.description === "string"
-          ? item.description.trim()
-          : "",
-      detail:
-        typeof item.detail === "string"
-          ? item.detail.trim()
-          : "",
-      quantity:
-        Math.max(
-          1,
-          Math.round(
-            Number(item.quantity),
-          ),
-        ),
-      unitPrice:
-        Math.max(
-          0,
-          Math.round(
-            Number(item.unitPrice),
-          ),
-        ),
-    }))
-    .filter(
-      (item) =>
-        item.description.length > 0 &&
-        item.unitPrice > 0,
-    )
-    .slice(0, 50);
+  return items;
 }
 
 function addDays(
@@ -305,6 +287,7 @@ async function createQuotationFlowPayment({
     const commerceOrder = flowCommerceOrder(quotationId);
     const appUrl = flowAppUrl();
     const flow = await createFlowPayment({
+      signal: AbortSignal.timeout(8_000),
       commerceOrder,
       subject: `Cotización ${quotationNumber}`,
       amount,
@@ -366,18 +349,28 @@ async function createQuotationFlowPayment({
   }
 }
 
+function accepting(log: { action: string; metadata: Prisma.JsonValue }) {
+  if (log.action !== "QUOTATION_ACCEPTING") return false;
+  const startedAt = (log.metadata as { acceptingAt?: string } | null)?.acceptingAt;
+  return !!startedAt && Date.now() - Date.parse(startedAt) < 90_000;
+}
+
 export async function createAndSendQuotation(
   previousState: QuotationActionState,
   formData: FormData,
 ): Promise<QuotationActionState> {
   const user = await requireUser();
   const editQuotationId = text(formData, "editQuotationId");
+  const draftId = text(formData, "draftId");
+  const version = text(formData, "version");
   const retryState = {
+    version,
+    quotationNumber: previousState.quotationNumber,
     quotationId: editQuotationId || undefined,
     deliveryUnconfirmed: previousState.deliveryUnconfirmed,
   };
   const clientId = text(formData, "clientId");
-  const recipientEmail = text(formData, "recipientEmail").toLowerCase();
+  const recipientEmail = recipientAddress(text(formData, "recipientEmail")).toLowerCase();
   const contactName = text(formData, "contactName");
   const referenceName = text(formData, "referenceName");
   const projectName = text(formData, "projectName");
@@ -388,29 +381,21 @@ export async function createAndSendQuotation(
       ? ("TRANSFER_FLOW" as const)
       : ("TRANSFER" as const);
 
-  const validDays = Math.min(
-    90,
-    Math.max(
-      1,
-      Number(
-        text(
-          formData,
-          "validDays",
-        ),
-      ) || 15,
-    ),
-  );
-
-  if (
-    !clientId ||
-    !recipientEmail.includes("@") ||
-    items.length === 0
-  ) {
+  const validDays = Number(text(formData, "validDays") || "15");
+  if (!editQuotationId && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(draftId)) {
+    return { ok: false, message: "Actualiza el formulario antes de preparar la cotización." };
+  }
+  if (!Number.isSafeInteger(validDays) || validDays < 1 || validDays > 90) {
+    return { ...retryState, ok: false, message: "Usa una vigencia de 1 a 90 días." };
+  }
+  if (recipientEmail.length > 254 || !/^[^\s@<>,;:"\\]+@[\w.-]+\.[a-z]{2,}$/i.test(recipientEmail)) {
+    return { ...retryState, ok: false, message: "Indica un único correo de destino válido." };
+  }
+  if (!clientId || !items.length || /[\r\n]/.test(projectName)) {
     return {
       ...retryState,
       ok: false,
-      message:
-        "Selecciona un cliente, indica un correo válido y agrega al menos un servicio con valor.",
+      message: "Selecciona un cliente y completa el nombre, cantidad y valor de cada servicio.",
     };
   }
 
@@ -424,6 +409,7 @@ export async function createAndSendQuotation(
         businessName: true,
         tradeName: true,
         rut: true,
+        status: true,
       },
     }),
     editQuotationId
@@ -436,12 +422,12 @@ export async function createAndSendQuotation(
       : Promise.resolve(null),
   ]);
 
-  if (!client) {
+  if (!client || client.status !== "ACTIVE") {
     return {
       ...retryState,
       ok: false,
       message:
-        "El cliente seleccionado ya no existe.",
+        "Selecciona un cliente activo.",
     };
   }
 
@@ -449,20 +435,33 @@ export async function createAndSendQuotation(
     ? parseQuotationMetadata(existingQuotationLog.metadata)
     : null;
 
+  const conflict = {
+    ok: false,
+    blocked: true,
+    quotationId: editQuotationId || "q-" + draftId,
+    message: "Este folio ya se está procesando o cambió en otra ventana. Abre la versión actual para revisar el envío.",
+  };
+  if (existingQuotationLog && existingQuotation && (accepting(existingQuotationLog) || deliveryInProgress(existingQuotation) ||
+    (existingQuotation.deliveryAttemptAt ?? "") !== version)) {
+    return conflict;
+  }
+
   if (editQuotationId && (!existingQuotationLog || !existingQuotation)) {
     return {
       ok: false,
+      blocked: true,
       message: "La cotización que intentas editar ya no existe.",
     };
   }
 
   if (
     existingQuotation &&
-    (existingQuotation.commercialStatus === "ACCEPTED" ||
+    (existingQuotation.saleId || existingQuotation.commercialStatus === "ACCEPTED" ||
       existingQuotation.commercialStatus === "PAID")
   ) {
     return {
       ok: false,
+      blocked: true,
       message:
         "Una cotización aceptada o pagada no se edita. Duplícala para emitir una nueva versión sin alterar el historial.",
     };
@@ -482,28 +481,18 @@ export async function createAndSendQuotation(
   const totalAmount =
     netAmount + taxAmount;
 
-  const now = new Date();
-  const sender = getSender(
-    text(formData, "sender"),
-  );
-
-  let number = existingQuotation?.number ?? "";
-
-  if (!number) {
-    const counter = await prisma.counter.upsert({
-      where: { key: "quotation-number" },
-      update: { nextValue: { increment: 1 } },
-      create: { key: "quotation-number", nextValue: 2 },
-      select: { nextValue: true },
-    });
-    number = `COT-${now.getUTCFullYear()}-${(counter.nextValue - 1)
-      .toString()
-      .padStart(4, "0")}`;
+  if (!Number.isSafeInteger(totalAmount) || totalAmount >= 10_000_000_000) {
+    return { ...retryState, ok: false, message: "Revisa los valores. El total excede el máximo de la venta." };
   }
-
+  const now = new Date();
+  const issuedAt = chileDateKey(now);
+  const sender = getSender(text(formData, "sender"));
+  const deliveryAttemptAt = now.toISOString();
+  const quotationId = editQuotationId || "q-" + draftId;
+  const mailId = randomUUID();
   const metadata: QuotationMetadata = {
     ...existingQuotation,
-    number,
+    number: existingQuotation?.number ?? "",
     clientId,
     clientName:
       client.tradeName ||
@@ -518,10 +507,8 @@ export async function createAndSendQuotation(
     netAmount,
     taxAmount,
     totalAmount,
-    issuedAt: dateKey(now),
-    validUntil: dateKey(
-      addDays(now, validDays),
-    ),
+    issuedAt,
+    validUntil: dateKey(addDays(new Date(issuedAt + "T12:00:00Z"), validDays)),
     notes:
       notes ||
       "Valores expresados en pesos chilenos. La propuesta considera los servicios indicados y tiene la vigencia señalada.",
@@ -538,6 +525,7 @@ export async function createAndSendQuotation(
     flowPaymentId: undefined,
     flowPaymentUrl: undefined,
     emailStatus: "PENDING",
+    deliveryAttemptAt,
     messageId: undefined,
     lastError: undefined,
     expiryNotificationSentAt: undefined,
@@ -546,41 +534,105 @@ export async function createAndSendQuotation(
     expiryNotificationLastError: undefined,
   };
 
-  const quotationLog = existingQuotationLog
-    ? await prisma.activityLog.update({
-        where: { id: existingQuotationLog.id },
-        data: {
-          userId: user.id,
-          clientId,
-          action: "QUOTATION_UPDATED",
-          entityId: number,
-          description: `${number} actualizada para ${metadata.clientName}.`,
-          metadata: json(metadata),
-        },
-      })
-    : await prisma.activityLog.create({
-        data: {
-          userId: user.id,
-          clientId,
-          action: "QUOTATION_CREATED",
-          entityType: "Quotation",
-          entityId: number,
-          description: `${number} preparada para ${metadata.clientName}.`,
-          metadata: json(metadata),
-        },
+  // Claim the folio and reserve an immutable copy of this attempt together.
+  // The transaction ends before generating the PDF or opening SMTP.
+  const prepared = await prisma.$transaction(async (tx) => {
+    if (!existingQuotationLog) {
+      const counter = await tx.counter.upsert({
+        where: { key: "quotation-number" },
+        update: { nextValue: { increment: 1 } },
+        create: { key: "quotation-number", nextValue: 2 },
+        select: { nextValue: true },
       });
+      metadata.number = "COT-" + issuedAt.slice(0, 4) + "-" + String(counter.nextValue - 1).padStart(4, "0");
+    }
 
-  if (existingQuotation?.flowPaymentId) {
-    await prisma.payment.updateMany({
-      where: {
-        id: existingQuotation.flowPaymentId,
-        status: { in: ["PENDING", "OVERDUE"] },
-      },
+    const number = metadata.number;
+    const data = {
+      userId: user.id,
+      clientId,
+      action: existingQuotationLog ? "QUOTATION_UPDATED" : "QUOTATION_CREATED",
+      entityId: number,
+      description: number + " preparada para " + metadata.clientName + ".",
+      metadata: json(metadata),
+    };
+    if (existingQuotationLog) {
+      const claim = await tx.activityLog.updateMany({
+        where: {
+          id: quotationId,
+          action: existingQuotationLog.action,
+          metadata: { equals: json(existingQuotationLog.metadata) },
+        },
+        data,
+      });
+      if (!claim.count) return null;
+    } else {
+      await tx.activityLog.create({ data: { ...data, id: quotationId, entityType: "Quotation" } });
+    }
+    if (existingQuotation?.flowPaymentId) {
+      const replaced = await tx.payment.updateMany({
+        where: { id: existingQuotation.flowPaymentId, status: { in: ["PENDING", "OVERDUE"] } },
+        data: { status: "CANCELLED", notes: "Cobro reemplazado al reenviar " + number + "." },
+      });
+      if (!replaced.count && await tx.payment.findFirst({
+        where: { id: existingQuotation.flowPaymentId, status: "PAID" },
+      })) throw new Error("La cotización ya fue pagada.");
+    }
+
+    const email = buildQuotationEmail(metadata);
+    const archive = {
+      quotationId,
+      quotationNumber: number,
+      recipient: recipientEmail,
+      subject: email.subject,
+      protectedText: protectMailText(mailId, email.text),
+    };
+    await tx.activityLog.create({
       data: {
-        status: "CANCELLED",
-        notes: `Cobro reemplazado al reenviar ${number}. La aceptación debe registrarse nuevamente.`,
+        id: mailId,
+        userId: user.id,
+        clientId,
+        entityType: "QuotationEmail",
+        entityId: quotationId,
+        action: "QUOTATION_EMAIL_SENDING",
+        metadata: archive,
       },
     });
+    return { email, archive };
+  }).catch((error: unknown) => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return null;
+    throw error;
+  });
+  if (!prepared) return conflict;
+
+  const number = metadata.number;
+  const { email, archive } = prepared;
+  async function recordOutcome(
+    status: "SENT" | "FAILED" | "UNCONFIRMED",
+    description: string,
+    result: QuotationMetadata,
+  ) {
+    await prisma.$transaction([
+      prisma.activityLog.updateMany({
+        where: {
+          id: quotationId,
+          metadata: { path: ["deliveryAttemptAt"], equals: deliveryAttemptAt },
+        },
+        data: {
+          action: status === "SENT" ? "QUOTATION_SENT" : "QUOTATION_SEND_" + status,
+          description,
+          metadata: json(result),
+        },
+      }),
+      prisma.activityLog.update({
+        where: { id: mailId },
+        data: {
+          action: "QUOTATION_EMAIL_" + status,
+          description,
+          metadata: json({ ...archive, messageId: result.messageId, failure: result.lastError }),
+        },
+      }),
+    ]);
   }
 
   let messageId = "";
@@ -591,8 +643,6 @@ export async function createAndSendQuotation(
       await createQuotationPdf(
         metadata,
       );
-
-    const email = buildQuotationEmail(metadata);
 
     mailAttempted = true;
     const result = await sendEmail({
@@ -626,27 +676,26 @@ export async function createAndSendQuotation(
   } catch (error) {
     const failure = quotationDeliveryFailure(number, error, mailAttempted);
 
-    await prisma.activityLog.update({
-      where: {
-        id: quotationLog.id,
+    await recordOutcome(
+      failure.deliveryUnconfirmed ? "UNCONFIRMED" : "FAILED",
+      number + ". " + failure.message,
+      {
+        ...metadata,
+        emailStatus: failure.deliveryUnconfirmed ? "PENDING" : "FAILED",
+        lastError: failure.message,
       },
-      data: {
-        action: failure.deliveryUnconfirmed ? "QUOTATION_SEND_UNCONFIRMED" : "QUOTATION_SEND_FAILED",
-        description: `${number}. ${failure.message}`,
-        metadata: json({
-          ...metadata,
-          emailStatus: failure.deliveryUnconfirmed ? "PENDING" : "FAILED",
-          lastError: failure.message,
-        }),
-      },
-    });
+    );
 
+    revalidatePath("/clientes/" + clientId);
+    revalidatePath("/hosting/correos");
     revalidatePath("/cotizaciones");
 
     return {
       ok: false,
       ...failure,
-      quotationId: quotationLog.id,
+      quotationId,
+      quotationNumber: number,
+      version: deliveryAttemptAt,
     };
   }
 
@@ -658,16 +707,7 @@ export async function createAndSendQuotation(
   };
 
   try {
-    await prisma.activityLog.update({
-      where: {
-        id: quotationLog.id,
-      },
-      data: {
-        action: "QUOTATION_SENT",
-        description: `${number} enviada a ${recipientEmail}.`,
-        metadata: json(sentMetadata),
-      },
-    });
+    await recordOutcome("SENT", number + " enviada a " + recipientEmail + ".", sentMetadata);
   } catch (error) {
     console.error(
       `La cotización ${number} fue enviada, pero no se pudo actualizar su registro:`,
@@ -679,19 +719,22 @@ export async function createAndSendQuotation(
     return {
       ok: true,
       message: `${number} fue enviada a ${recipientEmail}, pero el registro interno quedó pendiente de actualización.`,
-      quotationId: quotationLog.id,
+      quotationId,
+      quotationNumber: number,
     };
   }
 
   revalidatePath("/");
   revalidatePath("/cotizaciones");
   revalidatePath("/pagos");
+  revalidatePath("/hosting/correos");
   revalidatePath(`/clientes/${clientId}`);
 
   return {
     ok: true,
     message: `${number} ${existingQuotation ? "actualizada y reenviada" : "enviada"} a ${recipientEmail}.`,
-    quotationId: quotationLog.id,
+    quotationId,
+    quotationNumber: number,
   };
 }
 
@@ -716,6 +759,50 @@ export async function acceptQuotation(
     };
   }
 
+  if (deliveryInProgress(quotation) || accepting(quotationLog)) {
+    return { ok: false, message: "Ya se está procesando esta cotización. Espera a que termine." };
+  }
+
+  // Two operators may accept the same version. Claim it before creating any
+  // charge, without keeping a database transaction open while waiting for Flow.
+  const acceptingAt = new Date().toISOString();
+  const claim = await prisma.activityLog.updateMany({
+    where: {
+      id: quotationId,
+      action: quotationLog.action,
+      metadata: { equals: json(quotationLog.metadata) },
+    },
+    data: {
+      action: "QUOTATION_ACCEPTING",
+      metadata: json({ ...quotation, acceptingAt }),
+    },
+  });
+  if (!claim.count) {
+    return { ok: false, message: "Esta cotización cambió. Revisa la versión actual antes de aceptarla." };
+  }
+  try {
+    return await completeAcceptance(quotationLog, quotation, user);
+  } finally {
+    // Successful acceptance replaces the claim. Release it on any early return.
+    await prisma.activityLog.updateMany({
+      where: {
+        id: quotationId,
+        action: "QUOTATION_ACCEPTING",
+        metadata: { path: ["acceptingAt"], equals: acceptingAt },
+      },
+      data: {
+        action: quotationLog.action,
+        metadata: json(quotationLog.metadata),
+      },
+    });
+  }
+}
+
+async function completeAcceptance(
+  quotationLog: { id: string },
+  quotation: QuotationMetadata,
+  user: { id: string; name: string },
+): Promise<AcceptQuotationResult> {
   const existingPayment = await prisma.payment.findFirst({
     where: {
       status: {
@@ -1066,6 +1153,10 @@ export async function deleteQuotation(
     };
   }
 
+  if (deliveryInProgress(quotation) || accepting(quotationLog)) {
+    return { ok: false, message: "El folio está en proceso. Espera a que termine antes de eliminarlo." };
+  }
+
   const settledPayment = await prisma.payment.findFirst({
     where: {
       status: "PAID",
@@ -1180,6 +1271,8 @@ export async function deleteQuotation(
           where: {
             id: quotationId,
             entityType: "Quotation",
+            action: quotationLog.action,
+            metadata: { equals: json(quotationLog.metadata) },
           },
         });
 

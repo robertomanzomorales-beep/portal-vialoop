@@ -378,6 +378,13 @@
   color: var(--portal-danger);
 }
 
+.expenseList article:target {
+  scroll-margin-top: 14px;
+  outline: 2px solid var(--portal-accent);
+  outline-offset: -2px;
+  background: var(--portal-surface-soft);
+}
+
 .expenseInactive {
   opacity: 0.58;
 }

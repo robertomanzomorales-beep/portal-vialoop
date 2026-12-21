@@ -6,7 +6,21 @@ import { hostingEmailTemplates, isHostingEmailTemplate } from "@/lib/hosting-ema
 import { maskMailCredentials, openMailText } from "@/lib/mail-archive";
 import { prisma } from "@/lib/prisma";
 
+const documentTypes = {
+  QUOTATION_EMAIL: "Cotización",
+  MANUAL_SALE_CHARGE: "Cobro",
+  SALE_INVOICE: "Factura de venta",
+  SALE_RECEIPT: "Comprobante de venta",
+  PAYMENT_INVOICE: "Factura de servicio",
+  PAYMENT_RECEIPT: "Comprobante de servicio",
+};
+const documentKeys = Object.keys(documentTypes);
+
+export type MailFilter = "pendientes" | "fallidos" | "enviados";
+
 export const failedMailActions = [
+  ...documentKeys.map(key => key + "_FAILED"),
+  "MANUAL_RENEWAL_EMAIL_FAILED",
   "HOSTING_EMAIL_FAILED",
   "CLIENT_WELCOME_EMAIL_FAILED",
   "SUPPORT_REPLY_FAILED",
@@ -15,6 +29,9 @@ export const failedMailActions = [
 ];
 
 export const pendingMailActions = [
+  ...documentKeys.flatMap(key => [key + "_STARTED", key + "_SENDING", key + "_UNCONFIRMED"]),
+  "MANUAL_RENEWAL_EMAIL_SENDING",
+  "MANUAL_RENEWAL_EMAIL_UNCONFIRMED",
   "HOSTING_EMAIL_STARTED",
   "HOSTING_EMAIL_UNCONFIRMED",
   "CLIENT_WELCOME_EMAIL_STARTED",
@@ -26,6 +43,8 @@ export const pendingMailActions = [
 ];
 
 export const sentMailActions = [
+  ...documentKeys.map(key => key + "_SENT"),
+  "RENEWAL_EMAIL_SENT",
   "HOSTING_EMAIL_SENT",
   "CLIENT_WELCOME_EMAIL_SENT",
   "SUPPORT_REPLY_SENT",
@@ -40,10 +59,15 @@ const unresolvedMailActions = [
   "RENEWAL_CONFIRMATION_QUEUED",
 ];
 
+// Successful reminders have a dedicated RenewalNotification record.
+const delivered = sentMailActions.filter(action =>
+  action !== "AUTOMATIC_RENEWAL_EMAIL_SENT" && action !== "RENEWAL_EMAIL_SENT",
+);
+
 const mailActions = [
   ...failedMailActions,
   ...unresolvedMailActions,
-  ...sentMailActions.filter((action) => action !== "AUTOMATIC_RENEWAL_EMAIL_SENT"),
+  ...delivered,
 ];
 
 type MailRow = {
@@ -69,6 +93,10 @@ function status(action: string): MailRow["status"] {
 }
 
 function category(action: string, template: string) {
+  for (const [key, label] of Object.entries(documentTypes)) {
+    if (action.startsWith(key + "_")) return label;
+  }
+  if (action.startsWith("MANUAL_RENEWAL_EMAIL_")) return "Aviso de renovación";
   if (action.startsWith("SUPPORT_REPLY_")) return "Soporte";
   if (action.startsWith("CLIENT_WELCOME_")) return "Bienvenida";
   if (action.startsWith("RENEWAL_CONFIRMATION_")) return "Confirmación de renovación";
@@ -88,16 +116,21 @@ function parseCursor(cursor?: string) {
 }
 
 export async function getMailHistory({
-  clientId, filter, before, limit,
+  clientId, filter, before, limit, search,
 }: {
   clientId?: string;
-  filter?: "pendientes" | "fallidos";
+  filter?: MailFilter;
+  search?: string;
   before?: string;
   limit: number;
 }) {
   await requireUser();
   const actions = filter === "fallidos" ? failedMailActions :
-    filter === "pendientes" ? unresolvedMailActions : mailActions;
+    filter === "pendientes" ? unresolvedMailActions :
+    filter === "enviados" ? delivered : mailActions;
+  const term = search?.trim().slice(0, 150);
+  const contains = { contains: term, mode: "insensitive" as const };
+  const byName = { OR: [{ businessName: contains }, { tradeName: contains }] };
   const cursor = parseCursor(before);
   const client = { select: { id: true, businessName: true, tradeName: true } };
   const [logs, notices] = await Promise.all([
@@ -105,6 +138,16 @@ export async function getMailHistory({
       where: {
         action: { in: actions },
         clientId,
+        AND: term ? [{
+          OR: [
+            { client: byName },
+            { supportRequest: { subject: contains } },
+            { description: contains },
+            ...["subject", "recipient", "recipientEmail", "quotationNumber"].map(key => ({
+              metadata: { path: [key], string_contains: term, mode: "insensitive" as const },
+            })),
+          ],
+        }] : undefined,
         OR: cursor ? [
           { createdAt: { lt: cursor.date } },
           { createdAt: cursor.date, id: { lt: cursor.id } },
@@ -119,9 +162,12 @@ export async function getMailHistory({
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
     }),
-    filter ? [] : prisma.renewalNotification.findMany({
+    filter && filter !== "enviados" ? [] : prisma.renewalNotification.findMany({
       where: {
         renewal: clientId ? { clientId } : undefined,
+        AND: term ? [{
+          OR: [{ subject: contains }, { recipient: contains }, { renewal: { client: byName } }],
+        }] : undefined,
         OR: cursor ? [
           { sentAt: { lt: cursor.date } },
           { sentAt: cursor.date, id: { lt: cursor.id } },

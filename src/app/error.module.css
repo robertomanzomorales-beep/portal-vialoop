@@ -1,0 +1,42 @@
+.recovery {
+  display: grid;
+  min-height: 70vh;
+  place-items: center;
+  padding: 24px;
+  color: var(--portal-text, CanvasText);
+  font-family: system-ui, sans-serif;
+}
+
+.recovery section {
+  width: min(100%, 420px);
+}
+
+.recovery h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 620;
+}
+
+.recovery p,
+.recovery small {
+  display: block;
+  margin: 12px 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.recovery small {
+  color: var(--portal-muted, GrayText);
+  font-size: 12px;
+}
+
+.recovery button {
+  margin-top: 10px;
+  padding: 10px 16px;
+  color: var(--portal-on-action, white);
+  background: var(--portal-action, #35577e);
+  border: 0;
+  border-radius: 7px;
+  font-size: 14px;
+  cursor: pointer;
+}

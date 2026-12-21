@@ -1,5 +1,7 @@
 "use server";
 
+import { requireUser } from "@/lib/auth";
+
 import {
   revalidatePath,
 } from "next/cache";
@@ -75,6 +77,7 @@ function normalizeSubject(
 export async function createFlowOrderForPayment(
   paymentId: string,
 ) {
+  await requireUser();
   const payment =
     await prisma.payment.findUnique({
       where: {
@@ -100,7 +103,7 @@ export async function createFlowOrderForPayment(
       },
     });
 
-  if (!payment) {
+  if (!payment || payment.notes?.includes("[PRUEBA]")) {
     throw new Error(
       "El cobro seleccionado no existe.",
     );

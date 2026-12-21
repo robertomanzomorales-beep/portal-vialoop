@@ -17,7 +17,12 @@ export default async function ClientTasks({ client }: { client?: TaskClient }) {
   const user = await requireUser();
   const [logs, clients, projects, team] = await Promise.all([
     prisma.activityLog.findMany({
-      where: { entityType: "ScheduledTask", clientId: client?.id },
+      where: {
+        entityType: "ScheduledTask",
+        ...(client ? { clientId: client.id } : {
+          OR: [{ clientId: null }, { client: { status: "ACTIVE" } }],
+        }),
+      },
       orderBy: { createdAt: "desc" },
       select: {
         id: true,

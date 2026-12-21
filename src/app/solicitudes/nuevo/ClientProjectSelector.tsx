@@ -18,13 +18,17 @@ export default function ClientProjectSelector({
   clients,
   projects,
   initialClientId,
+  initialProjectId = "",
+  required = true,
 }: {
   clients: ClientOption[];
   projects: ProjectOption[];
   initialClientId: string;
+  initialProjectId?: string;
+  required?: boolean;
 }) {
   const [clientId, setClientId] = useState(initialClientId);
-  const [projectId, setProjectId] = useState("");
+  const [projectId, setProjectId] = useState(initialProjectId);
   const availableProjects = useMemo(
     () => projects.filter((project) => project.clientId === clientId),
     [clientId, projects],
@@ -33,22 +37,22 @@ export default function ClientProjectSelector({
   return (
     <>
       <label className={styles.field}>
-        <span>Cliente *</span>
+        <span>{required ? "Cliente *" : "Cliente asociado"}</span>
         <select
           name="clientId"
           onChange={(event) => {
             setClientId(event.target.value);
             setProjectId("");
           }}
-          required
+          required={required}
           value={clientId}
         >
-          <option disabled value="">Seleccionar cliente</option>
+          <option disabled={required} value="">{required ? "Seleccionar cliente" : "Sin cliente asociado"}</option>
           {clients.map((client) => (
             <option key={client.id} value={client.id}>{client.name}</option>
           ))}
         </select>
-        <small>Los datos de contacto se obtienen desde la ficha del cliente.</small>
+        {required && <small>Usaremos los datos de contacto de su ficha.</small>}
       </label>
 
       <label className={styles.field}>
@@ -70,9 +74,6 @@ export default function ClientProjectSelector({
             <option key={project.id} value={project.id}>{project.name}</option>
           ))}
         </select>
-        <small>
-          No necesitas crear un proyecto para registrar o atender una solicitud.
-        </small>
       </label>
     </>
   );

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { deliveryInProgress } from "./delivery";
 import { prisma } from "@/lib/prisma";
 import { parseQuotationMetadata } from "@/lib/quotation";
 import AcceptQuotationButton from "./AcceptQuotationButton";
@@ -10,6 +11,7 @@ import styles from "./cotizaciones.module.css";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
+export const maxDuration = 60;
 
 function formatCurrency(value: number) {
   return new Intl.NumberFormat("es-CL", {
@@ -64,6 +66,9 @@ type QuotationsPageProps = {
     cliente?: string;
     editar?: string;
     duplicar?: string;
+    nueva?: string;
+    revisar?: string;
+    folio?: string;
   }>;
 };
 
@@ -72,6 +77,7 @@ export default async function QuotationsPage({
 }: QuotationsPageProps) {
   const resolvedSearchParams = await searchParams;
   const sourceId = resolvedSearchParams.editar || resolvedSearchParams.duplicar || "";
+  const folio = typeof resolvedSearchParams.folio === "string" ? resolvedSearchParams.folio : undefined;
   const [clients, logs, sourceLog] =
     await Promise.all([
       prisma.client.findMany({
@@ -91,6 +97,7 @@ export default async function QuotationsPage({
       }),
       prisma.activityLog.findMany({
         where: {
+          id: folio || undefined,
           entityType: "Quotation",
         },
         orderBy: {
@@ -127,25 +134,20 @@ export default async function QuotationsPage({
       } => Boolean(item.metadata),
     );
 
-  const sentCount = quotations.filter(
-    (item) =>
-      item.metadata.emailStatus === "SENT",
-  ).length;
-
-  const quotedAmount = quotations.reduce(
-    (sum, item) =>
-      sum + item.metadata.totalAmount,
-    0,
-  );
   const paymentReferences = quotations.map(
     ({ log }) => `quotation:${log.id}`,
   );
   const linkedPaymentIds = quotations
     .map(({ metadata }) => metadata.flowPaymentId)
     .filter((id): id is string => Boolean(id));
-  const quotationPayments =
+  const saleIds = quotations.flatMap(({ metadata }) => metadata.saleId ? [metadata.saleId] : []);
+  const [sales, quotationPayments] = await Promise.all([
+    saleIds.length ? prisma.sale.findMany({
+      where: { id: { in: saleIds } },
+      select: { id: true, saleDate: true },
+    }) : [],
     paymentReferences.length > 0
-      ? await prisma.payment.findMany({
+      ? prisma.payment.findMany({
           where: {
             OR: [
               { reference: { in: paymentReferences } },
@@ -154,8 +156,12 @@ export default async function QuotationsPage({
                 : []),
             ],
           },
-          include: {
+          select: {
+            id: true,
+            reference: true,
+            status: true,
             flowOrders: {
+              select: { paymentUrl: true },
               where: { status: "PENDING" },
               orderBy: { createdAt: "desc" },
               take: 1,
@@ -163,7 +169,9 @@ export default async function QuotationsPage({
           },
           orderBy: { createdAt: "desc" },
         })
-      : [];
+      : [],
+  ]);
+  const salePeriods = new Map(sales.map((sale) => [sale.id, sale.saleDate.toISOString().slice(0, 7)]));
   const paymentByQuotation = new Map<string, (typeof quotationPayments)[number]>();
 
   for (const payment of quotationPayments) {
@@ -184,14 +192,18 @@ export default async function QuotationsPage({
     }
   }
 
-  const acceptedCount = quotations.filter(({ log, metadata }) => {
-    const payment = paymentByQuotation.get(log.id);
-    return (
+  const accepted = new Set(quotations
+    .filter(({ log, metadata }) =>
       metadata.commercialStatus === "ACCEPTED" ||
       metadata.commercialStatus === "PAID" ||
-      payment?.status === "PAID"
-    );
-  }).length;
+      paymentByQuotation.get(log.id)?.status === "PAID",
+    )
+    .map(({ log }) => log.id));
+  const sent = quotations.filter(({ log, metadata }) =>
+    metadata.emailStatus === "SENT" || accepted.has(log.id),
+  );
+  const quotedAmount = sent.reduce((sum, item) => sum + item.metadata.totalAmount, 0);
+  const needsAttention = quotations.length - sent.length;
   const sourceMetadata = sourceLog
     ? parseQuotationMetadata(sourceLog.metadata)
     : null;
@@ -213,37 +225,41 @@ export default async function QuotationsPage({
     <main className={styles.page}>
       <header className={styles.header}>
         <div>
-          <span className={styles.eyebrow}>
-            Gestión comercial
-          </span>
           <h1>Cotizaciones</h1>
-          <p>
-            Crea propuestas con cálculo automático de IVA, PDF Vialoop y envío profesional por correo.
-          </p>
         </div>
+        <a href="#historial" className={styles.historyLink}>
+          Ver historial{needsAttention > 0 ? " · " + needsAttention + " por revisar" : ""}
+        </a>
       </header>
 
       <section className={styles.metrics}>
         <article>
-          <span>Cotizaciones registradas</span>
+          <span>{quotations.length === 50 ? "Últimas cotizaciones" : "Cotizaciones registradas"}</span>
           <strong>{quotations.length}</strong>
+          <small>{sent.length} con envío o aceptación</small>
         </article>
         <article>
           <span>Aceptadas</span>
-          <strong>{acceptedCount}</strong>
-          <small>{sentCount} enviadas correctamente</small>
+          <strong>{accepted.size}</strong>
+          <small>Incluye las pagadas</small>
         </article>
         <article>
           <span>Total cotizado</span>
           <strong>{formatCurrency(quotedAmount)}</strong>
+          <small>Enviadas, aceptadas y pagadas del historial visible, con IVA</small>
         </article>
       </section>
 
-      <QuotationForm
+      {sourceId && !initialValue ? (
+        <div className={styles.errorMessage} role="alert">
+          <span>La cotización solicitada ya no está disponible.</span>
+          <Link href="/cotizaciones">Nueva cotización</Link>
+        </div>
+      ) : <QuotationForm
         key={
           initialValue
-            ? `${initialValue.mode}-${initialValue.id}`
-            : `new-${defaultClientId ?? "blank"}`
+            ? [initialValue.mode, initialValue.id, resolvedSearchParams.revisar].join("-")
+            : "new-" + (defaultClientId || resolvedSearchParams.nueva || "blank")
         }
         clients={clients.map((client) => ({
           id: client.id,
@@ -256,22 +272,22 @@ export default async function QuotationsPage({
         }))}
         defaultClientId={defaultClientId}
         initialValue={initialValue}
-      />
+      />}
 
-      <section className={styles.historyPanel}>
+      <section className={styles.historyPanel} id="historial">
         <div className={styles.historyHeader}>
           <div>
             <span className={styles.eyebrow}>
               Historial
             </span>
-            <h2>Últimas cotizaciones</h2>
+            <h2>{folio ? "Cotización seleccionada" : "Últimas cotizaciones"}</h2>
+            {folio && <Link href="/cotizaciones#historial" className={styles.historyLink}>Ver últimas cotizaciones</Link>}
           </div>
         </div>
 
         {quotations.length === 0 ? (
           <div className={styles.emptyState}>
-            <strong>Aún no existen cotizaciones</strong>
-            <p>La primera propuesta enviada aparecerá en este historial.</p>
+            <strong>{folio ? "Este folio ya no está disponible" : "Aún no existen cotizaciones"}</strong>
           </div>
         ) : (
           <div className={styles.tableWrap}>
@@ -292,6 +308,8 @@ export default async function QuotationsPage({
                 {quotations.map(
                   ({ log, metadata }) => {
                     const payment = paymentByQuotation.get(log.id);
+                    const salePeriod = metadata.saleId && salePeriods.get(metadata.saleId);
+                    const sending = deliveryInProgress(metadata);
                     const isPaid =
                       metadata.commercialStatus === "PAID" ||
                       payment?.status === "PAID";
@@ -313,11 +331,11 @@ export default async function QuotationsPage({
                       metadata.flowPaymentUrl;
 
                     return (
-                    <tr key={log.id}>
+                    <tr key={log.id} id={"cotizacion-" + log.id}>
                       <td>
                         <strong>{metadata.number}</strong>
                       </td>
-                      <td>{formatDate(log.createdAt)}</td>
+                      <td>{metadata.issuedAt ? formatDateKey(metadata.issuedAt) : formatDate(log.createdAt)}</td>
                       <td>
                         <strong>{metadata.clientName}</strong>
                         <small>{metadata.recipientEmail}</small>
@@ -358,10 +376,10 @@ export default async function QuotationsPage({
                             : isAccepted
                               ? "Aceptada · pago pendiente"
                               : metadata.emailStatus === "FAILED"
-                              ? "Error"
+                              ? "No enviada"
                               : metadata.emailStatus === "SENT"
                                 ? "Enviada · por aceptar"
-                                : "Pendiente"}
+                                : sending ? "Enviando…" : "Por confirmar"}
                         </span>
                         {metadata.acceptedBy ? (
                           <small>Aceptó {metadata.acceptedBy}</small>
@@ -378,12 +396,12 @@ export default async function QuotationsPage({
                           >
                             Ver PDF
                           </Link>
-                          {!isAccepted && !isPaid ? (
+                          {!isAccepted && !isPaid && !sending ? (
                             <Link
                               className={styles.secondaryHistoryAction}
                               href={`/cotizaciones?editar=${log.id}`}
                             >
-                              Editar
+                              {metadata.emailStatus === "SENT" ? "Editar" : "Revisar envío"}
                             </Link>
                           ) : null}
                           <Link
@@ -399,16 +417,16 @@ export default async function QuotationsPage({
                               quotationNumber={metadata.number}
                             />
                           ) : null}
-                          {!isAccepted && !isPaid ? (
+                          {!isAccepted && !isPaid && !sending ? (
                             <DeleteQuotationButton
                               quotationId={log.id}
                               quotationNumber={metadata.number}
                             />
                           ) : null}
-                          {metadata.saleId ? (
+                          {salePeriod ? (
                             <Link
                               className={styles.secondaryHistoryAction}
-                              href={`/ventas?cliente=${metadata.clientId}`}
+                              href={"/ventas?periodo=" + salePeriod + "#venta-" + metadata.saleId}
                             >
                               Ver venta
                             </Link>

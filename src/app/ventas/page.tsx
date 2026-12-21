@@ -14,13 +14,15 @@ import {
   parseClosedFinancialSummary,
 } from "@/lib/monthly-financials";
 import { prisma } from "@/lib/prisma";
+import { chargeBalances } from "../cobros/balance";
 import { getMonthlySalesGoal } from "@/lib/sales-goal";
 import { updateMonthlyGoal } from "./actions";
 import MonthCloseControl from "./MonthCloseControl";
-import { saleInvoiceSummary, saleInvoiceSummarySelect } from "./invoice-summary";
+import { pendingChargeWhere, saleInvoiceSummary, saleInvoiceSummarySelect } from "./invoice-summary";
 import styles from "./ventas.module.css";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 export const revalidate = 0;
 
 const CHILE_TIME_ZONE = "America/Santiago";
@@ -145,6 +147,12 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
             email: true,
           },
         },
+        _count: { select: { manualCharges: true } },
+        manualCharges: {
+          where: pendingChargeWhere,
+          select: { id: true, number: true, amount: true, status: true },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        },
         payments: {
           orderBy: [
             {
@@ -229,6 +237,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
   const goalPosition = (monthlyGoal / chartMaximum) * 100;
 
   const saleItems: SaleListItem[] = recentSales.map((sale) => {
+    const { openIds, available } = chargeBalances(sale);
     const netAmount = Number(sale.netAmount);
     const grossAmount = grossFromNet(netAmount);
     const paidAmount = sale.payments.reduce(
@@ -266,6 +275,10 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
       financialStatus,
       notes: sale.notes ?? "",
       status: sale.status,
+      hasCharges: sale._count.manualCharges > 0,
+      available,
+      openCharges: sale.manualCharges.filter((charge) => openIds.has(charge.id))
+        .map((charge) => ({ id: charge.id, number: charge.number, amount: Number(charge.amount) })),
       payments: sale.payments.map((payment) => ({
         id: payment.id,
         amount: Number(payment.amount),
@@ -289,6 +302,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
               totalAmount: Number(payment.receipt.totalAmount),
               balanceAmount: Number(payment.receipt.balanceAmount),
               emailStatus: payment.receipt.emailStatus,
+              sendAttempts: payment.receipt.sendAttempts,
               lastError: payment.receipt.lastError ?? "",
             }
           : null,

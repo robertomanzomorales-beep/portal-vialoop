@@ -708,7 +708,7 @@
   text-decoration: none;
   display: grid;
   min-width: 0;
-  grid-template-rows: 16px 126px 16px;
+  grid-template-rows: 16px 170px 16px;
   gap: 5px;
   text-align: center;
 }
@@ -875,7 +875,7 @@
 
 .recurringEmpty {
   display: grid;
-  min-height: 150px;
+  min-height: 96px;
   place-content: center;
   text-align: center;
 }
@@ -1286,4 +1286,48 @@
   .pipelineStage > i > b {
     transition: none;
   }
+}
+
+.receivedServices {
+  display: grid;
+  padding: 12px 0;
+  gap: 8px;
+  color: var(--portal-muted);
+  border-bottom: 1px solid var(--portal-border);
+  font-size: var(--portal-font-label);
+}
+.receivedServices div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+}
+.receivedServices dd {
+  color: var(--portal-text);
+  font-weight: var(--portal-weight-value);
+  font-variant-numeric: tabular-nums;
+}
+.queueFilter {
+  padding: 4px 8px;
+  color: var(--portal-text-secondary);
+  background: var(--portal-surface);
+  border: 1px solid var(--portal-border);
+  border-radius: var(--portal-radius-sm);
+  font-size: var(--portal-font-label);
+}
+.priorityItem time {
+  flex: none;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
+}
+.priorityList button {
+  margin-top: 12px;
+  cursor: pointer;
+}
+.priorityTopline { flex-wrap: wrap; }
+.priorityTopline strong { max-width: 100%; }
+@container portal-content (max-width: 560px) {
+  .priorityItem { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-block: 12px; }
+  .priorityMain > span:not(.priorityTopline), .priorityTopline strong { white-space: normal; overflow-wrap: anywhere; }
+  .trendColumn { grid-template-rows: 16px 110px 16px; }
 }

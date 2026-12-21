@@ -18,17 +18,7 @@ type Props = {
 };
 
 function today() {
-  const value = new Date();
-  const local = new Date(
-    value.getTime() -
-      value.getTimezoneOffset() *
-        60 *
-        1000,
-  );
-
-  return local
-    .toISOString()
-    .slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago" }).format(new Date());
 }
 
 function SubmitButton() {
@@ -221,6 +211,7 @@ export default function PaymentForm({
                   </span>
                   <input
                     defaultValue={today()}
+                    max={today()}
                     name="paidAt"
                     required
                     type="date"
@@ -344,9 +335,8 @@ export default function PaymentForm({
                       Registro de prueba
                     </strong>
                     <small>
-                      No modifica la
-                      renovación ni envía
-                      correos.
+                      Crea una copia de prueba y mantiene el cobro real pendiente.
+                      La simulación omite la renovación y el envío de correos.
                     </small>
                   </span>
                 </label>

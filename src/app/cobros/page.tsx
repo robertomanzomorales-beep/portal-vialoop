@@ -1,191 +1,128 @@
-import CobrosManager, {
-  type ChargeListItem,
-  type ChargeSaleOption,
-} from "./CobrosManager";
+import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { chargeBalances } from "./balance";
+import CobrosManager, { type ChargeListItem, type ChargeSaleOption } from "./CobrosManager";
 import styles from "./cobros.module.css";
 
 export const dynamic = "force-dynamic";
-export const revalidate = 0;
+export const maxDuration = 60;
 
-function currency(value: number) {
-  return new Intl.NumberFormat("es-CL", {
-    style: "currency",
-    currency: "CLP",
-    maximumFractionDigits: 0,
-  }).format(value);
-}
+const currency = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
+const chileDate = new Intl.DateTimeFormat("es-CL", { timeZone: "America/Santiago" });
+const calendarDate = new Intl.DateTimeFormat("es-CL", { timeZone: "UTC" });
 
-function date(value: Date | null) {
-  if (!value) {
-    return "";
-  }
-
-  return new Intl.DateTimeFormat("es-CL", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    timeZone: "America/Santiago",
-  }).format(value);
-}
-
-function grossFromNet(value: unknown) {
-  const net = Math.round(Number(value));
-  return net + Math.round(net * 0.19);
-}
-
-function statusLabel(status: string) {
-  const labels: Record<string, string> = {
-    PENDING: "Pendiente",
-    SENT: "Enviado",
-    PAID: "Pagado",
-    REJECTED: "Rechazado",
-    CANCELLED: "Cancelado",
-    ERROR: "Requiere revisión",
-  };
-
-  return labels[status] ?? status;
-}
-
-export default async function ChargesPage() {
-  const [sales, charges] = await Promise.all([
-    prisma.sale.findMany({
-      where: {
-        status: "ACTIVE",
-      },
-      orderBy: [
-        {
-          saleDate: "desc",
-        },
-        {
-          createdAt: "desc",
-        },
-      ],
-      include: {
-        client: true,
-        payments: {
-          select: {
-            amount: true,
+export default async function ChargesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ venta?: string }>;
+}) {
+  await requireUser();
+  const { venta } = await searchParams;
+  const sales = await prisma.sale.findMany({
+    where: { OR: [{ status: "ACTIVE" }, { manualCharges: { some: {} } }] },
+    orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }],
+    select: {
+      id: true, saleDate: true, number: true, service: true, status: true, netAmount: true,
+      client: { select: { id: true, tradeName: true, businessName: true, mainContactName: true, email: true } },
+      payments: { select: { amount: true } },
+      manualCharges: {
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: {
+          id: true, number: true, status: true, amount: true, method: true, recipientEmail: true,
+          emailStatus: true, lastAttemptAt: true, lastError: true, updatedAt: true, createdAt: true,
+          dueDate: true, concept: true,
+          payment: { select: { paidAt: true } },
+          flowOrders: {
+            orderBy: { createdAt: "desc" }, take: 1,
+            select: { status: true, paymentUrl: true },
           },
         },
       },
-    }),
-    prisma.manualCharge.findMany({
-      orderBy: {
-        createdAt: "desc",
-      },
-      take: 100,
-      include: {
-        sale: {
-          include: {
-            client: true,
-          },
-        },
-        flowOrders: {
-          orderBy: {
-            createdAt: "desc",
-          },
-        },
-      },
-    }),
-  ]);
-
-  const saleOptions: ChargeSaleOption[] = sales
-    .map((sale) => {
-      const total = grossFromNet(sale.netAmount);
-      const paid = sale.payments.reduce(
-        (sum, payment) => sum + Number(payment.amount),
-        0,
-      );
-      const balance = Math.max(total - paid, 0);
-
-      return {
-        id: sale.id,
-        number: sale.number,
-        clientName: sale.client.tradeName || sale.client.businessName,
-        contactName: sale.client.mainContactName ?? "",
-        email: sale.client.email ?? "",
-        service: sale.service,
-        balance,
-        formattedBalance: currency(balance),
-      };
-    })
-    .filter((sale) => sale.balance > 0);
-
-  const chargeItems: ChargeListItem[] = charges.map((charge) => {
-    const activeFlowOrder = charge.flowOrders.find(
-      (order) => order.status === "PENDING" && order.paymentUrl,
-    );
-
-    return {
-      id: charge.id,
-      number: charge.number,
-      saleNumber: charge.sale.number,
-      clientName:
-        charge.sale.client.tradeName || charge.sale.client.businessName,
-      concept: charge.concept,
-      amount: currency(Number(charge.amount)),
-      recipientEmail: charge.recipientEmail,
-      method:
-        charge.method === "FLOW" ? "FLOW" : "BANK_TRANSFER",
-      methodLabel:
-        charge.method === "FLOW" ? "Flow" : "Transferencia",
-      status: charge.status,
-      statusLabel: statusLabel(charge.status),
-      emailStatus: charge.emailStatus,
-      dueDate: date(charge.dueDate),
-      createdAt: date(charge.createdAt),
-      paymentUrl: activeFlowOrder?.paymentUrl ?? "",
-      lastError: charge.lastError ?? "",
-    };
+    },
   });
 
-  const openCharges = charges.filter((charge) =>
-    ["PENDING", "SENT", "ERROR"].includes(charge.status),
-  );
-  const openAmount = openCharges.reduce(
-    (sum, charge) => sum + Number(charge.amount),
-    0,
-  );
-  const paidCharges = charges.filter((charge) => charge.status === "PAID");
-  const paidAmount = paidCharges.reduce(
-    (sum, charge) => sum + Number(charge.amount),
-    0,
-  );
+  const saleOptions: ChargeSaleOption[] = [];
+  const charges: ChargeListItem[] = [];
+  let openAmount = 0;
+  let paidAmount = 0;
+  let openCount = 0;
+  let paidCount = 0;
+  for (const sale of sales) {
+    const { available, remaining, reserved, openIds } = chargeBalances(sale);
+    const clientName = sale.client.tradeName || sale.client.businessName;
+    if (available > 0) {
+      saleOptions.push({
+        id: sale.id, number: sale.number, clientName, service: sale.service,
+        contactName: sale.client.mainContactName ?? "", email: sale.client.email ?? "",
+        balance: available, formattedBalance: currency.format(available),
+        remaining: currency.format(remaining), reserved: reserved ? currency.format(reserved) : "",
+      });
+    }
+    openAmount += reserved;
+    openCount += openIds.size;
+
+    for (const charge of sale.manualCharges) {
+      const paid = Boolean(charge.payment) || charge.status === "PAID";
+      const open = openIds.has(charge.id);
+      const flowOrder = charge.flowOrders[0];
+      const rejected = charge.status === "REJECTED" && charge.method === "FLOW";
+      const canSend = open || (rejected && available >= Number(charge.amount));
+      if (paid) {
+        paidAmount += Number(charge.amount);
+        paidCount++;
+      }
+      charges.push({
+        id: charge.id, number: charge.number, clientName, clientId: sale.client.id,
+        saleNumber: sale.number, saleId: sale.id, period: sale.saleDate.toISOString().slice(0, 7),
+        concept: charge.concept, amount: currency.format(Number(charge.amount)),
+        recipientEmail: charge.recipientEmail, method: charge.method === "FLOW" ? "FLOW" : "BANK_TRANSFER",
+        status: paid ? "PAID" : charge.status, open, canSend,
+        remaining: currency.format(remaining),
+        emailStatus: charge.emailStatus,
+        unconfirmed: Boolean(charge.lastAttemptAt) && charge.emailStatus === "PENDING",
+        dueDate: charge.dueDate ? calendarDate.format(charge.dueDate) : "",
+        paidAt: charge.payment ? calendarDate.format(charge.payment.paidAt) : "",
+        createdAt: chileDate.format(charge.createdAt), version: charge.updatedAt.toISOString(),
+        canVerify: charge.method === "FLOW" && flowOrder?.status === "PENDING" && !paid && charge.status !== "CANCELLED",
+        paymentUrl: open && flowOrder?.status === "PENDING" ? flowOrder.paymentUrl || "" : "",
+        lastError: charge.lastError ?? "",
+      });
+    }
+  }
+  charges.sort((a, b) => b.number - a.number);
+  const selectedSale = sales.find((sale) => sale.id === venta);
 
   return (
     <main className={styles.content}>
       <header className={styles.pageHeader}>
-        <div>
-          <span className={styles.eyebrow}>Cuentas por cobrar</span>
-          <h1>Cobros</h1>
-          <p>
-            Solicitudes manuales para saldos de sitios web, sistemas, diseño y
-            otros servicios vendidos.
-          </p>
-        </div>
+        <h1>Cobros</h1>
+        <p>Solicitudes de pago por transferencia y Flow vinculadas a ventas.</p>
       </header>
-
-      <section className={styles.metrics}>
+      <section className={styles.metrics} aria-label="Resumen de cobros">
         <article>
           <span>Cobros abiertos</span>
-          <strong>{openCharges.length}</strong>
-          <small>{currency(openAmount)} por recibir</small>
+          <strong>{currency.format(openAmount)}</strong>
+          <small>{openCount === 1 ? "1 solicitud pendiente" : `${openCount} solicitudes pendientes`}</small>
         </article>
         <article>
           <span>Cobros pagados</span>
-          <strong>{paidCharges.length}</strong>
-          <small>{currency(paidAmount)} confirmado</small>
+          <strong>{currency.format(paidAmount)}</strong>
+          <small>{paidCount === 1 ? "1 cobro confirmado" : `${paidCount} cobros confirmados`}</small>
         </article>
         <article>
           <span>Ventas disponibles</span>
           <strong>{saleOptions.length}</strong>
-          <small>Ventas activas con saldo pendiente</small>
+          <small>Con saldo por solicitar</small>
         </article>
       </section>
-
       <section className={styles.listPanel}>
-        <CobrosManager charges={chargeItems} sales={saleOptions} />
+        <CobrosManager
+          key={selectedSale?.id}
+          charges={charges}
+          sales={saleOptions}
+          saleId={selectedSale?.id}
+          saleNumber={selectedSale?.number}
+        />
       </section>
     </main>
   );

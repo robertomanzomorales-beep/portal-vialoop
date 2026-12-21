@@ -1,14 +1,13 @@
 "use client";
 
 import Image from "next/image";
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
 import {
   useEffect,
   useMemo,
   useRef,
   useState,
-  type MouseEvent,
   type ReactNode,
 } from "react";
 import { logout } from "@/app/login/actions";
@@ -263,16 +262,25 @@ function AlertIcon() {
   );
 }
 
+function NavigationProgress() {
+  const { pending } = useLinkStatus();
+  return pending ? <i role="status" aria-label="Abriendo módulo" className={styles.navigationPending} /> : null;
+}
+
 export default function PortalLayout({ children, user, alerts }: PortalLayoutProps) {
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [navigationTarget, setNavigationTarget] = useState<string | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [filter, setFilter] = useState("all");
   const [fresh, setFresh] = useState<PortalAlertSummary | null>(null);
-  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [refreshStatus, setRefreshStatus] = useState<"loading" | "ready" | "failed">(
+    alerts.timestamp ? "ready" : "loading",
+  );
+  const [refreshRequest, setRefreshRequest] = useState(alerts.timestamp ? 0 : 1);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const menuCloseRef = useRef<HTMLButtonElement>(null);
   const alertDockRef = useRef<HTMLDivElement>(null);
 
   const visibleNavigationGroups = useMemo(
@@ -312,6 +320,11 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
     }
 
     const previousOverflow = document.body.style.overflow;
+    const mobile = window.matchMedia("(max-width: 820px)");
+    const handleResize = () => {
+      if (!mobile.matches) setMenuOpen(false);
+    };
+    const trigger = menuButtonRef.current;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setMenuOpen(false);
@@ -319,34 +332,58 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
     };
 
     document.body.style.overflow = "hidden";
+    menuCloseRef.current?.focus();
     document.addEventListener("keydown", handleKeyDown);
+    mobile.addEventListener("change", handleResize);
 
     return () => {
       document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", handleKeyDown);
+      mobile.removeEventListener("change", handleResize);
+      if (mobile.matches) trigger?.focus({ preventScroll: true });
     };
   }, [menuOpen]);
 
   useEffect(() => {
-    if (!alertsOpen) {
-      return;
-    }
-
+    // Direct entry to a module defers this query until after hydration.
+    // A failed request waits for explicit interaction before retrying.
+    if (!refreshRequest) return;
     const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setRefreshStatus("failed");
+    }, 12_000);
+
     fetch("/api/avisos", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error();
         const summary = await response.json();
         if (!controller.signal.aborted) {
           setFresh(summary);
-          setRefreshFailed(false);
+          setRefreshStatus("ready");
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setRefreshFailed(true);
-      });
+        if (!controller.signal.aborted) setRefreshStatus("failed");
+      })
+      .finally(() => window.clearTimeout(timeout));
 
-    const handlePointerDown = (event: PointerEvent) => {
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [refreshRequest]);
+
+  const refreshAlerts = () => {
+    if (refreshStatus === "loading") return;
+    setRefreshStatus("loading");
+    setRefreshRequest((current) => current + 1);
+  };
+
+  useEffect(() => {
+    if (!alertsOpen) return;
+
+    const closeIfOutside = (event: Event) => {
       if (
         alertDockRef.current &&
         event.target instanceof Node &&
@@ -362,12 +399,13 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
       }
     };
 
-    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("pointerdown", closeIfOutside);
+    document.addEventListener("focusin", closeIfOutside);
     document.addEventListener("keydown", handleKeyDown);
 
     return () => {
-      controller.abort();
-      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("pointerdown", closeIfOutside);
+      document.removeEventListener("focusin", closeIfOutside);
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [alertsOpen]);
@@ -376,33 +414,9 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
   const currentGroup = visibleNavigationGroups.find((group) =>
     group.items.some((item) => isCurrentRoute(pathname, item.href)),
   );
-  const navigating = Boolean(
-    navigationTarget && !isCurrentRoute(pathname, navigationTarget),
-  );
-
-  const handleNavigation = (
-    event: MouseEvent<HTMLAnchorElement>,
-    href: string,
-  ) => {
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    ) {
-      return;
-    }
-
+  const handleNavigation = () => {
     setMenuOpen(false);
     setAlertsOpen(false);
-    if (isCurrentRoute(pathname, href)) return;
-    setNavigationTarget(href);
-    window.setTimeout(
-      () => setNavigationTarget((current) => (current === href ? null : current)),
-      10_000,
-    );
   };
 
   const setPortalTheme = (nextTheme: "light" | "dark") => {
@@ -446,6 +460,7 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
   const categories = [
     { value: "all", label: "Todos" },
     { value: "mail", label: "Correos" },
+    { value: "request", label: "Solicitudes" },
     { value: "renewal", label: "Renovaciones" },
     { value: "task", label: "Tareas" },
     { value: "payment", label: "Pagos" },
@@ -457,10 +472,11 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
       <button
         aria-controls={alertsOpen ? "portal-alerts" : undefined}
         aria-expanded={alertsOpen}
-        aria-label={summary.total > 0 ? `${summary.total} avisos operativos` : "Sin avisos operativos pendientes"}
+        aria-label={summary.timestamp ? `Consultar avisos operativos · ${summary.total}` : "Consultar avisos operativos"}
         className={`${styles.alertButton} ${summary.critical > 0 ? styles.alertButtonCritical : ""}`}
         onClick={() => {
           setFilter("all");
+          if (!alertsOpen) refreshAlerts();
           setAlertsOpen((current) => !current);
         }}
         type="button"
@@ -473,8 +489,11 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
         <section aria-label="Avisos operativos" className={styles.alertPopover} id="portal-alerts">
           <header className={styles.alertPopoverHeader}>
             <strong>Avisos operativos</strong>
-            <small>
-              {summary.critical > 0 ? `${summary.critical} requieren atención` : "Sin urgencias vencidas"}
+            <small role="status">
+              {refreshStatus === "loading" ? "Actualizando…"
+                : refreshStatus === "failed" ? "Sin actualizar"
+                : summary.critical === 1 ? "1 requiere atención"
+                : summary.critical > 1 ? `${summary.critical} requieren atención` : "Sin urgencias"}
             </small>
           </header>
 
@@ -489,11 +508,16 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
               );
             })}
           </div>
-          {refreshFailed && <p className={styles.alertEmpty} role="status">No se pudieron actualizar los avisos.</p>}
+          {refreshStatus === "failed" && (
+            <div className={styles.alertRetry}>
+              <span>{summary.timestamp ? "Mostrando la última consulta." : "No se pudieron consultar los avisos."}</span>
+              <button type="button" onClick={refreshAlerts}>Reintentar</button>
+            </div>
+          )}
           {visibleAlerts.length > 0 ? (
-            <div className={styles.alertList}>
+            <div className={styles.alertList} key={filter}>
               {visibleAlerts.map((alert) => (
-                <Link className={styles.alertItem} href={alert.href} key={alert.id} onClick={() => setAlertsOpen(false)}>
+                <Link className={styles.alertItem} href={alert.href} key={alert.id} prefetch={false} onNavigate={handleNavigation}>
                   <i
                     className={
                       alert.tone === "critical"
@@ -509,7 +533,7 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
                 </Link>
               ))}
             </div>
-          ) : !refreshFailed && (
+          ) : refreshStatus === "ready" && (
             <div className={styles.alertEmpty}>
               <strong>Todo al día</strong>
               <p>Sin avisos pendientes para esta selección.</p>
@@ -524,7 +548,8 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
     <div className={styles.shell}>
       {menuOpen && (
         <button
-          aria-label="Cerrar menú"
+          aria-hidden="true"
+          tabIndex={-1}
           className={styles.backdrop}
           onClick={() => setMenuOpen(false)}
           type="button"
@@ -534,14 +559,19 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
       <aside
         className={`${styles.sidebar} ${sidebarCollapsed ? styles.sidebarCollapsed : ""} ${menuOpen ? styles.sidebarOpen : ""}`}
         id="portal-navigation"
+        role={menuOpen ? "dialog" : undefined}
+        aria-modal={menuOpen || undefined}
+        aria-label="Menú principal"
       >
         <div className={styles.sidebarHeader}>
           <Link
             className={styles.brand}
             href="/"
-            onClick={(event) => handleNavigation(event, "/")}
+            aria-label="Vialoop · Dashboard"
+            onNavigate={handleNavigation}
           >
             {brand}
+            <NavigationProgress />
           </Link>
 
           <button
@@ -557,6 +587,7 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
           <button
             aria-label="Cerrar menú"
             className={styles.sidebarClose}
+            ref={menuCloseRef}
             onClick={() => setMenuOpen(false)}
             type="button"
           >
@@ -578,11 +609,13 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
                       className={isActive ? styles.activeLink : undefined}
                       href={item.href}
                       key={item.href}
-                      onClick={(event) => handleNavigation(event, item.href)}
+                      aria-label={item.label}
+                      onNavigate={handleNavigation}
                       title={sidebarCollapsed ? item.label : undefined}
                     >
                       <NavigationIcon name={item.icon} />
                       <span>{item.label}</span>
+                      <NavigationProgress />
                     </Link>
                   );
                 })}
@@ -623,7 +656,7 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
           </div>
 
           <form action={logout}>
-            <button className={styles.logoutButton} type="submit">
+            <button className={styles.logoutButton} aria-label="Cerrar sesión" type="submit">
               <span className={styles.logoutLabel}>Cerrar sesión</span>
               <span className={styles.logoutIcon}>
                 <LogoutIcon />
@@ -633,11 +666,14 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
         </div>
       </aside>
 
-      <div className={`${styles.main} ${sidebarCollapsed ? styles.mainCollapsed : ""}`}>
+      <div inert={menuOpen} className={`${styles.main} ${sidebarCollapsed ? styles.mainCollapsed : ""}`}>
         <header className={styles.topbar}>
           <div className={styles.topbarInner}>
             <span className={styles.topbarArea}>{pathname === "/" ? "Vista general" : currentGroup?.label || "Portal Vialoop"}</span>
-            <Link className={styles.mobileBrand} href="/" onClick={(event) => handleNavigation(event, "/")}>{brand}</Link>
+            <Link className={styles.mobileBrand} href="/" onNavigate={handleNavigation}>
+              {brand}
+              <NavigationProgress />
+            </Link>
             <div className={styles.topbarActions}>
               {notificationControl}
               <button
@@ -645,6 +681,7 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
                 aria-expanded={menuOpen}
                 aria-label={menuOpen ? "Cerrar menú" : "Abrir menú"}
                 className={styles.menuButton}
+                ref={menuButtonRef}
                 onClick={() => {
                   setAlertsOpen(false);
                   setMenuOpen((current) => !current);
@@ -656,7 +693,7 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
               </button>
             </div>
           </div>
-          {navigating ? <div className={styles.routeProgress} role="status" aria-label="Abriendo módulo de Vialoop"><i aria-hidden="true" /></div> : null}
+          <div className={styles.routeProgress} aria-hidden="true"><i /></div>
         </header>
         {children}
       </div>

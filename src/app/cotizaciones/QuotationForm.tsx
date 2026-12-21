@@ -2,9 +2,13 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { recipientAddress } from "./delivery";
 import {
   useActionState,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -61,30 +65,56 @@ export default function QuotationForm({
   const defaultClient = clients.find(
     (client) => client.id === defaultClientId,
   );
-  const [
-    state,
-    formAction,
-    pending,
-  ] = useActionState(
-    createAndSendQuotation,
+  const router = useRouter();
+  const draftId = useRef("");
+  const editing = initialValue?.mode === "EDIT";
+  const [state, formAction, pending] = useActionState(
+    async (previous: QuotationActionState, data: FormData): Promise<QuotationActionState> => {
+      if (previous.ok || previous.blocked) return previous;
+      draftId.current ||= crypto.randomUUID();
+      data.set("draftId", draftId.current);
+      try {
+        const result = await createAndSendQuotation(previous, data);
+        return { ...result, revisionKey: draftId.current };
+      } catch {
+        return {
+          ...previous,
+          ok: false,
+          deliveryUnconfirmed: true,
+          message: "Se interrumpió la conexión. Revisa el historial antes de reintentar para evitar un envío doble.",
+        };
+      }
+    },
     initialState,
   );
 
-  const editQuotationId =
-    !state.ok && state.quotationId
-      ? state.quotationId
-      : initialValue?.mode === "EDIT"
-        ? initialValue.id
-        : "";
+  const editQuotationId = state.quotationId || (editing ? initialValue.id : "");
+  const [loadedVersion] = useState(editing ? initialQuotation?.deliveryAttemptAt : "");
+  const version = state.version ?? loadedVersion;
   const deliveryUnconfirmed = state.deliveryUnconfirmed ??
-    (initialQuotation?.emailStatus === "PENDING" && Boolean(initialQuotation.lastError));
+    (editing && initialQuotation?.emailStatus === "PENDING");
+  const previousFailure = editing && initialQuotation?.emailStatus !== "SENT"
+    ? initialQuotation?.lastError?.startsWith("La cotización quedó guardada")
+      ? initialQuotation.lastError
+      : deliveryUnconfirmed
+        ? "El envío anterior quedó por confirmar. Comprueba su estado antes de reenviar."
+        : "El último envío falló. Corrige los datos y reintenta con el mismo folio."
+    : "";
+  const failure = state.message || previousFailure;
+
+  // A reload after a failed first send must reopen the saved folio, even for duplicates.
+  useEffect(() => {
+    if (state.quotationId && !state.ok && !state.blocked && !editing) {
+      router.replace("/cotizaciones?editar=" + state.quotationId + "#envio");
+    }
+  }, [editing, router, state]);
 
   const [clientId, setClientId] =
     useState(initialQuotation?.clientId ?? defaultClient?.id ?? "");
   const [contactName, setContactName] =
     useState(initialQuotation?.contactName ?? defaultClient?.contactName ?? "");
   const [recipientEmail, setRecipientEmail] =
-    useState(initialQuotation?.recipientEmail ?? defaultClient?.email ?? "");
+    useState(recipientAddress(initialQuotation?.recipientEmail ?? defaultClient?.email ?? ""));
   const [referenceName, setReferenceName] =
     useState(initialQuotation?.referenceName ?? initialQuotation?.projectName ?? "");
   const [projectName, setProjectName] =
@@ -209,7 +239,7 @@ export default function QuotationForm({
 
     if (client) {
       setContactName(client.contactName);
-      setRecipientEmail(client.email);
+      setRecipientEmail(recipientAddress(client.email));
     }
   };
 
@@ -217,11 +247,27 @@ export default function QuotationForm({
     (client) => client.id === clientId,
   );
 
+  if (state.ok && state.quotationId) {
+    return (
+      <section className={styles.successMessage} role="status">
+        <span>{state.message}</span>
+        <div className={styles.historyActions}>
+          <Link href={"/api/cotizaciones/" + state.quotationId + "/pdf"} target="_blank">Ver PDF</Link>
+          <Link href={"/cotizaciones?nueva=" + state.quotationId}>Nueva cotización</Link>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <form
       action={formAction}
       className={styles.quotationForm}
       onSubmit={(event) => {
+        if (pending || state.blocked) {
+          event.preventDefault();
+          return;
+        }
         if (deliveryUnconfirmed && !window.confirm(
           "El intento anterior quedó por confirmar. ¿Quieres reenviar esta cotización?",
         )) {
@@ -229,6 +275,7 @@ export default function QuotationForm({
         }
       }}
     >
+      <input name="version" type="hidden" value={version || ""} />
       <input
         name="editQuotationId"
         type="hidden"
@@ -240,7 +287,7 @@ export default function QuotationForm({
         value={serializedItems}
       />
 
-      <div className={styles.quotationWorkspace}>
+      <fieldset disabled={pending || state.blocked} className={styles.quotationWorkspace}>
         <div className={styles.quotationEditor}>
           <div className={styles.formSection}>
         {initialValue && (
@@ -314,17 +361,28 @@ export default function QuotationForm({
           <label className={styles.field}>
             <span>Correo de destino *</span>
             <input
+              id="correo-destino"
               maxLength={254}
               name="recipientEmail"
-              onChange={(event) =>
-                setRecipientEmail(
-                  event.target.value,
-                )
-              }
+              onChange={(event) => setRecipientEmail(recipientAddress(event.target.value))}
+              onPaste={(event) => {
+                const raw = event.clipboardData.getData("text");
+                const address = recipientAddress(raw);
+                if (address !== raw && !address.includes("<")) {
+                  event.preventDefault();
+                  setRecipientEmail(address);
+                }
+              }}
               required
               type="email"
               value={recipientEmail}
             />
+            {selectedClient?.email && recipientEmail &&
+              recipientAddress(selectedClient.email).toLowerCase() !== recipientEmail.toLowerCase() && (
+                <small className={styles.changedContact}>
+                  En la ficha figura {selectedClient.email}. El envío usará la dirección de este formulario.
+                </small>
+              )}
           </label>
 
           <label className={styles.field}>
@@ -603,7 +661,7 @@ export default function QuotationForm({
 
           <div className={styles.previewReference}>
             <span>Cotización</span>
-            <strong>Borrador</strong>
+            <strong>{state.quotationNumber || (editing ? initialQuotation?.number : "Borrador")}</strong>
           </div>
 
           <div className={styles.previewClient}>
@@ -627,57 +685,47 @@ export default function QuotationForm({
             </div>
           </div>
 
-          <p>
-            El correo resume la decisión comercial y el PDF presenta el alcance,
-            la inversión, las condiciones y el siguiente paso con esta misma
-            dirección editorial.
-          </p>
+          {recipientEmail && <p>Para {recipientEmail}</p>}
         </aside>
-      </div>
+      </fieldset>
 
-      {state.message && (
-        <div
-          role="status"
-          className={
-            state.ok
-              ? styles.successMessage
-              : styles.errorMessage
-          }
-        >
-          <span>{state.message}</span>
-
-          {state.quotationId && (
-            <Link
-              href={`/api/cotizaciones/${state.quotationId}/pdf`}
-              target="_blank"
-            >
-              Abrir PDF
-            </Link>
-          )}
-        </div>
-      )}
-
-      <footer className={styles.formFooter}>
-        <span>
-          Se generará un PDF con identidad Vialoop y se enviará al correo indicado.
-        </span>
-
-        <button
-          disabled={
-            pending ||
-            clients.length === 0 ||
-            totals.net <= 0
-          }
+      <footer className={styles.formFooter} id="envio">
+        {failure && !pending ? (
+          <div role="alert" className={styles.errorMessage}>
+            <span>{failure}</span>
+            <div className={styles.historyActions}>
+              {state.blocked && editQuotationId ? (
+                <Link href={"/cotizaciones?editar=" + editQuotationId + "&revisar=" + state.revisionKey}>
+                  Abrir versión actual
+                </Link>
+              ) : (
+                <a href="#correo-destino">Revisar destinatario</a>
+              )}
+              {editQuotationId && (
+                <Link href={"/api/cotizaciones/" + editQuotationId + "/pdf"} target="_blank">
+                  Abrir PDF
+                </Link>
+              )}
+            </div>
+          </div>
+        ) : (
+          <span aria-live="polite">
+            {pending ? "Preparando el PDF y esperando la confirmación del servidor."
+              : recipientEmail ? "Enviar a " + recipientEmail : "Indica el correo del destinatario."}
+          </span>
+        )}
+        {!state.blocked && <button
+          disabled={pending || clients.length === 0 || totals.net <= 0}
           type="submit"
         >
           {pending
-            ? "Generando y enviando..."
+            ? "Enviando…"
             : editQuotationId
               ? "Actualizar y reenviar cotización"
               : initialValue?.mode === "DUPLICATE"
                 ? "Crear y enviar duplicado"
                 : "Generar y enviar cotización"}
-        </button>
+        </button>}
       </footer>
     </form>
   );

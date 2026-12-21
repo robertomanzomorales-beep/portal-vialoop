@@ -3,7 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { sendEmail } from "@/lib/mail";
+import type { Prisma } from "@/generated/prisma/client";
+import { checkInvoiceNumber } from "@/app/ventas/check-invoice-number";
+import { sendDocumentEmail } from "@/app/ventas/document-email";
+import { SALE_INVOICE_ATTEMPT_WINDOW, MAX_INVOICE_BYTES } from "@/app/ventas/invoice-summary";
+import { serviceDay } from "@/lib/subscription-renewals";
 import {
   buildInvoiceEmail,
   buildPaymentReceiptEmail,
@@ -218,21 +222,7 @@ function formatDate(
   ).format(date);
 }
 
-function getOptionalFormString(
-  formData:
-    | FormData
-    | undefined,
-  field: string,
-) {
-  if (!formData) {
-    return null;
-  }
-
-  return getOptionalString(
-    formData,
-    field,
-  );
-}
+class DocumentError extends Error {}
 
 function getRequiredFormString(
   formData: FormData,
@@ -246,7 +236,7 @@ function getRequiredFormString(
     );
 
   if (!value) {
-    throw new Error(
+    throw new DocumentError(
       `Debes ingresar ${label}.`,
     );
   }
@@ -265,30 +255,16 @@ function getValidEmail(
 
   if (
     !email ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
+    !/^[^\s@<>,;:"\\]+@[\w.-]+\.[a-z]{2,}$/i.test(
       email,
     )
   ) {
-    throw new Error(
+    throw new DocumentError(
       "El correo del destinatario no es válido.",
     );
   }
 
   return email;
-}
-
-function getErrorMessage(
-  error: unknown,
-) {
-  const message =
-    error instanceof Error
-      ? error.message
-      : "Ocurrió un error desconocido.";
-
-  return message.slice(
-    0,
-    4000,
-  );
 }
 
 function calculateAmountsFromTotal(
@@ -305,7 +281,7 @@ function calculateAmountsFromTotal(
     ) ||
     normalizedTotal <= 0
   ) {
-    throw new Error(
+    throw new DocumentError(
       "El pago no tiene un monto total válido.",
     );
   }
@@ -326,38 +302,24 @@ function calculateAmountsFromTotal(
   };
 }
 
-function getMoneyFromForm(
-  formData: FormData | undefined,
-  field: string,
-  fallback: number,
-) {
-  const value =
-    getOptionalFormString(
-      formData,
-      field,
-    );
-
-  if (!value) {
-    return fallback;
+function getMoneyFromForm(formData: FormData, field: string, fallback: number) {
+  const raw = getOptionalString(formData, field);
+  const amount = raw ? Number(raw) : fallback;
+  if (!Number.isSafeInteger(amount) || amount < 0 || amount > 9_999_999_999) {
+    throw new DocumentError("Revisa los montos del documento. Usa pesos enteros.");
   }
+  return amount;
+}
 
-  const amount = Number(
-    value.replace(
-      /[^\d]/g,
-      "",
-    ),
-  );
-
-  if (
-    !Number.isFinite(amount) ||
-    amount < 0
-  ) {
-    throw new Error(
-      "Uno de los montos ingresados no es válido.",
-    );
+function documentAmounts(formData: FormData, kind: "receipt" | "invoice", amount: unknown) {
+  const calculated = calculateAmountsFromTotal(amount);
+  const netAmount = getMoneyFromForm(formData, `${kind}NetAmount`, calculated.netAmount);
+  const taxAmount = getMoneyFromForm(formData, `${kind}TaxAmount`, calculated.taxAmount);
+  const totalAmount = getMoneyFromForm(formData, `${kind}TotalAmount`, calculated.totalAmount);
+  if (totalAmount <= 0 || totalAmount !== netAmount + taxAmount) {
+    throw new DocumentError("El neto y el IVA deben sumar el total indicado.");
   }
-
-  return Math.round(amount);
+  return { netAmount, taxAmount, totalAmount };
 }
 
 function getDocumentIssueDate(
@@ -382,7 +344,7 @@ function getDocumentIssueDate(
       date.getTime(),
     )
   ) {
-    throw new Error(
+    throw new DocumentError(
       "La fecha de emisión de la factura no es válida.",
     );
   }
@@ -401,26 +363,20 @@ function getInvoiceFile(
   if (
     !(value instanceof File)
   ) {
-    throw new Error(
+    throw new DocumentError(
       "Debes seleccionar la factura en formato PDF.",
     );
   }
 
   if (value.size <= 0) {
-    throw new Error(
+    throw new DocumentError(
       "El archivo PDF está vacío.",
     );
   }
 
-  const maximumFileSize =
-    5 * 1024 * 1024;
-
-  if (
-    value.size >
-    maximumFileSize
-  ) {
-    throw new Error(
-      "La factura no puede superar los 5 MB.",
+  if (value.size > MAX_INVOICE_BYTES) {
+    throw new DocumentError(
+      "La factura no puede superar los 4 MB.",
     );
   }
 
@@ -434,7 +390,7 @@ function getInvoiceFile(
       ".pdf",
     )
   ) {
-    throw new Error(
+    throw new DocumentError(
       "El archivo seleccionado debe ser un PDF.",
     );
   }
@@ -466,738 +422,199 @@ function getInvoicesFromEmail() {
   );
 }
 
-async function createOrGetPaymentReceipt(
-  paymentId: string,
-  formData?: FormData,
-) {
-  const payment =
-    await prisma.payment.findUnique({
-      where: {
-        id: paymentId,
-      },
-      include: {
-        client: true,
-        subscription: {
-          include: {
-            project: true,
-          },
-        },
-        receipt: true,
-      },
-    });
+type PaymentDocument = "receipt" | "invoice";
+type DocumentVersion = {
+  updatedAt: Date;
+  emailStatus: string;
+  lastAttemptAt: Date | null;
+};
 
-  if (!payment) {
-    throw new Error(
-      "El pago seleccionado no existe.",
-    );
+function validateVersion(document: DocumentVersion | null, version: string) {
+  if ((document?.updatedAt.toISOString() ?? "") !== version) {
+    throw new DocumentError("El documento cambió. Consulta el estado actualizado antes de enviarlo.");
   }
-
-  if (
-    payment.status !== "PAID"
-  ) {
-    throw new Error(
-      "El comprobante solo puede emitirse para un pago confirmado.",
-    );
-  }
-
-  if (
-    payment.receipt &&
-    !formData
-  ) {
-    return payment.receipt;
-  }
-
-  const recipientName =
-    getOptionalFormString(
-      formData,
-      "receiptRecipientName",
-    ) ??
-    payment.receipt
-      ?.recipientName ??
-    payment.client
-      .mainContactName ??
-    payment.client
-      .businessName;
-
-  const recipientEmail =
-    getValidEmail(
-      getOptionalFormString(
-        formData,
-        "receiptRecipientEmail",
-      ) ??
-        payment.receipt
-          ?.recipientEmail ??
-        payment.client.email,
-    );
-
-  const serviceDescription =
-    getOptionalFormString(
-      formData,
-      "receiptServiceDescription",
-    ) ??
-    payment.receipt
-      ?.serviceDescription ??
-    payment.description;
-
-  const projectReference =
-    getOptionalFormString(
-      formData,
-      "receiptProjectReference",
-    ) ??
-    payment.receipt
-      ?.projectReference ??
-    payment.subscription
-      ?.project?.domain ??
-    payment.subscription
-      ?.project?.name ??
-    null;
-
-  const coveragePeriod =
-    getOptionalFormString(
-      formData,
-      "receiptCoveragePeriod",
-    ) ??
-    payment.receipt
-      ?.coveragePeriod ??
-    null;
-
-  const paymentReference =
-    getOptionalFormString(
-      formData,
-      "paymentReference",
-    ) ??
-    payment.receipt
-      ?.paymentReference ??
-    null;
-
-  const paidAt =
-    payment.paidAt ??
-    new Date();
-
-  const paymentMethod =
-    (payment.method ??
-      "OTHER") as PaymentMethodValue;
-
-  const calculatedAmounts =
-    calculateAmountsFromTotal(
-      payment.amount,
-    );
-
-  const netAmount =
-    getMoneyFromForm(
-      formData,
-      "receiptNetAmount",
-      Number(
-        payment.receipt
-          ?.netAmount ??
-          calculatedAmounts.netAmount,
-      ),
-    );
-
-  const taxAmount =
-    getMoneyFromForm(
-      formData,
-      "receiptTaxAmount",
-      Number(
-        payment.receipt
-          ?.taxAmount ??
-          calculatedAmounts.taxAmount,
-      ),
-    );
-
-  const totalAmount =
-    getMoneyFromForm(
-      formData,
-      "receiptTotalAmount",
-      Number(
-        payment.receipt
-          ?.totalAmount ??
-          calculatedAmounts.totalAmount,
-      ),
-    );
-
-  const balanceAmount =
-    getMoneyFromForm(
-      formData,
-      "receiptBalanceAmount",
-      0,
-    );
-
-  if (payment.receipt) {
-    const email =
-      buildPaymentReceiptEmail({
-        number:
-          payment.receipt.number,
-        recipientName,
-        serviceDescription,
-        projectReference,
-        coveragePeriod,
-        paidAt,
-        paymentMethod,
-        paymentReference,
-        netAmount,
-        taxAmount,
-        totalAmount,
-        balanceAmount,
-      });
-
-    return prisma.paymentReceipt.update(
-      {
-        where: {
-          id:
-            payment.receipt.id,
-        },
-        data: {
-          recipientName,
-          recipientEmail,
-          serviceDescription,
-          projectReference,
-          coveragePeriod,
-          paidAt,
-          paymentMethod,
-          paymentReference,
-          netAmount,
-          taxAmount,
-          totalAmount,
-          subject:
-            email.subject,
-        },
-      },
-    );
-  }
-
-  try {
-    return await prisma.$transaction(
-      async (
-        transaction,
-      ) => {
-        const existingReceipt =
-          await transaction.paymentReceipt.findUnique(
-            {
-              where: {
-                paymentId:
-                  payment.id,
-              },
-            },
-          );
-
-        if (
-          existingReceipt
-        ) {
-          return existingReceipt;
-        }
-
-        /*
-         * nextValue representa el número que
-         * acaba de reservarse. El primer upsert
-         * crea el contador directamente en 300;
-         * los siguientes envíos lo incrementan.
-         */
-        const counter =
-          await transaction.counter.upsert(
-            {
-              where: {
-                key:
-                  "payment-receipt-number",
-              },
-              create: {
-                key:
-                  "payment-receipt-number",
-                nextValue: 300,
-              },
-              update: {
-                nextValue: {
-                  increment: 1,
-                },
-              },
-            },
-          );
-
-        const email =
-          buildPaymentReceiptEmail(
-            {
-              number:
-                counter.nextValue,
-              recipientName,
-              serviceDescription,
-              projectReference,
-              coveragePeriod,
-              paidAt,
-              paymentMethod,
-              paymentReference,
-              netAmount,
-              taxAmount,
-              totalAmount,
-              balanceAmount,
-            },
-          );
-
-        return transaction.paymentReceipt.create(
-          {
-            data: {
-              paymentId:
-                payment.id,
-              number:
-                counter.nextValue,
-              recipientName,
-              recipientEmail,
-              serviceDescription,
-              projectReference,
-              coveragePeriod,
-              paidAt,
-              paymentMethod,
-              paymentReference,
-              netAmount,
-              taxAmount,
-              totalAmount,
-              subject:
-                email.subject,
-            },
-          },
-        );
-      },
-    );
-  } catch (error) {
-    /*
-     * Si dos solicitudes intentan emitir el
-     * mismo comprobante simultáneamente, la
-     * restricción única evita duplicados. Se
-     * recupera el comprobante ya creado y se
-     * conserva su mismo correlativo.
-     */
-    const existingReceipt =
-      await prisma.paymentReceipt.findUnique(
-        {
-          where: {
-            paymentId:
-              payment.id,
-          },
-        },
-      );
-
-    if (existingReceipt) {
-      return existingReceipt;
-    }
-
-    throw error;
+  if (document?.emailStatus === "PENDING" && document.lastAttemptAt &&
+      Date.now() - document.lastAttemptAt.getTime() < SALE_INVOICE_ATTEMPT_WINDOW) {
+    throw new DocumentError("El envío está en curso. Espera la confirmación del servidor.");
   }
 }
 
-async function deliverPaymentReceipt(
-  receiptId: string,
-  balanceAmount = 0,
-) {
-  const receipt =
-    await prisma.paymentReceipt.findUnique(
-      {
-        where: {
-          id: receiptId,
-        },
-      },
-    );
-
-  if (!receipt) {
-    throw new Error(
-      "El comprobante seleccionado no existe.",
-    );
-  }
-
-  const attemptDate =
-    new Date();
-
-  await prisma.paymentReceipt.update(
-    {
-      where: {
-        id: receipt.id,
-      },
-      data: {
-        emailStatus:
-          "PENDING",
-        sendAttempts: {
-          increment: 1,
-        },
-        lastAttemptAt:
-          attemptDate,
-        lastError: null,
-      },
-    },
-  );
-
-  const email =
-    buildPaymentReceiptEmail({
-      number: receipt.number,
-      recipientName:
-        receipt.recipientName,
-      serviceDescription:
-        receipt.serviceDescription,
-      projectReference:
-        receipt.projectReference,
-      coveragePeriod:
-        receipt.coveragePeriod,
-      paidAt: receipt.paidAt,
-      paymentMethod:
-        receipt.paymentMethod as PaymentMethodValue,
-      paymentReference:
-        receipt.paymentReference,
-      netAmount: Number(
-        receipt.netAmount,
-      ),
-      taxAmount: Number(
-        receipt.taxAmount,
-      ),
-      totalAmount: Number(
-        receipt.totalAmount,
-      ),
-      balanceAmount,
-    });
-
-  try {
-    const result =
-      await sendEmail({
-        mailAccount:
-          "payments",
-        to:
-          receipt.recipientEmail,
-        subject:
-          receipt.subject,
-        text: email.text,
-        html: email.html,
-        fromEmail:
-          getPaymentsFromEmail(),
-        fromName:
-          "Pagos Vialoop",
-        replyTo:
-          getPaymentsFromEmail(),
-      });
-
-    await prisma.paymentReceipt.update(
-      {
-        where: {
-          id: receipt.id,
-        },
-        data: {
-          emailStatus:
-            "SENT",
-          sentAt: new Date(),
-          messageId:
-            result.messageId,
-          lastError: null,
-        },
-      },
-    );
-
-    return {
-      sent: true as const,
-    };
-  } catch (error) {
-    await prisma.paymentReceipt.update(
-      {
-        where: {
-          id: receipt.id,
-        },
-        data: {
-          emailStatus:
-            "FAILED",
-          lastError:
-            getErrorMessage(
-              error,
-            ),
-        },
-      },
-    );
-
-    throw error;
-  }
+// Older rows predate the archive. For new sends preserve the exact balance
+// and payment terms in the message history without duplicating the PDF.
+async function lastMailSettings(tx: Prisma.TransactionClient, entityType: string, entityId: string) {
+  const previous = await tx.activityLog.findFirst({
+    where: { entityId, entityType },
+    orderBy: { createdAt: "desc" },
+    select: { metadata: true },
+  });
+  return previous?.metadata as { balanceAmount?: string; paymentCondition?: string } | null;
 }
 
-async function createPaymentInvoice(
+async function reserveDocument(
   paymentId: string,
+  kind: PaymentDocument,
+  version: string,
   formData: FormData,
 ) {
-  const payment =
-    await prisma.payment.findUnique({
-      where: {
-        id: paymentId,
-      },
-      include: {
-        client: true,
-        invoice: true,
+  const file = kind === "invoice" && !version ? getInvoiceFile(formData) : null;
+  const bytes = file ? Buffer.from(await file.arrayBuffer()) : null;
+  if (bytes && !bytes.subarray(0, 1024).includes("%PDF-")) {
+    throw new DocumentError("El contenido del archivo no corresponde a una factura PDF.");
+  }
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${paymentId} FOR UPDATE`;
+    const payment = await tx.payment.findUnique({
+      where: { id: paymentId },
+      select: {
+        clientId: true, description: true, paidAt: true, amount: true, method: true,
+        status: true, notes: true, reference: true,
       },
     });
+    if (!payment || payment.status !== "PAID" || payment.notes?.includes("[PRUEBA]") ||
+        payment.reference?.startsWith("sale:")) {
+      throw new DocumentError("El documento requiere un pago confirmado de este módulo.");
+    }
+    const attempt = {
+      emailStatus: "PENDING" as const,
+      lastAttemptAt: new Date(),
+      lastError: null,
+      sendAttempts: { increment: 1 },
+    };
+    const clientId = payment.clientId;
+    if (kind === "invoice") {
+      const current = await tx.paymentInvoice.findUnique({
+        where: { paymentId },
+        select: { id: true, updatedAt: true, emailStatus: true, lastAttemptAt: true },
+      });
+      validateVersion(current, version);
+      const recipientEmail = getValidEmail(getOptionalString(formData, "invoiceRecipientEmail"));
+      if (current) {
+        const settings = await lastMailSettings(tx, "PaymentInvoice", current.id);
+        const invoice = await tx.paymentInvoice.update({
+          where: { id: current.id },
+          data: { ...attempt, recipientEmail },
+        });
+        return { kind, invoice, clientId, paymentCondition: settings?.paymentCondition || "Contado" };
+      }
+      if (!file || !bytes) throw new DocumentError("Selecciona la factura PDF.");
+      const invoiceNumber = getRequiredFormString(formData, "invoiceNumber", "el número de factura");
+      if (invoiceNumber.length > 80 || /[\r\n]/.test(invoiceNumber)) throw new DocumentError("Revisa el número de factura.");
+      await checkInvoiceNumber(tx, invoiceNumber);
+      const paymentCondition = getRequiredFormString(formData, "invoicePaymentCondition", "la condición de pago");
+      const fields = {
+        paymentId, invoiceNumber, recipientEmail,
+        issueDate: getDocumentIssueDate(formData),
+        recipientName: getRequiredFormString(formData, "invoiceRecipientName", "el nombre del destinatario"),
+        serviceDescription: getRequiredFormString(formData, "invoiceServiceDescription", "el servicio facturado"),
+        ...documentAmounts(formData, kind, payment.amount),
+        fileName: file.name,
+      };
+      const { subject } = buildInvoiceEmail({ ...fields, paymentCondition });
+      const invoice = await tx.paymentInvoice.create({
+        data: { ...fields, ...attempt, sendAttempts: 1, subject, fileSize: file.size, fileData: bytes },
+      });
+      return { kind, invoice, clientId, paymentCondition };
+    }
 
-  if (!payment) {
-    throw new Error(
-      "El pago seleccionado no existe.",
-    );
-  }
+    const current = await tx.paymentReceipt.findUnique({ where: { paymentId } });
+    validateVersion(current, version);
+    if (current && formData.get("unchanged") === "on") {
+      const settings = await lastMailSettings(tx, "PaymentReceipt", current.id);
+      const receipt = await tx.paymentReceipt.update({ where: { id: current.id }, data: attempt });
+      return { kind, receipt, clientId, balanceAmount: Number(settings?.balanceAmount ?? 0) };
+    }
 
-  if (
-    payment.status !== "PAID"
-  ) {
-    throw new Error(
-      "La factura solo puede vincularse a un pago confirmado.",
-    );
-  }
-
-  if (payment.invoice) {
-    throw new Error(
-      "Este pago ya tiene una factura vinculada. Utiliza la opción Reenviar factura.",
-    );
-  }
-
-  const invoiceNumber =
-    getRequiredFormString(
-      formData,
-      "invoiceNumber",
-      "el número de la factura",
-    );
-
-  const issueDate =
-    getDocumentIssueDate(
-      formData,
-    );
-
-  const recipientName =
-    getOptionalString(
-      formData,
-      "invoiceRecipientName",
-    ) ??
-    payment.client
-      .mainContactName ??
-    payment.client
-      .businessName;
-
-  const recipientEmail =
-    getValidEmail(
-      getOptionalString(
-        formData,
-        "invoiceRecipientEmail",
-      ) ??
-        payment.client.email,
-    );
-
-  const serviceDescription =
-    getOptionalString(
-      formData,
-      "invoiceServiceDescription",
-    ) ??
-    payment.description;
-
-  const paymentCondition =
-    getOptionalString(
-      formData,
-      "invoicePaymentCondition",
-    ) ??
-    "Contado";
-
-  const file =
-    getInvoiceFile(
-      formData,
-    );
-
-  const fileData =
-    Buffer.from(
-      await file.arrayBuffer(),
-    );
-
-  const calculatedAmounts =
-    calculateAmountsFromTotal(
-      payment.amount,
-    );
-
-  const netAmount =
-    getMoneyFromForm(
-      formData,
-      "invoiceNetAmount",
-      calculatedAmounts.netAmount,
-    );
-
-  const taxAmount =
-    getMoneyFromForm(
-      formData,
-      "invoiceTaxAmount",
-      calculatedAmounts.taxAmount,
-    );
-
-  const totalAmount =
-    getMoneyFromForm(
-      formData,
-      "invoiceTotalAmount",
-      calculatedAmounts.totalAmount,
-    );
-
-  const email =
-    buildInvoiceEmail({
-      invoiceNumber,
-      recipientName,
-      issueDate,
-      serviceDescription,
-      netAmount,
-      taxAmount,
-      totalAmount,
-      paymentCondition,
-      fileName:
-        file.name,
-    });
-
-  return prisma.paymentInvoice.create(
-    {
-      data: {
-        paymentId:
-          payment.id,
-        invoiceNumber,
-        issueDate,
-        recipientName,
-        recipientEmail,
-        serviceDescription,
-        netAmount,
-        taxAmount,
-        totalAmount,
-        fileName:
-          file.name,
-        mimeType:
-          "application/pdf",
-        fileSize:
-          file.size,
-        fileData,
-        subject:
-          email.subject,
-      },
-    },
-  );
+    const balanceAmount = getMoneyFromForm(formData, "receiptBalanceAmount", 0);
+    const fields = {
+      paymentId,
+      recipientName: getRequiredFormString(formData, "receiptRecipientName", "el nombre del destinatario"),
+      recipientEmail: getValidEmail(getOptionalString(formData, "receiptRecipientEmail")),
+      serviceDescription: getRequiredFormString(formData, "receiptServiceDescription", "el servicio pagado"),
+      projectReference: getOptionalString(formData, "receiptProjectReference"),
+      coveragePeriod: getOptionalString(formData, "receiptCoveragePeriod"),
+      paymentReference: getOptionalString(formData, "paymentReference"),
+      paidAt: payment.paidAt ?? current?.paidAt ?? new Date(),
+      paymentMethod: payment.method ?? current?.paymentMethod ?? "OTHER" as const,
+      ...documentAmounts(formData, kind, payment.amount),
+    };
+    const number = current?.number ?? (await tx.counter.upsert({
+      where: { key: "payment-receipt-number" },
+      create: { key: "payment-receipt-number", nextValue: 300 },
+      update: { nextValue: { increment: 1 } },
+    })).nextValue;
+    const { subject } = buildPaymentReceiptEmail({ ...fields, number, balanceAmount });
+    const data = { ...fields, ...attempt, subject, number };
+    const receipt = current
+      ? await tx.paymentReceipt.update({ where: { id: current.id }, data })
+      : await tx.paymentReceipt.create({ data: { ...data, sendAttempts: 1 } });
+    return { kind, receipt, clientId, balanceAmount };
+  });
 }
 
-async function deliverPaymentInvoice(
-  invoiceId: string,
-  paymentCondition = "Contado",
+export async function sendPaymentDocument(
+  paymentId: string,
+  kind: PaymentDocument,
+  version: string,
+  formData: FormData,
 ) {
-  const invoice =
-    await prisma.paymentInvoice.findUnique(
-      {
-        where: {
-          id: invoiceId,
-        },
-      },
-    );
-
-  if (!invoice) {
-    throw new Error(
-      "La factura seleccionada no existe.",
-    );
-  }
-
-  const attemptDate =
-    new Date();
-
-  await prisma.paymentInvoice.update(
-    {
-      where: {
-        id: invoice.id,
-      },
-      data: {
-        emailStatus:
-          "PENDING",
-        sendAttempts: {
-          increment: 1,
-        },
-        lastAttemptAt:
-          attemptDate,
-        lastError: null,
-      },
-    },
-  );
-
-  const email =
-    buildInvoiceEmail({
-      invoiceNumber:
-        invoice.invoiceNumber,
-      recipientName:
-        invoice.recipientName,
-      issueDate:
-        invoice.issueDate,
-      serviceDescription:
-        invoice.serviceDescription,
-      netAmount: Number(
-        invoice.netAmount,
-      ),
-      taxAmount: Number(
-        invoice.taxAmount,
-      ),
-      totalAmount: Number(
-        invoice.totalAmount,
-      ),
-      paymentCondition,
-      fileName:
-        invoice.fileName,
-    });
-
+  const user = await requireUser();
+  if (kind !== "receipt" && kind !== "invoice") return { ok: false, message: "Documento inválido." };
+  let reserved;
   try {
-    const result =
-      await sendEmail({
-        mailAccount:
-          "billing",
-        to:
-          invoice.recipientEmail,
-        subject:
-          invoice.subject,
-        text: email.text,
-        html: email.html,
-        fromEmail:
-          getInvoicesFromEmail(),
-        fromName:
-          "Facturación Vialoop",
-        replyTo:
-          getInvoicesFromEmail(),
-        attachments: [
-          {
-            filename:
-              invoice.fileName,
-            content:
-              invoice.fileData,
-            contentType:
-              invoice.mimeType,
-          },
-        ],
-      });
-
-    await prisma.paymentInvoice.update(
-      {
-        where: {
-          id: invoice.id,
-        },
-        data: {
-          emailStatus:
-            "SENT",
-          sentAt: new Date(),
-          messageId:
-            result.messageId,
-          lastError: null,
-        },
-      },
-    );
-
-    return {
-      sent: true as const,
-    };
+    reserved = await reserveDocument(paymentId, kind, version, formData);
   } catch (error) {
-    await prisma.paymentInvoice.update(
-      {
-        where: {
-          id: invoice.id,
-        },
-        data: {
-          emailStatus:
-            "FAILED",
-          lastError:
-            getErrorMessage(
-              error,
-            ),
-        },
-      },
-    );
-
-    throw error;
+    if (error instanceof DocumentError || (error instanceof Error && error.message === "Ese número de factura ya está registrado.")) {
+      return { ok: false, message: error.message };
+    }
+    return { ok: false, message: "No pudimos guardar el documento. Verifica sus datos y vuelve a intentarlo." };
   }
+
+  const { clientId } = reserved;
+  const document = reserved.kind === "invoice" ? reserved.invoice : reserved.receipt;
+  const amounts = {
+    netAmount: Number(document.netAmount),
+    taxAmount: Number(document.taxAmount),
+    totalAmount: Number(document.totalAmount),
+  };
+  const invoice = reserved.kind === "invoice" ? reserved.invoice : null;
+  const email = reserved.kind === "invoice"
+    ? buildInvoiceEmail({ ...reserved.invoice, ...amounts, paymentCondition: reserved.paymentCondition })
+    : buildPaymentReceiptEmail({ ...reserved.receipt, ...amounts, balanceAmount: reserved.balanceAmount });
+  const fromEmail = invoice ? getInvoicesFromEmail() : getPaymentsFromEmail();
+  const delivery = await sendDocumentEmail({
+    userId: user.id,
+    clientId,
+    entityType: invoice ? "PaymentInvoice" : "PaymentReceipt",
+    entityId: document.id,
+    metadata: reserved.kind === "invoice"
+      ? { paymentId, paymentCondition: reserved.paymentCondition }
+      : { paymentId, balanceAmount: String(reserved.balanceAmount) },
+    mail: {
+      mailAccount: invoice ? "billing" : "payments",
+      to: document.recipientEmail, subject: email.subject, html: email.html, text: email.text,
+      fromEmail, fromName: invoice ? "Facturación Vialoop" : "Pagos Vialoop", replyTo: fromEmail,
+      attachments: invoice ? [{
+        filename: invoice.fileName, content: invoice.fileData, contentType: invoice.mimeType,
+      }] : undefined,
+    },
+  });
+  const where = { id: document.id, updatedAt: document.updatedAt };
+  try {
+    const result = invoice
+      ? await prisma.paymentInvoice.updateMany({ where, data: delivery })
+      : await prisma.paymentReceipt.updateMany({ where, data: delivery });
+    if (result.count !== 1) throw new Error("El registro cambió durante el envío.");
+  } catch {
+    return { ok: false, message: "El documento está guardado. Consulta el historial del cliente antes de repetir el envío." };
+  } finally {
+    revalidatePath("/pagos");
+    revalidatePath("/hosting/correos");
+    revalidatePath(`/clientes/${clientId}`);
+  }
+  return {
+    ok: delivery.emailStatus === "SENT",
+    message: delivery.lastError || `El servidor aceptó el correo para ${document.recipientEmail}.`,
+  };
 }
 
 export async function markPaymentAsPaid(
@@ -1273,8 +690,8 @@ export async function markPaymentAsPaid(
     );
   }
 
-  const paidAt =
-    getPaymentDate(formData);
+  const paidAt = getPaymentDate(formData);
+  if (serviceDay(paidAt) > serviceDay(new Date())) redirect(`/pagos?resultado=fecha-invalida&cobro=${paymentId}`);
 
   const paymentMethod =
     getPaymentMethod(
@@ -1299,11 +716,7 @@ export async function markPaymentAsPaid(
       "paymentNotes",
     );
 
-  const isTest =
-    getBoolean(
-      formData,
-      "isTest",
-    );
+  const isTest = getBoolean(formData, "isTest") || Boolean(payment.notes?.includes("[PRUEBA]"));
 
   const createNextRenewal =
     getBoolean(
@@ -1337,7 +750,32 @@ export async function markPaymentAsPaid(
 
   const renewalId = payment.reference?.startsWith("renewal:") ? payment.reference.slice("renewal:".length) : null;
   const outcome = await prisma.$transaction(async (transaction) => {
-    if (renewalId) await lockRenewal(transaction, renewalId);
+    // A simulation must never consume the live charge, even if it has a Flow order.
+    if (isTest && !payment.notes?.includes("[PRUEBA]")) {
+      const testPayment = await transaction.payment.create({
+        data: {
+          clientId: payment.clientId, description: payment.description,
+          dueDate: payment.dueDate, reference: `test:${payment.id}`,
+          status: "PAID", amount: paidAmount, paidAt, method: paymentMethod, notes: paymentNotes,
+        },
+      });
+      return { result: "pagado-prueba", testPaymentId: testPayment.id };
+    }
+    if (renewalId) {
+      await lockRenewal(transaction, renewalId);
+      const otherPaid = await transaction.payment.findFirst({
+        where: {
+          clientId: payment.clientId, reference: payment.reference,
+          status: { notIn: ["REFUNDED", "CANCELLED"] },
+          AND: [
+            { OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] },
+            { OR: [{ status: "PAID" }, { flowOrders: { some: { status: "PAID" } } }] },
+          ],
+        },
+        select: { id: true },
+      });
+      if (otherPaid) return { result: "cobro-modificado" };
+    }
     const changed = await transaction.payment.updateMany({
       where: {
         id: payment.id,
@@ -1402,7 +840,7 @@ export async function markPaymentAsPaid(
     revalidatePath(`/suscripciones/${payment.subscriptionId}/editar`);
   }
 
-  redirect(`/pagos?resultado=${outcome.result}${delivery ? "&correo=" + delivery : ""}`);
+  redirect(`/pagos?resultado=${outcome.result}&cobro=${outcome.testPaymentId ?? paymentId}${isTest ? "&filtro=pruebas" : ""}${delivery ? "&correo=" + delivery : ""}`);
 }
 
 export async function cancelPayment(
@@ -1472,179 +910,6 @@ export async function cancelPayment(
   }
 
   redirect(
-    "/pagos?resultado=cancelado",
-  );
-}
-
-export async function sendPaymentReceipt(
-  paymentId: string,
-  formData: FormData,
-) {
-  await requireUser();
-  let result:
-    | "comprobante-enviado"
-    | "comprobante-error";
-
-  try {
-    const receipt =
-      await createOrGetPaymentReceipt(
-        paymentId,
-        formData,
-      );
-
-    await deliverPaymentReceipt(
-      receipt.id,
-      getMoneyFromForm(
-        formData,
-        "receiptBalanceAmount",
-        0,
-      ),
-    );
-
-    result =
-      "comprobante-enviado";
-  } catch {
-    result =
-      "comprobante-error";
-  }
-
-  revalidatePath("/pagos");
-
-  redirect(
-    `/pagos?resultado=${result}`,
-  );
-}
-
-export async function resendPaymentReceipt(
-  paymentId: string,
-) {
-  await requireUser();
-  let result:
-    | "comprobante-reenviado"
-    | "comprobante-error";
-
-  try {
-    const receipt =
-      await prisma.paymentReceipt.findUnique(
-        {
-          where: {
-            paymentId,
-          },
-        },
-      );
-
-    if (!receipt) {
-      throw new Error(
-        "Este pago todavía no tiene un comprobante emitido.",
-      );
-    }
-
-    await deliverPaymentReceipt(
-      receipt.id,
-    );
-
-    result =
-      "comprobante-reenviado";
-  } catch {
-    result =
-      "comprobante-error";
-  }
-
-  revalidatePath("/pagos");
-
-  redirect(
-    `/pagos?resultado=${result}`,
-  );
-}
-
-export async function uploadAndSendPaymentInvoice(
-  paymentId: string,
-  formData: FormData,
-) {
-  await requireUser();
-  let result:
-    | "factura-enviada"
-    | "factura-guardada-envio-fallido"
-    | "factura-error" =
-    "factura-error";
-
-  try {
-    const invoice =
-      await createPaymentInvoice(
-        paymentId,
-        formData,
-      );
-
-    try {
-      await deliverPaymentInvoice(
-        invoice.id,
-        getOptionalString(
-          formData,
-          "invoicePaymentCondition",
-        ) ?? "Contado",
-      );
-
-      result =
-        "factura-enviada";
-    } catch {
-      /*
-       * El PDF permanece guardado y el error
-       * queda registrado para poder reenviar
-       * sin cargar otra factura.
-       */
-      result =
-        "factura-guardada-envio-fallido";
-    }
-  } catch {
-    result =
-      "factura-error";
-  }
-
-  revalidatePath("/pagos");
-
-  redirect(
-    `/pagos?resultado=${result}`,
-  );
-}
-
-export async function resendPaymentInvoice(
-  paymentId: string,
-) {
-  await requireUser();
-  let result:
-    | "factura-reenviada"
-    | "factura-error";
-
-  try {
-    const invoice =
-      await prisma.paymentInvoice.findUnique(
-        {
-          where: {
-            paymentId,
-          },
-        },
-      );
-
-    if (!invoice) {
-      throw new Error(
-        "Este pago todavía no tiene una factura vinculada.",
-      );
-    }
-
-    await deliverPaymentInvoice(
-      invoice.id,
-    );
-
-    result =
-      "factura-reenviada";
-  } catch {
-    result =
-      "factura-error";
-  }
-
-  revalidatePath("/pagos");
-
-  redirect(
-    `/pagos?resultado=${result}`,
+    `/pagos?resultado=cancelado&cobro=${paymentId}`,
   );
 }

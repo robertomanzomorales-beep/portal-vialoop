@@ -5,7 +5,7 @@ import {
   clientOperationServiceTypes,
   getClientOperationServiceTypeLabel,
 } from "@/lib/scheduled-task";
-import { createClient } from "../actions";
+import ClientEditor, { ImplementationFields } from "../ClientEditor";
 import styles from "../clientes.module.css";
 
 function operationTargetDate() {
@@ -51,7 +51,7 @@ export default async function NewClientPage() {
       </header>
 
       <div className={styles.newClientLayout}>
-        <form action={createClient} className={styles.formPanel}>
+        <ClientEditor>
           <section className={styles.formSection}>
             <div className={styles.sectionHeader}>
               <div>
@@ -151,65 +151,64 @@ export default async function NewClientPage() {
             <div className={styles.sectionHeader}>
               <div>
                 <h2>Servicio y control operativo</h2>
-                <p>
-                  Define desde el alta qué se hará, quién responde y cuándo debe
-                  estar listo.
-                </p>
+                <p>Puedes guardar solo la ficha si el servicio aún está en cotización.</p>
               </div>
             </div>
 
-            <div className={styles.formGrid}>
-              <label className={styles.field}>
-                <span>Tipo de servicio *</span>
-                <select defaultValue="WEB" name="serviceType" required>
-                  {clientOperationServiceTypes.map((serviceType) => (
-                    <option key={serviceType} value={serviceType}>
-                      {getClientOperationServiceTypeLabel(serviceType)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            <ImplementationFields>
+              <div className={styles.formGrid}>
+                <label className={styles.field}>
+                  <span>Tipo de servicio *</span>
+                  <select defaultValue="WEB" name="serviceType" required>
+                    {clientOperationServiceTypes.map((serviceType) => (
+                      <option key={serviceType} value={serviceType}>
+                        {getClientOperationServiceTypeLabel(serviceType)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-              <label className={styles.field}>
-                <span>Responsable interno *</span>
-                <select
-                  defaultValue={user?.id ?? teamMembers[0]?.id ?? ""}
-                  name="responsibleUserId"
-                  required
-                >
-                  {teamMembers.map((member) => (
-                    <option key={member.id} value={member.id}>
-                      {member.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <label className={styles.field}>
+                  <span>Responsable interno *</span>
+                  <select
+                    defaultValue={user?.id ?? teamMembers[0]?.id ?? ""}
+                    name="responsibleUserId"
+                    required
+                  >
+                    {teamMembers.map((member) => (
+                      <option key={member.id} value={member.id}>
+                        {member.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-              <label className={`${styles.field} ${styles.fullWidth}`}>
-                <span>Servicio contratado o alcance principal *</span>
-                <input
-                  maxLength={160}
-                  name="serviceName"
-                  placeholder="Ej. Sitio web corporativo, software de operaciones o hosting 10 GB"
-                  required
-                  type="text"
-                />
-              </label>
+                <label className={`${styles.field} ${styles.fullWidth}`}>
+                  <span>Servicio contratado o alcance principal *</span>
+                  <input
+                    maxLength={160}
+                    name="serviceName"
+                    placeholder="Ej. Sitio web corporativo, software de operaciones o hosting 10 GB"
+                    required
+                    type="text"
+                  />
+                </label>
 
-              <label className={styles.field}>
-                <span>Fecha objetivo *</span>
-                <input
-                  defaultValue={operationTargetDate()}
-                  name="operationTargetDate"
-                  required
-                  type="date"
-                />
-              </label>
+                <label className={styles.field}>
+                  <span>Fecha objetivo *</span>
+                  <input
+                    defaultValue={operationTargetDate()}
+                    name="operationTargetDate"
+                    required
+                    type="date"
+                  />
+                </label>
 
-              <div className={styles.operationFormNote}>
-                Las etapas y los plazos aparecerán en Tareas dentro de la ficha del cliente.
+                <div className={styles.operationFormNote}>
+                  Las etapas y los plazos aparecerán en Tareas dentro de la ficha del cliente.
+                </div>
               </div>
-            </div>
+            </ImplementationFields>
           </section>
 
           <section className={styles.formSection}>
@@ -242,7 +241,7 @@ export default async function NewClientPage() {
                 type="submit"
                 value="detail"
               >
-                Solo guardar
+                Guardar ficha
               </button>
 
               <button
@@ -255,14 +254,13 @@ export default async function NewClientPage() {
               </button>
             </div>
           </footer>
-        </form>
+        </ClientEditor>
 
         <aside className={styles.operationPanel}>
           <span className={styles.eyebrow}>Nuestra operación</span>
           <h2>Del registro a la implementación</h2>
           <p>
-            El alta del cliente abre una secuencia clara para que Comercial y
-            Operaciones trabajen con la misma información.
+            Al iniciar la implementación, el responsable verá las etapas en la ficha del cliente.
           </p>
 
           <ol className={styles.operationSteps}>

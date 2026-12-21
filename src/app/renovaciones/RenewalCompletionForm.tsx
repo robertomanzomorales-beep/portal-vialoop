@@ -256,7 +256,7 @@ export default function RenewalCompletionForm({
                 <div className={styles.completionGrid}>
                   <label className={styles.field}>
                     <span>Fecha real del pago</span>
-                    <input defaultValue={recordOnly ? "" : chileToday()} name="paidAt" required type="date" />
+                    <input defaultValue={recordOnly ? "" : chileToday()} max={chileToday()} name="paidAt" required type="date" />
                   </label>
                   <label className={styles.field}>
                     <span>Medio de pago</span>
