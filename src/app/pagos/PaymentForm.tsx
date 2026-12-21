@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { cancelPayment, markPaymentAsPaid } from "./actions";
+import { useSaleMatch } from "@/app/renovaciones/useSaleMatch";
 import styles from "./pagos.module.css";
 
 type Props = {
@@ -14,6 +15,7 @@ type Props = {
   renewalId: string | null;
   recipient: string | null;
   allowsPartial: boolean;
+  matchService: boolean;
   pendingFlow: boolean;
 };
 
@@ -48,13 +50,17 @@ export function CancelPaymentForm({
 }
 
 export default function PaymentForm({
-  paymentId, version, clientName, description, amount, renewalId, recipient, allowsPartial, pendingFlow,
+  paymentId, version, clientName, description, amount, renewalId, recipient, allowsPartial, matchService, pendingFlow,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const [simulation, setSimulation] = useState(false);
   const [received, setReceived] = useState(amount);
   const [saving, setSaving] = useState(false);
+  const match = useSaleMatch({
+    paymentId, amount: received,
+    enabled: open && !simulation && (Boolean(renewalId) || matchService) && !allowsPartial,
+  });
   const partial = allowsPartial && received > 0 && received < amount;
 
   async function register(data: FormData) {
@@ -70,6 +76,7 @@ export default function PaymentForm({
   return (
     <>
       <button className={styles.primaryAction} type="button" onClick={() => {
+        match.reset();
         setSimulation(false);
         setReceived(amount);
         setOpen(true);
@@ -103,47 +110,55 @@ export default function PaymentForm({
           <form action={register} className={styles.paymentForm}>
             <input type="hidden" name="expectedBalance" value={amount} />
             <input type="hidden" name="expectedVersion" value={version} />
-            <div className={styles.formGrid}>
-              <label className={styles.field}>
-                <span>Fecha real del pago</span>
-                <input defaultValue={today()} max={today()} name="paidAt" required type="date" />
-              </label>
-              <label className={styles.field}>
-                <span>Medio de pago</span>
-                <select defaultValue="BANK_TRANSFER" name="paymentMethod">
-                  <option value="BANK_TRANSFER">Transferencia bancaria</option>
-                  <option value="FLOW">Flow</option>
-                  <option value="DEBIT_CARD">Tarjeta de débito</option>
-                  <option value="CREDIT_CARD">Tarjeta de crédito</option>
-                  <option value="CASH">Efectivo</option>
-                  <option value="OTHER">Otro</option>
-                </select>
-              </label>
-              <label className={styles.field}>
-                <span>Monto recibido</span>
-                <input
-                  key={String(simulation)}
-                  defaultValue={amount}
-                  min={allowsPartial || simulation ? 1 : amount}
-                  max={simulation || amount <= 0 ? undefined : amount}
-                  readOnly={!allowsPartial && !simulation && amount > 0}
-                  name="paidAmount"
-                  required
-                  step="1"
-                  type="number"
-                  onChange={event => setReceived(event.target.valueAsNumber)}
-                />
-                {partial && !simulation && <small>Quedarán {currency.format(amount - received)} por cobrar.</small>}
-              </label>
-              <label className={styles.field}>
-                <span>Número de operación</span>
-                <input name="paymentReference" type="text" />
-              </label>
-              <label className={`${styles.field} ${styles.fullWidth}`}>
-                <span>Observaciones</span>
-                <textarea name="paymentNotes" rows={2} />
-              </label>
-            </div>
+            {match.control}
+            {match.linked ? (
+              <input type="hidden" name="paidAmount" value={received} />
+            ) : (
+              <div className={styles.formGrid}>
+                <label className={styles.field}>
+                  <span>Fecha real del pago</span>
+                  <input defaultValue={today()} max={today()} name="paidAt" required type="date" />
+                </label>
+                <label className={styles.field}>
+                  <span>Medio de pago</span>
+                  <select defaultValue="BANK_TRANSFER" name="paymentMethod">
+                    <option value="BANK_TRANSFER">Transferencia bancaria</option>
+                    <option value="FLOW">Flow</option>
+                    <option value="DEBIT_CARD">Tarjeta de débito</option>
+                    <option value="CREDIT_CARD">Tarjeta de crédito</option>
+                    <option value="CASH">Efectivo</option>
+                    <option value="OTHER">Otro</option>
+                  </select>
+                </label>
+                <label className={styles.field}>
+                  <span>Monto recibido</span>
+                  <input
+                    key={String(simulation)}
+                    defaultValue={amount}
+                    min={allowsPartial || simulation ? 1 : amount}
+                    max={simulation || amount <= 0 ? undefined : amount}
+                    readOnly={!allowsPartial && !simulation && amount > 0}
+                    name="paidAmount"
+                    required
+                    step="1"
+                    type="number"
+                    onChange={event => {
+                      match.reset();
+                      setReceived(event.target.valueAsNumber);
+                    }}
+                  />
+                  {partial && !simulation && <small>Quedarán {currency.format(amount - received)} por cobrar.</small>}
+                </label>
+                <label className={styles.field}>
+                  <span>Número de operación</span>
+                  <input name="paymentReference" type="text" />
+                </label>
+                <label className={`${styles.field} ${styles.fullWidth}`}>
+                  <span>Observaciones</span>
+                  <textarea name="paymentNotes" rows={2} />
+                </label>
+              </div>
+            )}
             <div className={styles.paymentOptions}>
               {renewalId && !simulation && <>
                 <label className={styles.checkboxField}>
@@ -161,11 +176,15 @@ export default function PaymentForm({
                   </span>
                 </label>
                 <a href={`/renovaciones?renovacion=${renewalId}#renewal-${renewalId}`}>
-                  Vincular una venta ya pagada o editar el correo
+                  Editar el correo desde Renovaciones
                 </a>
               </>}
               <label className={`${styles.checkboxField} ${styles.testOption}`}>
-                <input name="isTest" type="checkbox" checked={simulation} onChange={event => { setSimulation(event.target.checked); setReceived(amount); }} />
+                <input name="isTest" type="checkbox" checked={simulation} onChange={event => {
+                  match.reset();
+                  setSimulation(event.target.checked);
+                  setReceived(amount);
+                }} />
                 <span>
                   <strong>Registro de prueba</strong>
                   <small>El cobro real seguirá pendiente. La simulación omite la renovación y los correos.</small>
@@ -174,8 +193,8 @@ export default function PaymentForm({
             </div>
             <footer className={styles.modalFooter}>
               <button type="button" className={styles.cancelModalButton} disabled={saving} onClick={() => dialog.current?.close()}>Volver</button>
-              <button type="submit" className={styles.submitButton} disabled={saving}>
-                {saving ? "Registrando…" : simulation ? "Simular pago" : partial ? "Confirmar abono" : "Confirmar pago"}
+              <button type="submit" className={styles.submitButton} disabled={saving || match.blocked}>
+                {saving ? "Registrando…" : simulation ? "Simular pago" : match.linked ? "Vincular pago" : partial ? "Confirmar abono" : "Confirmar pago"}
               </button>
             </footer>
           </form>

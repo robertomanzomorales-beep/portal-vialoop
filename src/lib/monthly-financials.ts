@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { RenewalType } from "@/generated/prisma/client";
 import { parseExpenseMetadata } from "@/lib/expense";
 import { prisma } from "@/lib/prisma";
 
@@ -8,6 +9,7 @@ export type MonthlyFinancialSummary = {
   manualSalesNet: number;
   hostingSalesNet: number;
   subscriptionSalesNet: number;
+  otherRenewalsNet: number;
   netSales: number;
   outputVat: number;
   grossSales: number;
@@ -73,23 +75,20 @@ const chileCalendar = new Intl.DateTimeFormat("en-CA", {
 
 export function recurringKind(
   payment: { description: string; notes: string | null; reference: string | null; subscriptionId: string | null },
-  renewalTypes: Map<string, string>,
-): ServiceKind | null {
+  renewalTypes?: ReadonlyMap<string, RenewalType>,
+): RenewalType | null {
   const reference = payment.reference?.trim() ?? "";
   if (/^quotation:/i.test(reference)) return null;
 
   const renewalId = /^renewal:(.+)$/i.exec(reference)?.[1];
-  const type = renewalId && renewalTypes.get(renewalId);
-  if (type === "HOSTING" || type === "SUBSCRIPTION") return type;
+  const type = renewalId && renewalTypes?.get(renewalId);
+  if (type) return type;
   if (payment.subscriptionId) return "SUBSCRIPTION";
-  if (type) return null;
 
   // Older hosting charges were recorded without a renewal or subscription.
   const text = [payment.description, payment.notes].join(" ");
   return /\b(hosting|alojamiento web|servidor web)\b/i.test(text) ? "HOSTING" : null;
 }
-
-type ServiceKind = "HOSTING" | "SUBSCRIPTION";
 
 async function getRecurringSales(start: Date, end: Date, linkedPaymentIds: string[] = []) {
   const startKey = start.toISOString().slice(0, 10);
@@ -118,7 +117,7 @@ async function getRecurringSales(start: Date, end: Date, linkedPaymentIds: strin
       client: { select: { businessName: true, tradeName: true } },
     },
   });
-  const linkedKinds = new Map<string, ServiceKind>();
+  const linkedKinds = new Map<string, RenewalType>();
   if (!payments.length) return { recurringSales: [], linkedKinds };
 
   // A linked sale may be from a different accounting period.
@@ -202,7 +201,7 @@ export type CashMovement = {
   saleDate: string;
   saleNumber?: number;
   saleTotal?: number;
-  origin: "sale" | ServiceKind;
+  origin: "sale" | RenewalType;
   originId: string;
   id: string;
 };
@@ -299,24 +298,27 @@ export async function getMonthlyFinancials(year: number, month: number, includeC
     range.end,
     [...fullPaymentIds.values()],
   );
-  const linkedSales = new Map<string, ServiceKind>();
+  const linkedSales = new Map<string, RenewalType>();
   let manualSalesNet = 0;
   let hostingSalesNet = 0;
   let subscriptionSalesNet = 0;
+  let otherRenewalsNet = 0;
   for (const sale of manualSales) {
     const kind = linkedKinds.get(fullPaymentIds.get(sale.id) ?? "");
     if (kind) linkedSales.set(sale.id, kind);
     if (kind === "HOSTING") hostingSalesNet += Number(sale.netAmount);
     else if (kind === "SUBSCRIPTION") subscriptionSalesNet += Number(sale.netAmount);
+    else if (kind) otherRenewalsNet += Number(sale.netAmount);
     else manualSalesNet += Number(sale.netAmount);
   }
   let recurringGross = 0;
   for (const sale of recurringSales) {
     if (sale.kind === "HOSTING") hostingSalesNet += sale.net;
-    else subscriptionSalesNet += sale.net;
+    else if (sale.kind === "SUBSCRIPTION") subscriptionSalesNet += sale.net;
+    else otherRenewalsNet += sale.net;
     recurringGross += sale.gross;
   }
-  const netSales = manualSalesNet + hostingSalesNet + subscriptionSalesNet;
+  const netSales = manualSalesNet + hostingSalesNet + subscriptionSalesNet + otherRenewalsNet;
   // Round per transaction and preserve the exact gross amount that was paid.
   const grossSales = manualSales.reduce(
     (sum, sale) => sum + grossFromNet(Number(sale.netAmount)),
@@ -377,6 +379,7 @@ export async function getMonthlyFinancials(year: number, month: number, includeC
     manualSalesNet,
     hostingSalesNet,
     subscriptionSalesNet,
+    otherRenewalsNet,
     netSales,
     outputVat,
     grossSales,
@@ -443,12 +446,13 @@ export function parseClosedFinancialSummary(value: unknown) {
     return null;
   }
 
-  const candidate: Record<string, unknown> = { subscriptionSalesNet: 0, ...summary };
+  const candidate: Record<string, unknown> = { subscriptionSalesNet: 0, otherRenewalsNet: 0, ...summary };
   const period = typeof candidate.period === "string" ? candidate.period : "";
   const numericKeys: Array<keyof Omit<MonthlyFinancialSummary, "period">> = [
     "manualSalesNet",
     "hostingSalesNet",
     "subscriptionSalesNet",
+    "otherRenewalsNet",
     "netSales",
     "outputVat",
     "grossSales",

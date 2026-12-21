@@ -1,3 +1,5 @@
+import { planPeriodPayment } from "@/lib/plan-period";
+import { getReminderInfo } from "@/lib/renewal-reminder";
 import Link from "next/link";
 import RenewalFilters from "./RenewalFilters";
 import { requireUser } from "@/lib/auth";
@@ -183,18 +185,6 @@ function getDaysLabel(days: number) {
   return `Faltan ${days} días`;
 }
 
-function getReminderInfo(days: number, monthly: boolean): { type: ReminderType; label: string } {
-  if (monthly && days > 7) return { type: "MANUAL", label: "Aviso 7 días antes" };
-  if (monthly) return days > 0
-    ? { type: "FIRST_NOTICE", label: "Primer aviso" }
-    : { type: "FINAL_NOTICE", label: "Recordatorio final" };
-  if (days < 0) return { type: "OVERDUE_NOTICE", label: "Seguimiento inmediato" };
-  if (days <= 7) return { type: "FINAL_NOTICE", label: "Recordatorio final" };
-  if (days <= 15) return { type: "SECOND_NOTICE", label: "Segundo recordatorio" };
-  if (days <= 30) return { type: "FIRST_NOTICE", label: "Primer aviso" };
-  return { type: "MANUAL", label: "Programado" };
-}
-
 function isOpenRenewalStatus(
   status: string,
 ) {
@@ -274,12 +264,14 @@ export default async function RenewalsPage({
       row.client.businessName, row.client.tradeName, row.client.email, row.description,
       row.project?.domain, row.project?.name, row.subscription?.plan.name,
     ].join(" ")).includes(term)) return [];
-    const payment = paymentsByReference.get(`${row.clientId}:renewal:${row.id}`);
+    const direct = paymentsByReference.get(`${row.clientId}:renewal:${row.id}`);
+    const periodPayment = row.status === "CANCELLED" ? null : planPeriodPayment(row);
+    const payment = direct?.status === "PAID" || direct?.flowOrders.length ? direct : periodPayment ?? direct;
     const paid = payment?.status === "PAID" || Boolean(payment?.flowOrders.length);
     const operational = !paid && isCurrentCycle(row, todayChileKey);
     const days = (Date.parse(serviceDay(row.dueDate)) - today) / 86_400_000;
     const notified = row.status === "NOTIFIED" || Boolean(row.notifiedAt) || row.notifications.length > 0;
-    return [{ ...row, payment, paid, operational, days, notified }];
+    return [{ ...row, payment, paid, operational, days, notified, coveredByPlan: Boolean(periodPayment && payment === periodPayment) }];
   });
   type Row = (typeof renewals)[number];
   const matches: Record<RenewalFilter, (row: Row) => boolean> = {
@@ -334,6 +326,17 @@ export default async function RenewalsPage({
 
       {resolvedSearchParams.resultado === "pago-vinculado" && (
         <div className={styles.successMessage}>Pago del ciclo cerrado registrado en Ventas.</div>
+      )}
+
+      {resolvedSearchParams.resultado === "pago-existente" && (
+        <div role="status" className={styles.noticeMessage}>
+          El período ya tiene un pago registrado. Puedes consultar el movimiento en Pagos y hosting.
+        </div>
+      )}
+      {resolvedSearchParams.resultado === "revisar-abono" && (
+        <div role="alert" className={styles.noticeMessage}>
+          Los abonos de Ventas cambiaron. Abre Registrar pago para elegir el abono correcto o confirmar un ingreso distinto.
+        </div>
       )}
 
       {resolvedSearchParams.resultado === "pago-invalido" && (
@@ -513,7 +516,7 @@ export default async function RenewalsPage({
                 const closedLabel = renewal.status === "CANCELLED" ? "Cancelada"
                   : renewal.status === "RENEWED" ? (renewal.paid ? "Pagada y renovada" : "Renovada")
                   : "Pagada";
-                const deadlineLabel = !open ? closedLabel : operational ? getDaysLabel(days)
+                const deadlineLabel = renewal.coveredByPlan ? "Cuota pagada en el plan" : !open ? closedLabel : operational ? getDaysLabel(days)
                   : ended ? "Plazo cumplido" : "Fuera de operación";
                 const deadlineStyle = operational && days < 0 ? styles.overdue
                   : operational && days <= 7 ? styles.dueSoon

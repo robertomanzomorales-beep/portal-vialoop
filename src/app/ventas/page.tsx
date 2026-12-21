@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { serviceLabels } from "@/app/clientes/client-view";
 import SalesManager, {
   type SaleListItem,
 } from "./SalesManager";
@@ -19,6 +20,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import { chargeBalances } from "../cobros/balance";
 import { getMonthlySalesGoal } from "@/lib/sales-goal";
+import { linkedSaleDocuments } from "@/app/pagos/linked-sales";
 import MonthlyGoalForm from "./MonthlyGoalForm";
 import MonthCloseControl from "./MonthCloseControl";
 import { pendingChargeWhere, saleInvoiceSummary, saleInvoiceSummarySelect } from "./invoice-summary";
@@ -133,7 +135,7 @@ function CashLedger({ entries, period, showExcess, excess }: {
         {visible.map((entry) => {
           const origin = entry.origin === "sale"
             ? `Venta #${entry.saleNumber} · ${formatDateOnly(new Date(entry.saleDate))}`
-            : entry.origin === "HOSTING" ? "Pago de hosting" : "Pago de plan";
+            : `Pago de ${serviceLabels[entry.origin].toLocaleLowerCase("es-CL")}`;
           const href = entry.origin === "sale"
             ? `/ventas?periodo=${entry.saleDate.slice(0, 7)}#venta-${entry.originId}`
             : `/pagos?cobro=${entry.originId}#pago-${entry.originId}`;
@@ -309,6 +311,10 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
     Math.max(monthlyGoal, ...chartData.map((item) => item.total)) * 1.12;
   const goalPosition = (monthlyGoal / chartMaximum) * 100;
 
+  const linkedDocuments = await linkedSaleDocuments(prisma, {
+    salePaymentIds: recentSales.flatMap(sale => sale.payments
+      .filter(payment => payment.reference?.startsWith("payment:")).map(payment => payment.id)),
+  });
   const saleItems: SaleListItem[] = recentSales.map((sale) => {
     const { openIds, available } = chargeBalances(sale);
     const netAmount = Number(sale.netAmount);
@@ -359,6 +365,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         .map((charge) => ({ id: charge.id, number: charge.number, amount: Number(charge.amount) })),
       payments: sale.payments.map((payment) => ({
         id: payment.id,
+        linkedPayment: linkedDocuments.get(payment.id),
         amount: Number(payment.amount),
         formattedAmount: formatCurrency(Number(payment.amount)),
         paidAt: toDateInputValue(payment.paidAt),
@@ -465,7 +472,9 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
           monthLabel={monthLabel}
           recurringSales={recurringSales.map((payment) => ({
             id: payment.id,
-            source: payment.kind === "HOSTING" ? "Hosting" : "Plan",
+            source: payment.kind,
+            netAmount: payment.net,
+            grossAmount: payment.gross,
             clientId: payment.clientId,
             clientName: payment.clientName,
             service: payment.description,

@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { serviceLabels } from "@/app/clientes/client-view";
+import type { RenewalType } from "@/generated/prisma/client";
 import { useActionState, useEffect, useState } from "react";
 import { cancelSale, deleteSale, saveSale } from "./actions";
 import SalesDialog from "./SalesDialog";
@@ -28,7 +30,7 @@ export type SaleClientOption = {
 export type SaleListItem = SaleFinancialItem & {
   id: string;
   number: number;
-  linkedKind?: "HOSTING" | "SUBSCRIPTION";
+  linkedKind?: RenewalType;
   clientId: string;
   clientName: string;
   service: string;
@@ -45,9 +47,9 @@ export type SaleListItem = SaleFinancialItem & {
 
 type RecurringSale = Pick<SaleListItem,
   | "id" | "clientId" | "clientName" | "service" | "saleDate" | "displayDate"
-  | "formattedAmount" | "formattedVatAmount" | "formattedGrossAmount"
+  | "netAmount" | "grossAmount" | "formattedAmount" | "formattedVatAmount" | "formattedGrossAmount"
 > & {
-  source: "Hosting" | "Plan";
+  source: RenewalType;
   method: string;
 };
 
@@ -65,6 +67,8 @@ function hasDocuments(sale: SaleListItem) {
     payment.reference.startsWith("payment:") || payment.invoice || payment.receipt,
   );
 }
+
+const pesos = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
 
 function searchText(value: string) {
   return value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -91,6 +95,7 @@ function SaleEditor({
     deleteSale,
     initialSaleActionState,
   );
+  const linked = sale?.payments.some(payment => payment.linkedPayment);
 
   useEffect(() => {
     if (state.ok || deleteState.ok) {
@@ -166,6 +171,7 @@ function SaleEditor({
               <input
                 defaultValue={sale?.saleDate ?? today}
                 name="saleDate"
+                readOnly={linked}
                 required
                 type="date"
               />
@@ -180,6 +186,7 @@ function SaleEditor({
                 max="9999999999"
                 name="netAmount"
                 placeholder="350000"
+                readOnly={linked}
                 required
                 step="1"
                 type="number"
@@ -187,6 +194,7 @@ function SaleEditor({
             </label>
           </div>
 
+          {linked && <small>El pago vinculado conserva el cliente, la fecha y el monto de la venta.</small>}
           <label className={styles.field}>
             <span>Observaciones</span>
             <textarea
@@ -328,11 +336,23 @@ export default function SalesManager({
       if (filter === "pending" && (recurring || sale.status !== "ACTIVE" || !sale.balanceAmount)) return false;
       if (filter === "paid" && !recurring && (sale.status !== "ACTIVE" || sale.balanceAmount)) return false;
       if (filter === "cancelled" && (recurring || sale.status !== "CANCELLED")) return false;
-      if (filter === "recurring" && !recurring && !sale.linkedKind) return false;
-      const reference = recurring ? sale.source : `#${sale.number}`;
+      const kind = recurring ? sale.source : sale.linkedKind;
+      const primaryService = kind === "HOSTING" || kind === "SUBSCRIPTION";
+      if (filter === "recurring" && !primaryService) return false;
+      if (filter === "otherServices" && (!kind || primaryService)) return false;
+      if (filter === "hosting" && kind !== "HOSTING") return false;
+      if (filter === "plans" && kind !== "SUBSCRIPTION") return false;
+      const reference = [recurring ? "" : `#${sale.number}`, kind && serviceLabels[kind]].join(" ");
       return searchText(`${sale.clientName} ${sale.service} ${reference}`).includes(query);
     })
     .sort((a, b) => b.saleDate.localeCompare(a.saleDate));
+
+  const subtotal = rows.reduce((sum, row) => {
+    if ("status" in row && row.status === "CANCELLED") return sum;
+    sum.net += row.netAmount;
+    sum.gross += row.grossAmount;
+    return sum;
+  }, { net: 0, gross: 0 });
 
   const visibleCount = Math.max(limit, rows.findIndex((sale) => sale.id === financialSaleId) + 1);
 
@@ -397,6 +417,9 @@ export default function SalesManager({
         >
           <option value="all">Todas las ventas</option>
           <option value="recurring">Hosting y planes</option>
+          <option value="hosting">Solo hosting</option>
+          <option value="plans">Solo planes</option>
+          <option value="otherServices">Otras renovaciones</option>
           <option value="pending">Con saldo pendiente</option>
           <option value="paid">Pagadas</option>
           <option value="cancelled">Anuladas</option>
@@ -411,6 +434,14 @@ export default function SalesManager({
         )}
         <a href="#cierre" className={styles.closeLink}>Ir al cierre</a>
       </div>
+
+      {(query || filter !== "all") && filter !== "cancelled" && rows.length > 0 && (
+        <div className={styles.filteredTotals} aria-label="Ventas vigentes del filtro" role="status">
+          <span>Neto <strong>{pesos.format(subtotal.net)}</strong></span>
+          <span>IVA <strong>{pesos.format(subtotal.gross - subtotal.net)}</strong></span>
+          <span>Total <strong>{pesos.format(subtotal.gross)}</strong></span>
+        </div>
+      )}
 
       {rows.length === 0 ? (
         <div className={styles.emptyState}>
@@ -439,10 +470,10 @@ export default function SalesManager({
                   id={`venta-${sale.id}`}
                 >
                   <td>
-                    <strong>{"source" in sale ? sale.source : `Venta #${sale.number}`}</strong>
+                    <strong>{"source" in sale ? serviceLabels[sale.source] : `Venta #${sale.number}`}</strong>
                     <small>{sale.displayDate}</small>
                     {"linkedKind" in sale && sale.linkedKind && (
-                      <small>{sale.linkedKind === "HOSTING" ? "Hosting" : "Plan"}</small>
+                      <small>{serviceLabels[sale.linkedKind]}</small>
                     )}
                   </td>
                   <td>

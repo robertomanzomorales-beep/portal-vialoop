@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
+import { planPeriodPayment, planPeriodSelect } from "@/lib/plan-period";
 import { prisma } from "@/lib/prisma";
 import { serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
 
@@ -24,6 +25,7 @@ export const operationalRenewalSelect = {
     clientId: true, status: true, hostingRenewalDate: true, domainRenewalDate: true,
   } },
   subscription: { select: {
+    ...planPeriodSelect,
     clientId: true, status: true, startsAt: true, renewsAt: true, endsAt: true,
   } },
 } satisfies Prisma.RenewalSelect;
@@ -40,6 +42,7 @@ export function isCurrentCycle(renewal: Renewal, today: string, includeEndedPlan
   if (subscription) {
     if (subscription.clientId !== clientId || due < serviceDay(subscription.startsAt)) return false;
     if (subscription.endsAt && due > serviceDay(subscription.endsAt)) return false;
+    if (planPeriodPayment(renewal)) return false;
     // A historic installment remains payable in the client file after a contract
     // expires. It must not reappear in the active reminders or directory.
     if (subscriptionTermEnded(subscription.endsAt, today)) {

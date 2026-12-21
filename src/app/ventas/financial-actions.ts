@@ -8,6 +8,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { refreshClientMail } from "@/lib/client-mail";
 import { prisma } from "@/lib/prisma";
 import { grossFromNet } from "@/lib/monthly-financials";
+import { linkedSaleDocuments } from "@/app/pagos/linked-sales";
 import { chargeBalances, balanceFields } from "../cobros/balance";
 import { sendDocumentEmail } from "./document-email";
 import { checkInvoiceNumber } from "./check-invoice-number";
@@ -279,6 +280,12 @@ async function claimReceipt(
 
   if (payment.sale.status !== "ACTIVE") throw new Error("No se puede enviar un recibo de una venta anulada.");
   const receipt = payment.receipt;
+  if (!receipt && payment.reference?.startsWith("payment:")) {
+    const links = await linkedSaleDocuments(tx, { salePaymentIds: [salePaymentId] });
+    if (links.get(salePaymentId)?.paymentReceipt != null) {
+      throw new Error("El comprobante ya está guardado en Pagos. Abre el pago vinculado para reenviarlo.");
+    }
+  }
   if (receipt?.emailStatus === "PENDING" && receipt.lastAttemptAt &&
     Date.now() - receipt.lastAttemptAt.getTime() < SALE_INVOICE_ATTEMPT_WINDOW) {
     throw new Error("El recibo ya se está enviando.");
@@ -384,6 +391,7 @@ export async function sendSalePaymentReceipt(
     return { ok: false, message: errorMessage(error) };
   } finally {
     revalidatePath("/ventas");
+    revalidatePath("/pagos");
   }
 }
 
@@ -489,6 +497,11 @@ async function createInvoice(salePaymentId: string, formData: FormData) {
   });
 
   const invoice = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "SalePayment" WHERE id = ${salePaymentId} FOR UPDATE`;
+    const links = await linkedSaleDocuments(tx, { salePaymentIds: [salePaymentId] });
+    if (links.get(salePaymentId)?.paymentInvoice) {
+      throw new Error("La factura ya está guardada en Pagos. Abre el pago vinculado para reenviarla.");
+    }
     await checkInvoiceNumber(tx, invoiceNumber);
     return tx.salePaymentInvoice.create({
       select: saleInvoiceSummarySelect,
@@ -575,6 +588,7 @@ async function deliverInvoice(
     invoiceErrorMessage(error);
   } finally {
     refreshClientMail(clientId);
+    revalidatePath("/pagos");
   }
 }
 

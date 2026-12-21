@@ -1,3 +1,4 @@
+import { recurringKind } from "@/lib/monthly-financials";
 import { collectionFields, reviewOpenCharges } from "@/lib/payment-review";
 import { getQuotationBalances } from "@/lib/quotation-balances";
 import Link from "next/link";
@@ -7,6 +8,7 @@ import { serviceDay } from "@/lib/subscription-renewals";
 import RecordSearch, { searchKey } from "./RecordSearch";
 import FlowPaymentButton from "./FlowPaymentButton";
 import PaymentEmailManager from "./PaymentEmailManager";
+import { linkedSaleDocuments } from "./linked-sales";
 import PaymentForm, { CancelPaymentForm } from "./PaymentForm";
 import styles from "./pagos.module.css";
 
@@ -237,15 +239,21 @@ export default async function PaymentsPage({
   });
 
   const actual = records.filter(row => !isTestPayment(row.notes));
-  const [balances, review] = await Promise.all([getQuotationBalances(prisma, actual), reviewOpenCharges(actual)]);
+  const [balances, review, documentLinks] = await Promise.all([
+    getQuotationBalances(prisma, actual),
+    reviewOpenCharges(actual),
+    linkedSaleDocuments(prisma, { paymentIds: actual.filter(row => row.status === "PAID").map(row => row.id) }),
+  ]);
   const payments = records.flatMap((payment) => {
     if (month && !serviceDay(payment.paidAt ?? payment.dueDate ?? payment.createdAt).startsWith(month)) return [];
+    const documentSale = documentLinks.get(payment.id);
     if (term && !searchKey([
       payment.client.rut, payment.invoice?.recipientEmail, payment.receipt?.recipientEmail,
       payment.receipt?.paymentReference, payment.invoice?.fileName, payment.reference,
       payment.client.businessName, payment.client.tradeName, payment.client.email, payment.description,
       payment.subscription?.plan.name, payment.invoice?.invoiceNumber, payment.receipt?.number,
-      payment.flowOrders[0]?.flowOrder,
+      payment.flowOrders[0]?.flowOrder, documentSale?.saleInvoice, documentSale?.saleReceipt,
+      documentSale && `Venta #${documentSale.number}`,
     ].join(" ")).includes(term)) return [];
     const linked = balances.get(payment.id);
     const pending = payment.status === "PENDING" || payment.status === "OVERDUE";
@@ -262,7 +270,7 @@ export default async function PaymentsPage({
     const staleLink = linked && open && (Number(payment.amount) !== linked.remaining ||
       payment.flowOrders.some(order => order.status === "PENDING" && Number(order.amount) !== linked.remaining));
     return [{
-      ...payment, amount, status, open, linked, reserved, staleLink, closedFromSale, reason,
+      ...payment, amount, status, open, linked, documentSale, reserved, staleLink, closedFromSale, reason,
       group: isTestPayment(payment.notes) ? "pruebas" : reason ? "revision" : paymentGroups[status],
     }];
   });
@@ -272,7 +280,8 @@ export default async function PaymentsPage({
     if (filter === "abiertos") return realPayments.filter(row => row.open);
     if (filter === "documentos") {
       return realPayments.filter(row => row.status === "PAID" &&
-        [row.invoice, row.receipt].some(document => document && document.emailStatus !== "SENT"));
+        [row.invoice?.emailStatus, row.receipt?.emailStatus, row.documentSale?.saleInvoiceStatus,
+          row.documentSale?.saleReceiptStatus].some(status => status && status !== "SENT"));
     }
     return payments.filter(row => row.group === filter);
   }
@@ -334,6 +343,11 @@ export default async function PaymentsPage({
         </div>
       </header>
 
+      {resolvedSearchParams.resultado === "revisar-abono" && (
+        <div role="alert" className={styles.noticeMessage}>
+          Los abonos de Ventas cambiaron. Abre Registrar pago para elegir el abono correcto o confirmar que es un ingreso distinto.
+        </div>
+      )}
       {resolvedSearchParams.resultado === "revisar-vigencia" && (
         <div className={styles.noticeMessage} role="status">Revisa el estado y el importe del cobro en Renovaciones o en la ficha del cliente antes de continuar.</div>
       )}
@@ -873,6 +887,12 @@ export default async function PaymentsPage({
                           {payment.invoice && <span className={styles.secondaryText}>
                             Factura N.º {payment.invoice.invoiceNumber} · {documentStatus(payment.invoice.emailStatus)}
                           </span>}
+                          {payment.documentSale?.saleReceiptStatus && <span className={styles.secondaryText}>
+                            Recibo N.º {payment.documentSale.saleReceipt} en Ventas · {documentStatus(payment.documentSale.saleReceiptStatus)}
+                          </span>}
+                          {payment.documentSale?.saleInvoiceStatus && <span className={styles.secondaryText}>
+                            Factura N.º {payment.documentSale.saleInvoice} en Ventas · {documentStatus(payment.documentSale.saleInvoiceStatus)}
+                          </span>}
                           {latestFlowOrder && (
                             <span
                               className={
@@ -946,7 +966,7 @@ export default async function PaymentsPage({
                               styles.actions
                             }
                           >
-                            {payment.linked && (
+                            {payment.linked && payment.linked.saleId !== payment.documentSale?.saleId && (
                               <Link className={styles.viewButton}
                                 href={`/ventas?periodo=${payment.linked.period}#venta-${payment.linked.saleId}`}>
                                 {payment.closedFromSale ? "Ver conciliación en Ventas" : "Ver venta"}
@@ -989,6 +1009,7 @@ export default async function PaymentsPage({
                               <PaymentForm
                                 version={payment.updatedAt.toISOString()}
                                 allowsPartial={Boolean(payment.linked)}
+                                matchService={Boolean(recurringKind(payment))}
                                 pendingFlow={latestFlowOrder?.status === "PENDING"}
                                 renewalId={payment.reference?.startsWith("renewal:") ? payment.reference.slice("renewal:".length) : null}
                                 recipient={payment.client.email}
@@ -1017,17 +1038,16 @@ export default async function PaymentsPage({
                               />
                             )}
 
-                            {payment.reference?.startsWith("sale:") && payment.dueDate && (
+                            {payment.documentSale && (
                               <Link className={styles.viewButton}
-                                href={`/ventas?periodo=${payment.dueDate.toISOString().slice(0, 7)}#venta-${payment.reference.slice(5)}`}>
-                                Documentos en Ventas
+                                href={`/ventas?periodo=${payment.documentSale.period}#venta-${payment.documentSale.saleId}`}>
+                                Documentos en venta #{payment.documentSale.number}
                               </Link>
                             )}
-                            {payment.status ===
-                              "PAID" &&
-                              !payment.reference?.startsWith("sale:") &&
+                            {payment.status === "PAID" && (!payment.documentSale || payment.receipt || payment.invoice) &&
                               !payment.closedFromSale && !isTest && (
                               <PaymentEmailManager
+                                existingOnly={Boolean(payment.documentSale)}
                                 amount={Number(
                                   payment.amount,
                                 )}

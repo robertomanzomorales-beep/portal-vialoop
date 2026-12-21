@@ -19,6 +19,7 @@ type EmailStatus = "PENDING" | "SENT" | "FAILED";
 
 export type SalePaymentItem = {
   id: string;
+  linkedPayment?: { paymentId: string; paymentReceipt: number | null; paymentInvoice: string | null };
   amount: number;
   formattedAmount: string;
   paidAt: string;
@@ -682,6 +683,10 @@ function InvoiceForm({
   );
 }
 
+function paymentPath(id: string) {
+  return `/pagos?filtro=pagados&cobro=${id}#pago-${id}`;
+}
+
 export default function SalePaymentManager({
   sale,
   onClose,
@@ -764,15 +769,15 @@ export default function SalePaymentManager({
                     </strong>
                     <span>
                       {payment.displayDate} · {payment.methodLabel}
-                      {payment.reference.startsWith("payment:") ? (
+                      {payment.linkedPayment ? (
                         <Link
                           className={styles.textButton}
-                          href={`/pagos?filtro=pagados&cobro=${payment.reference.slice(8)}#pago-${payment.reference.slice(8)}`}
+                          href={paymentPath(payment.linkedPayment.paymentId)}
                           prefetch={false}
                         >
                           {" · Ver pago vinculado"}
                         </Link>
-                      ) : payment.reference ? ` · Operación ${payment.reference}` : null}
+                      ) : payment.reference && !payment.reference.startsWith("payment:") ? ` · Operación ${payment.reference}` : null}
                     </span>
                   </div>
                 </header>
@@ -782,7 +787,12 @@ export default function SalePaymentManager({
                     Recibo de pago
                     {payment.receipt && <EmailStatusBadge status={payment.receipt.emailStatus} />}
                   </summary>
-                  <ReceiptForm payment={payment} sale={sale} />
+                  {!payment.receipt && payment.linkedPayment?.paymentReceipt != null ? (
+                    <Link className={styles.textButton}
+                      href={paymentPath(payment.linkedPayment.paymentId)}>
+                      Ver comprobante N.º {payment.linkedPayment.paymentReceipt} en Pagos
+                    </Link>
+                  ) : <ReceiptForm payment={payment} sale={sale} />}
                 </details>
 
                 <details className={styles.documentDisclosure}>
@@ -795,7 +805,12 @@ export default function SalePaymentManager({
                       />
                     )}
                   </summary>
-                  <InvoiceForm payment={payment} sale={sale} />
+                  {!payment.invoice && payment.linkedPayment?.paymentInvoice ? (
+                    <Link className={styles.textButton}
+                      href={paymentPath(payment.linkedPayment.paymentId)}>
+                      Ver factura N.º {payment.linkedPayment.paymentInvoice} en Pagos
+                    </Link>
+                  ) : <InvoiceForm payment={payment} sale={sale} />}
                 </details>
               </article>
             ))

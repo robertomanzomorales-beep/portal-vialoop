@@ -3,17 +3,10 @@ import "server-only";
 import type { Prisma, Subscription } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { salePaymentForRenewalWhere } from "@/lib/renewal-lifecycle";
+import { serviceDay } from "@/lib/renewal-calendar";
+import { planPeriodPayment, planPeriodSelect } from "@/lib/plan-period";
 
-const chileDate = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/Santiago",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
-
-export function serviceDay(value: Date) {
-  return chileDate.format(value);
-}
+export { serviceDay };
 
 export function subscriptionTermEnded(endsAt: Date | null | undefined, today: string) {
   return Boolean(endsAt && serviceDay(endsAt) < today);
@@ -107,7 +100,17 @@ export async function syncSubscriptionCycle(
     if (recover) return null;
     throw new CycleConflict("fuera-de-vigencia");
   }
-  if (recover && due < today) return null;
+  if (recover) {
+    if (due < today) return null;
+    const payments = await tx.payment.findMany({
+      ...planPeriodSelect.payments,
+      where: { ...planPeriodSelect.payments.where, subscriptionId },
+    });
+    if (planPeriodPayment({
+      subscriptionId, clientId: subscription.clientId, dueDate,
+      subscription: { billingCycle: subscription.billingCycle, payments },
+    }, { includeUnsettled: true })) return null;
+  }
 
   const current = await tx.renewal.findMany({
     where: { subscriptionId, type: "SUBSCRIPTION" },

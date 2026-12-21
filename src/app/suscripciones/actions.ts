@@ -873,7 +873,7 @@ export async function linkPreviousSales(id: string, form: FormData) {
     }
     redirect(`${path}?error=conciliacion#pagos`);
   }
-  for (const url of ["/", "/ventas", "/pagos", "/suscripciones", "/clientes", `/clientes/${clientId}`, path]) {
+  for (const url of ["/", "/ventas", "/pagos", "/suscripciones", "/renovaciones", "/clientes", `/clientes/${clientId}`, path]) {
     revalidatePath(url);
   }
   redirect(`${path}?resultado=${close ? "finalizado" : "vinculadas"}#pagos`);

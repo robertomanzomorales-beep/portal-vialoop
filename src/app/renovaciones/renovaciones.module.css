@@ -844,3 +844,19 @@
   .modalFooter { flex-wrap: wrap; }
   .modalFooter button { flex: 1 1 auto; }
 }
+
+.paymentMatch {
+  min-width: 0;
+  padding: 14px;
+  background: var(--portal-background, var(--portal-surface));
+  border-left: 3px solid var(--portal-accent);
+  border-radius: 4px;
+}
+
+.paymentMatch small {
+  display: block;
+  margin-top: 8px;
+  color: var(--portal-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}

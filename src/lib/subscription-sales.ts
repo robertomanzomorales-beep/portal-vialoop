@@ -3,7 +3,9 @@ import "server-only";
 import type { Prisma, Subscription } from "@/generated/prisma/client";
 import { grossFromNet } from "@/lib/monthly-financials";
 import { InvalidRenewalPayment, linkSalePayment, salePaymentDate, salePaymentForRenewalWhere } from "@/lib/renewal-lifecycle";
-import { serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
+import { planPeriodPayment, planPeriodSelect } from "@/lib/plan-period";
+import { advanceCycle, serviceDay } from "@/lib/renewal-calendar";
+import { subscriptionTermEnded, syncSubscriptionCycle } from "@/lib/subscription-renewals";
 
 function saleDay(date: Date) {
   return date.toISOString().slice(0, 10);
@@ -18,14 +20,9 @@ export async function subscriptionSales(db: Prisma.TransactionClient, plan: Subs
   const netAmount = Number(plan.agreedPrice);
   const paidThrough = new Date(today);
   const payments = await db.payment.findMany({
-    where: {
-      clientId: plan.clientId,
-      subscriptionId: plan.id,
-      status: { not: "CANCELLED" },
-      OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
-    },
-    select: { id: true, amount: true, paidAt: true, dueDate: true, description: true, status: true },
-    orderBy: { paidAt: "desc" },
+    ...planPeriodSelect.payments,
+    where: { ...planPeriodSelect.payments.where, clientId: plan.clientId, subscriptionId: plan.id },
+    select: { ...planPeriodSelect.payments.select, description: true },
   });
   const cycles = await db.renewal.findMany({
     where: { clientId: plan.clientId, subscriptionId: plan.id, status: { not: "CANCELLED" } },
@@ -35,7 +32,7 @@ export async function subscriptionSales(db: Prisma.TransactionClient, plan: Subs
   const canClose = plan.status === "ACTIVE" && subscriptionTermEnded(plan.endsAt, today)
     && !payments.some(payment => payment.status === "PENDING" || payment.status === "OVERDUE");
   if (plan.billingCycle !== "MONTHLY" || netAmount <= 0) {
-    return { paid, canClose, candidates: [] };
+    return { paid, payments, canClose, candidates: [] };
   }
 
   const occupied = new Set(cycles.map(row => serviceDay(row.dueDate).slice(0, 7)));
@@ -67,7 +64,7 @@ export async function subscriptionSales(db: Prisma.TransactionClient, plan: Subs
     const version = [row.id, row.updatedAt.getTime(), row.sale.updatedAt.getTime(), excess].join(":");
     return [{ ...row, month, version, excess }];
   });
-  return { paid, candidates, canClose };
+  return { paid, payments, candidates, canClose };
 }
 
 export async function reconcilePlanSales(
@@ -79,11 +76,14 @@ export async function reconcilePlanSales(
   close: boolean,
 ) {
   await tx.$queryRaw`SELECT id FROM "Subscription" WHERE id = ${id} FOR UPDATE`;
-  const plan = await tx.subscription.findUnique({ where: { id } });
+  const plan = await tx.subscription.findUnique({
+    where: { id },
+    include: { client: { select: { status: true } }, project: { select: { status: true } } },
+  });
   if (!plan || plan.updatedAt.toISOString() !== version || (!selected.length && !close)) {
     throw new InvalidRenewalPayment();
   }
-  const { candidates, canClose } = await subscriptionSales(tx, plan);
+  const { candidates, canClose, paid, payments } = await subscriptionSales(tx, plan);
   const rows = candidates.filter(row => selected.includes(row.version));
   const months = new Set(rows.map(row => row.month));
   if (rows.length !== selected.length || months.size !== selected.length) throw new InvalidRenewalPayment();
@@ -108,14 +108,48 @@ export async function reconcilePlanSales(
     });
     await linkSalePayment(tx, row, payment.id, plan.clientId, amount);
   }
+  // Only advance an explicitly scheduled installment selected by the operator.
+  // Linking unrelated history must not restart a finished or unscheduled plan.
   const covered = plan.renewsAt && months.has(serviceDay(plan.renewsAt).slice(0, 7));
+  let renewsAt = close || covered ? null : plan.renewsAt;
+  let schedule = false;
+  if (plan.renewsAt && covered && !close && plan.status === "ACTIVE" &&
+      plan.client.status === "ACTIVE" && !subscriptionTermEnded(plan.endsAt, serviceDay(new Date())) &&
+      plan.project?.status !== "SUSPENDED" && plan.project?.status !== "FINISHED") {
+    for (const payment of paid) {
+      if (payment.dueDate) months.add(serviceDay(payment.dueDate).slice(0, 7));
+    }
+    let next = advanceCycle(plan.renewsAt, plan.billingCycle);
+    while (months.has(serviceDay(next).slice(0, 7))) {
+      next = advanceCycle(next, plan.billingCycle, plan.renewsAt);
+    }
+
+    const existing = await tx.renewal.findFirst({
+      where: { subscriptionId: id, type: "SUBSCRIPTION", dueDate: { gte: plan.renewsAt } },
+      orderBy: { dueDate: "asc" },
+      select: { dueDate: true, status: true },
+    });
+    // Respect manually scheduled dates and avoid a second bill for a legacy charge.
+    const charge = planPeriodPayment({
+      subscriptionId: id, clientId: plan.clientId, dueDate: next,
+      subscription: { billingCycle: plan.billingCycle, payments },
+    }, { includeUnsettled: true });
+    const due = existing?.dueDate ?? charge?.dueDate ?? next;
+    const stopped = existing && ["CANCELLED", "PAID", "RENEWED"].includes(existing.status);
+    if (!stopped && !subscriptionTermEnded(plan.endsAt, serviceDay(due))) {
+      renewsAt = due;
+      schedule = !existing && !charge;
+    }
+  }
   await tx.subscription.update({
     where: { id },
     data: {
       status: close ? "EXPIRED" : plan.status,
-      renewsAt: close || covered ? null : plan.renewsAt,
+      renewsAt,
+      requestsUsed: schedule ? 0 : undefined,
     },
   });
+  if (schedule) await syncSubscriptionCycle(tx, id, { userId });
   await tx.activityLog.create({
     data: {
       clientId: plan.clientId, userId, projectId: plan.projectId, entityId: id, entityType: "Subscription",
@@ -124,6 +158,8 @@ export async function reconcilePlanSales(
       metadata: {
         closed: close,
         previousDue: plan.renewsAt?.toISOString() ?? null,
+        nextDue: renewsAt?.toISOString() ?? null,
+        scheduled: schedule,
         sales: rows.map(row => ({ saleId: row.saleId, saleNumber: row.sale.number, salePaymentId: row.id })),
       },
     },

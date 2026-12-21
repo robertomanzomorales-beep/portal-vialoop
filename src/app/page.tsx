@@ -272,6 +272,9 @@ export default async function Home() {
               <div><dt>Ventas directas</dt><dd>{formatCurrency(summary.manualSalesNet)}</dd></div>
               <div><dt>Hosting</dt><dd>{formatCurrency(summary.hostingSalesNet)}</dd></div>
               <div><dt>Planes</dt><dd>{formatCurrency(summary.subscriptionSalesNet)}</dd></div>
+              {summary.otherRenewalsNet > 0 && (
+                <div><dt>Otras renovaciones</dt><dd>{formatCurrency(summary.otherRenewalsNet)}</dd></div>
+              )}
               <div><dt>Venta neta</dt><dd>{formatCurrency(summary.netSales)}</dd></div>
             </dl>
             <dl>

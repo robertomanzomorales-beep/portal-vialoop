@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { checkInvoiceNumber } from "@/app/ventas/check-invoice-number";
+import { linkedSaleDocuments } from "./linked-sales";
 import { sendDocumentEmail } from "@/app/ventas/document-email";
 import { SALE_INVOICE_ATTEMPT_WINDOW, MAX_INVOICE_BYTES } from "@/app/ventas/invoice-summary";
 import { serviceDay } from "@/lib/subscription-renewals";
@@ -16,7 +17,12 @@ import { getQuotationBalances } from "@/lib/quotation-balances";
 import { synchronizeQuotationPaymentToSale, updateQuotationFromSale } from "@/lib/quotation-sales";
 import { collectionFields, reviewOpenCharges } from "@/lib/payment-review";
 import { requireUser } from "@/lib/auth";
-import { lockRenewal, settleRenewal, settleRenewalInTransaction } from "@/lib/renewal-lifecycle";
+import {
+  InvalidRenewalPayment, linkSalePayment, lockRenewal, resolveSalePayment, salePaymentDate,
+  settleRenewal, settleRenewalInTransaction,
+} from "@/lib/renewal-lifecycle";
+import { findPlanPeriodPayment } from "@/lib/plan-period";
+import { recurringKind } from "@/lib/monthly-financials";
 import { sendQueuedConfirmation } from "@/lib/renewal-confirmation-email";
 
 type PaymentMethodValue =
@@ -396,9 +402,15 @@ async function reserveDocument(
         status: true, notes: true, reference: true,
       },
     });
-    if (!payment || payment.status !== "PAID" || payment.notes?.includes("[PRUEBA]") ||
-        payment.reference?.startsWith("sale:")) {
+    if (!payment || payment.status !== "PAID" || payment.notes?.includes("[PRUEBA]")) {
       throw new DocumentError("El documento requiere un pago confirmado de este módulo.");
+    }
+    // Una versión existente permite reenviar los documentos históricos de Pagos.
+    // validateVersion comprueba el documento original antes de actualizarlo.
+    if (!version) {
+      const links = await linkedSaleDocuments(tx, { paymentIds: [paymentId] });
+      const sale = links.get(paymentId);
+      if (sale) throw new DocumentError(`Gestiona los documentos de este abono en la venta N.º ${sale.number}.`);
     }
     const attempt = {
       emailStatus: "PENDING" as const,
@@ -534,6 +546,7 @@ export async function sendPaymentDocument(
     return { ok: false, message: "El documento está guardado. Consulta el historial del cliente antes de repetir el envío." };
   } finally {
     revalidatePath("/pagos");
+    revalidatePath("/ventas");
     revalidatePath("/hosting/correos");
     revalidatePath(`/clientes/${clientId}`);
   }
@@ -725,9 +738,10 @@ export async function markPaymentAsPaid(
       await lockRenewal(transaction, renewalId);
       const cycle = await transaction.renewal.findFirst({
         where: { id: renewalId, clientId: payment.clientId, status: { in: ["UPCOMING", "NOTIFIED", "EXPIRED"] } },
-        select: { amount: true },
+        select: { id: true, clientId: true, subscriptionId: true, dueDate: true, amount: true },
       });
-      if (!cycle || (Number(cycle.amount) > 0 && Number(cycle.amount) !== paidAmount)) {
+      if (!cycle || (Number(cycle.amount) > 0 && Number(cycle.amount) !== paidAmount) ||
+          await findPlanPeriodPayment(transaction, cycle, payment.id)) {
         return { result: "revisar-vigencia" };
       }
       const otherCharge = await transaction.payment.findFirst({
@@ -740,7 +754,22 @@ export async function markPaymentAsPaid(
         select: { id: true },
       });
       if (otherCharge) return { result: "cobro-modificado" };
+    } else if (payment.subscriptionId && !isTest && !payment.reference?.startsWith("quotation:")) {
+      await transaction.$queryRaw`SELECT id FROM "Subscription" WHERE id = ${payment.subscriptionId} FOR UPDATE`;
+      const period = { clientId: payment.clientId, subscriptionId: payment.subscriptionId, dueDate: payment.dueDate };
+      if (await findPlanPeriodPayment(transaction, period, payment.id)) return { result: "revisar-vigencia" };
     }
+
+    const servicePayment = !isTest && (renewalId || recurringKind(payment));
+    const deposit = servicePayment
+      ? await resolveSalePayment(transaction, payment.clientId, paidAmount, {
+          salePaymentId: getOptionalString(formData, "salePaymentId") ?? undefined,
+          salePaymentVersion: getOptionalString(formData, "salePaymentVersion") ?? undefined,
+          separatePayment: formData.get("separatePayment") === "yes",
+        })
+      : null;
+    const postedAt = deposit ? salePaymentDate(deposit) : paidAt;
+    if (serviceDay(postedAt) > serviceDay(new Date())) return { result: "fecha-invalida" };
     const changed = await transaction.payment.updateMany({
       where: {
         id: payment.id,
@@ -752,13 +781,19 @@ export async function markPaymentAsPaid(
       data: {
         status: "PAID",
         amount: paidAmount,
-        paidAt,
-        method: paymentMethod,
-        notes: paymentNotes,
+        paidAt: postedAt,
+        method: deposit?.method ?? paymentMethod,
+        notes: deposit
+          ? appendNote(payment.notes, `Abono de Ventas vinculado el ${formatDate(postedAt)}. ${getPaymentMethodLabel(deposit.method)}.`)
+          : paymentNotes,
       },
     });
     if (!changed.count) return { result: "cobro-modificado" };
     if (isTest) return { result: "pagado-prueba" };
+
+    if (deposit) {
+      await linkSalePayment(transaction, deposit, payment.id, payment.clientId, paidAmount);
+    }
 
     if (payment.reference?.startsWith("quotation:")) {
       await synchronizeQuotationPaymentToSale(transaction, {
@@ -778,7 +813,7 @@ export async function markPaymentAsPaid(
       paymentClientId: payment.clientId,
       userId: user.id,
       paidAmount,
-      settledAt: paidAt,
+      settledAt: postedAt,
       createNextRenewal,
       confirmation: getBoolean(formData, "sendConfirmation") ? "automatic" : undefined,
     });
@@ -791,6 +826,9 @@ export async function markPaymentAsPaid(
           : "pagado-renovacion-existente",
       confirmationId: settlement.confirmationId,
     };
+  }).catch(error => {
+    if (error instanceof InvalidRenewalPayment) redirect(`/pagos?resultado=revisar-abono&cobro=${paymentId}`);
+    throw error;
   });
 
   const delivery = outcome.confirmationId ? await sendQueuedConfirmation(outcome.confirmationId) : null;

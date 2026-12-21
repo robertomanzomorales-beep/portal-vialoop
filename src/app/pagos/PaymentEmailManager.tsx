@@ -48,6 +48,7 @@ type InvoiceData = {
 
 type Props = {
   paymentId: string;
+  existingOnly?: boolean;
   clientName: string;
   clientEmail:
     | string
@@ -110,6 +111,7 @@ function Status({
 
 export default function PaymentEmailManager({
   paymentId,
+  existingOnly = false,
   clientName,
   clientEmail,
   description,
@@ -127,6 +129,8 @@ export default function PaymentEmailManager({
   const [documentType, setDocumentType] = useState<"invoice" | "receipt" | null>(null);
   const [sending, setSending] = useState<"invoice" | "receipt" | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const showInvoice = !existingOnly || Boolean(invoice);
+  const showReceipt = !existingOnly || Boolean(receipt);
 
   async function submit(kind: "receipt" | "invoice", event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -155,9 +159,9 @@ export default function PaymentEmailManager({
   return (
     <>
       <button type="button" className={styles.emailManagerToggle} onClick={() => {
-        setDocumentType(invoice && invoice.emailStatus !== "SENT" ? "invoice" : "receipt");
+        setDocumentType(!showReceipt || (invoice && invoice.emailStatus !== "SENT") ? "invoice" : "receipt");
         dialog.current?.showModal();
-      }}>Comprobante y factura</button>
+      }}>{showReceipt && showInvoice ? "Comprobante y factura" : showReceipt ? "Ver comprobante" : "Ver factura"}</button>
       <dialog
         ref={dialog}
         aria-label={`Documentos de ${clientName}`}
@@ -169,7 +173,7 @@ export default function PaymentEmailManager({
         <div className={styles.mailHeader}>
           <strong>{clientName}</strong>
           <button className={styles.viewButton} type="button" disabled={Boolean(sending)} onClick={() => dialog.current?.close()}>Cerrar</button>
-          <div className={styles.documentChoices}>
+          {showReceipt && showInvoice && <div className={styles.documentChoices}>
             <button
               type="button"
               aria-pressed={documentType === "receipt"}
@@ -182,13 +186,13 @@ export default function PaymentEmailManager({
               disabled={Boolean(sending)}
               onClick={() => { setDocumentType("invoice"); setFeedback(null); dialog.current?.scrollTo(0, 0); }}
             >Factura</button>
-          </div>
+          </div>}
           <div role="status">
             {sending && "Enviando correo…"}
             {feedback && <span className={feedback.ok ? styles.emailSent : styles.emailError}>{feedback.message}</span>}
           </div>
         </div>
-        <section hidden={documentType !== "receipt"} className={styles.emailCard}>
+        {showReceipt && <section hidden={documentType !== "receipt"} className={styles.emailCard}>
           <header
             className={
               styles.emailCardHeader
@@ -465,9 +469,9 @@ export default function PaymentEmailManager({
               </button>
             </form>
           )}
-        </section>
+        </section>}
 
-        <section hidden={documentType !== "invoice"} className={styles.emailCard}>
+        {showInvoice && <section hidden={documentType !== "invoice"} className={styles.emailCard}>
           <header
             className={
               styles.emailCardHeader
@@ -703,7 +707,7 @@ export default function PaymentEmailManager({
               </div>
             </form>
           )}
-        </section>
+        </section>}
         </>}
       </dialog>
     </>

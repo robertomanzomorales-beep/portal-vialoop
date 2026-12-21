@@ -90,6 +90,7 @@ export default function MonthCloseControl({
         </div>
       </div>
       <p className={styles.closeDetail}>
+        {summary.otherRenewalsNet > 0 && `Otras renovaciones netas ${currency(summary.otherRenewalsNet)} · `}
         {summary.paidExpenseCount} {summary.paidExpenseCount === 1 ? "gasto pagado" : "gastos pagados"} ·
         Gastos netos {currency(summary.operatingExpenseNet)} · Margen {summary.operatingMargin.toFixed(1).replace(".", ",")}%
       </p>

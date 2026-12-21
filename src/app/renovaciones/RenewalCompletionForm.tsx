@@ -5,7 +5,8 @@ import {
   useState,
 } from "react";
 import { useFormStatus } from "react-dom";
-import { confirmRenewalAsPaid, findRenewalSalePayments } from "./actions";
+import { confirmRenewalAsPaid } from "./actions";
+import { useSaleMatch } from "./useSaleMatch";
 import styles from "./renovaciones.module.css";
 
 type Props = {
@@ -16,7 +17,7 @@ type Props = {
   description: string;
   domain: string;
   amount: string;
-  amountCLP?: number;
+  amountCLP: number;
   recordOnly?: boolean;
   returnTo?: string;
 };
@@ -74,27 +75,14 @@ export default function RenewalCompletionForm({
     !recordOnly && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient),
   );
   const [confirmationRecipient, setConfirmationRecipient] = useState(recipient);
-  const [matches, setMatches] = useState<Awaited<ReturnType<typeof findRenewalSalePayments>>>([]);
-  const [paymentChoice, setPaymentChoice] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [failedLookup, setFailedLookup] = useState(false);
-  const needsAmount = amountCLP == null ? !/[1-9]/.test(amount) : amountCLP <= 0;
-  const linkedPayment = paymentChoice !== "" && paymentChoice !== "new";
+  const [enteredAmount, setEnteredAmount] = useState(0);
+  const needsAmount = !amountCLP || amountCLP <= 0;
+  const match = useSaleMatch({ renewalId, amount: needsAmount ? enteredAmount : amountCLP, enabled: open });
 
-  async function openPayment() {
-    setPaymentChoice("");
-    setMatches([]);
+  function openPayment() {
+    match.reset();
+    setEnteredAmount(0);
     setOpen(true);
-    setFailedLookup(false);
-    if (needsAmount) return;
-    setLoading(true);
-    try {
-      setMatches(await findRenewalSalePayments(renewalId));
-    } catch {
-      setFailedLookup(true);
-    } finally {
-      setLoading(false);
-    }
   }
 
   const action = confirmRenewalAsPaid.bind(
@@ -206,44 +194,20 @@ export default function RenewalCompletionForm({
                 <input name="returnTo" type="hidden" value={returnTo} />
               ) : null}
 
+              {!needsAmount && <input name="amount" type="hidden" value={amountCLP} />}
               {needsAmount && (
                 <label className={styles.field}>
                   <span>Total pagado con IVA (CLP)</span>
-                  <input name="amount" type="number" min="1" max="9999999999" step="1" required />
+                  <input name="amount" type="number" min="1" max="9999999999" step="1" required
+                    onChange={event => {
+                      match.reset();
+                      setEnteredAmount(event.target.valueAsNumber);
+                    }}
+                  />
                 </label>
               )}
-              {loading && <p role="status">Buscando pagos en Ventas…</p>}
-              {failedLookup && (
-                <p className={styles.noticeMessage}>
-                  No pudimos comprobar los pagos anteriores.
-                  <button type="button" className={styles.viewButton} onClick={openPayment}>Reintentar</button>
-                </p>
-              )}
-              {matches.length > 0 && (
-                <label className={styles.field}>
-                  <span>Hay pagos de este cliente por el mismo monto</span>
-                  <select
-                    required
-                    value={paymentChoice}
-                    onChange={event => setPaymentChoice(event.target.value)}
-                  >
-                    <option value="">Selecciona un pago existente o registra uno nuevo</option>
-                    <option value="new">Es un pago nuevo</option>
-                    {matches.map(match => (
-                      <option key={match.id} value={match.id}>{match.label}</option>
-                    ))}
-                  </select>
-                  {linkedPayment && (
-                    <small>Se usarán la fecha y el medio de pago de esa venta. El ingreso se contará una sola vez.</small>
-                  )}
-                </label>
-              )}
-              {linkedPayment ? (
-                <>
-                  <input name="salePaymentId" type="hidden" value={paymentChoice} />
-                  <input name="paidAt" type="hidden" value={chileToday()} />
-                </>
-              ) : (
+              {match.control}
+              {!match.linked && (
                 <div className={styles.completionGrid}>
                   <label className={styles.field}>
                     <span>Fecha real del pago</span>
@@ -364,7 +328,7 @@ export default function RenewalCompletionForm({
                 </button>
                 <SubmitButton
                   canSubmit={
-                    !loading && !failedLookup &&
+                    !match.blocked &&
                     (!sendConfirmation || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(confirmationRecipient.trim()))
                   }
                   sendConfirmation={sendConfirmation}

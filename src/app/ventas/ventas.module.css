@@ -83,6 +83,23 @@
   font-size: var(--portal-font-label);
 }
 
+.filteredTotals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 22px;
+  padding: 0 20px 14px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.filteredTotals strong {
+  margin-inline-start: 4px;
+  color: var(--portal-text);
+  font-weight: var(--portal-weight-heading);
+}
+
 .historyTools input {
   flex: 1 1 230px;
   min-width: 0;
@@ -1399,6 +1416,17 @@
   .historyTools {
     padding: 0 14px 12px;
     gap: 6px 10px;
+  }
+
+  .filteredTotals {
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 14px 12px;
+  }
+
+  .filteredTotals strong {
+    display: block;
+    margin: 2px 0 0;
   }
 
   .historyTools input {

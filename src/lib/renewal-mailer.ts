@@ -5,6 +5,7 @@ import { createFlowPayment } from "@/lib/flow";
 import { sendEmail } from "@/lib/mail";
 import { protectMailText } from "@/lib/mail-archive";
 import { isCurrentCycle, operationalRenewalSelect, operationalRenewalWhere } from "@/lib/operational-renewals";
+import { planPeriodPayment } from "@/lib/plan-period";
 import { validConfirmationRecipient } from "@/lib/renewal-confirmation-email";
 import { lockRenewal } from "@/lib/renewal-lifecycle";
 import { possibleManualPayment, serviceDay } from "@/lib/subscription-renewals";
@@ -27,14 +28,7 @@ const renewalInclude = {
   project: { select: { ...operationalRenewalSelect.project.select, domain: true, name: true } },
   subscription: { select: {
     ...operationalRenewalSelect.subscription.select,
-    billingCycle: true, plan: { select: { name: true } },
-    payments: {
-      where: {
-        status: { not: "CANCELLED" },
-        OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
-      },
-      select: { clientId: true, reference: true, dueDate: true, paidAt: true },
-    },
+    plan: { select: { name: true } },
   } },
   notifications: { select: { type: true, sentOn: true } },
 } satisfies Prisma.RenewalInclude;
@@ -376,19 +370,11 @@ function scheduledReminder(renewal: RenewalCandidate, today: Date): ReminderType
   if (days > 30) return null;
   const subscription = renewal.subscription;
   if (subscription) {
-    // Older payments can be linked directly to a plan or a manual sale.
-    // Use the invoiced period, even when the payment was received late.
-    const monthly = subscription.billingCycle === "MONTHLY";
-    const due = serviceDay(renewal.dueDate).slice(0, monthly ? 7 : 10);
-    const occupied = subscription.payments.some(payment => {
-      const period = payment.dueDate ?? payment.paidAt;
-      return payment.clientId === renewal.clientId && payment.reference !== `renewal:${renewal.id}` &&
-        period && serviceDay(period).startsWith(due);
-    });
-    if (occupied) return null;
+    // Even an open charge for this period must prevent a second automated notice.
+    if (planPeriodPayment(renewal, { includeUnsettled: true })) return null;
     // Do not chase legacy or stale debt automatically.
     if (days < 0 && (!renewal.notifiedAt || days < -2)) return null;
-    if (monthly) {
+    if (subscription.billingCycle === "MONTHLY") {
       if (days > 7) return null;
       return days > 0 ? "FIRST_NOTICE" : "FINAL_NOTICE";
     }

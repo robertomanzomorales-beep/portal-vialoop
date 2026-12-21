@@ -13,6 +13,8 @@ import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/mail";
 import {
   confirmRenewalPayment,
+  ExistingPeriodPayment,
+  ReviewSalePayment,
   InvalidRenewalPayment,
   lockRenewal,
   salePaymentForRenewalWhere,
@@ -210,25 +212,37 @@ export async function generatePaymentFromRenewal(renewalId: string) {
   redirect(`/pagos?resultado=${result.status}#pago-${result.payment.id}`);
 }
 
-export async function findRenewalSalePayments(renewalId: string) {
+export async function findRenewalSalePayments(
+  source: { renewalId: string } | { paymentId: string },
+  enteredAmount: number,
+) {
   await requireUser();
-  const renewal = await prisma.renewal.findUnique({
-    where: { id: renewalId },
-    select: { clientId: true, amount: true, status: true },
-  });
-  if (!renewal?.amount || renewal.status === "CANCELLED") return [];
+  const select = { clientId: true, amount: true, status: true };
+  const record = "renewalId" in source
+    ? await prisma.renewal.findUnique({ where: { id: source.renewalId }, select })
+    : await prisma.payment.findUnique({ where: { id: source.paymentId }, select });
+  if (!record || record.status === "CANCELLED") throw new InvalidRenewalPayment();
+  const amount = Number(record.amount) || enteredAmount;
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 9_999_999_999 || amount !== enteredAmount) {
+    throw new InvalidRenewalPayment();
+  }
   const payments = await prisma.salePayment.findMany({
-    where: salePaymentForRenewalWhere(renewal.clientId, Number(renewal.amount)),
+    where: salePaymentForRenewalWhere(record.clientId, amount),
     select: {
-      id: true,
-      paidAt: true,
-      sale: { select: { number: true, service: true } },
+      id: true, updatedAt: true, paidAt: true, method: true,
+      sale: { select: { number: true, service: true, saleDate: true } },
     },
-    orderBy: { paidAt: "desc" },
+    orderBy: [{ paidAt: "desc" }, { createdAt: "desc" }, { id: "asc" }],
   });
-  return payments.map(({ id, paidAt, sale }) => ({
-    id,
-    label: `Venta #${sale.number} · ${paidAt.toISOString().slice(0, 10)} · ${sale.service}`,
+  const format = new Intl.DateTimeFormat("es-CL", { dateStyle: "medium", timeZone: "UTC" });
+  const methods = {
+    BANK_TRANSFER: "Transferencia", FLOW: "Flow", CREDIT_CARD: "Crédito",
+    DEBIT_CARD: "Débito", CASH: "Efectivo", OTHER: "Otro",
+  };
+  return payments.map(({ id, updatedAt, paidAt, method, sale }) => ({
+    id, version: updatedAt.toISOString(), date: paidAt.toISOString().slice(0, 10),
+    label: `Venta #${sale.number} · ${format.format(paidAt)} · ${sale.service}`,
+    detail: `${methods[method]} del ${format.format(paidAt)}. Venta del ${format.format(sale.saleDate)}.`,
   }));
 }
 
@@ -441,10 +455,14 @@ export async function confirmRenewalAsPaid(
     userId: user.id,
     amount: Number(formData.get("amount")),
     salePaymentId: String(formData.get("salePaymentId") ?? ""),
+    salePaymentVersion: String(formData.get("salePaymentVersion") ?? ""),
+    separatePayment: formData.get("separatePayment") === "yes",
     confirmation: sendConfirmation
       ? { recipient, subject: confirmationSubject, message: confirmationMessage }
       : undefined,
   }).catch(error => {
+    if (error instanceof ExistingPeriodPayment) redirect(getReturnPath(formData, "pago-existente"));
+    if (error instanceof ReviewSalePayment) redirect(getReturnPath(formData, "revisar-abono"));
     if (error instanceof InvalidRenewalPayment) {
       redirect(getReturnPath(formData, "pago-invalido"));
     }

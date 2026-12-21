@@ -5,6 +5,8 @@ import { saleQuotation } from "@/lib/quotation-sales";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getSalesGoalKey } from "@/lib/sales-goal";
+import { grossFromNet } from "@/lib/monthly-financials";
+import { linkedSaleDocuments } from "@/app/pagos/linked-sales";
 import { pendingChargeWhere } from "./invoice-summary";
 
 type SaleActionState = {
@@ -72,57 +74,33 @@ export async function saveSale(
   }
 
   if (saleId) {
-    const saleExists = await prisma.sale.findUnique({
-      where: {
-        id: saleId,
-      },
-      select: {
-        id: true,
-        status: true,
-        payments: {
-          select: {
-            amount: true,
-          },
-        },
-      },
-    });
-
-    if (!saleExists) {
-      return {
-        ok: false,
-        message: "La venta que intentas editar ya no existe.",
-      };
-    }
-
-    if (saleExists.status === "CANCELLED") {
-      return {
-        ok: false,
-        message: "Una venta anulada no puede modificarse.",
-      };
-    }
-
-    const totalPaid = saleExists.payments.reduce(
-      (sum, payment) => sum + Number(payment.amount),
-      0,
-    );
-    const totalWithVat = netAmount + Math.round(netAmount * 0.19);
-
-    if (totalWithVat < totalPaid) {
-      return {
-        ok: false,
-        message:
-          "El nuevo total de la venta no puede ser inferior a los pagos ya registrados.",
-      };
-    }
-
-    const updated = await prisma.$transaction(async tx => {
+    const error = await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "Sale" WHERE id = ${saleId} FOR UPDATE`;
+      const sale = await tx.sale.findUnique({
+        where: { id: saleId },
+        select: {
+          status: true, clientId: true, netAmount: true, saleDate: true,
+          payments: { select: { id: true, amount: true, reference: true } },
+        },
+      });
+      if (!sale) return "La venta que intentas editar ya no existe.";
+      if (sale.status === "CANCELLED") return "Una venta anulada no puede modificarse.";
+      const amountChanged = Number(sale.netAmount) !== netAmount;
+      if (amountChanged || sale.clientId !== clientId || saleDate.getTime() !== sale.saleDate.getTime()) {
+        const salePaymentIds = sale.payments.filter(row => row.reference?.startsWith("payment:")).map(row => row.id);
+        const linked = await linkedSaleDocuments(tx, { salePaymentIds });
+        if (linked.size) return "Esta venta tiene un pago vinculado. Conserva el cliente, la fecha y el monto original.";
+      }
       const link = await saleQuotation(tx, saleId);
-      if (link && (link.quotation.clientId !== clientId || link.quotation.netAmount !== netAmount)) return null;
-      const paid = await tx.salePayment.aggregate({ where: { saleId }, _sum: { amount: true } });
-      if (Number(paid._sum.amount ?? 0) > totalWithVat) return { count: 0 };
+      if (link && (link.quotation.clientId !== clientId || link.quotation.netAmount !== netAmount)) {
+        return "El cliente y el monto provienen de la cotización aceptada. Para modificar esas condiciones, anula la venta sin abonos y duplica la cotización.";
+      }
+      const paid = sale.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
+      if (amountChanged && paid > grossFromNet(netAmount)) {
+        return "El nuevo total de la venta no puede ser inferior a los pagos ya registrados.";
+      }
       const marker = link && `[quotation:${link.id}]`;
-      return tx.sale.updateMany({
+      const updated = await tx.sale.updateMany({
         where: {
           id: saleId,
           status: "ACTIVE",
@@ -140,17 +118,10 @@ export async function saveSale(
           notes: marker && !notes.includes(marker) ? [notes, marker].filter(Boolean).join("\n") : notes || null,
         },
       });
+      if (!updated.count) return "Resuelve los cobros abiertos antes de editar. Una venta con abonos o cobros debe conservar su cliente.";
+      return null;
     });
-    if (!updated) return {
-      ok: false,
-      message: "El cliente y el monto provienen de la cotización aceptada. Para modificar esas condiciones, anula la venta sin abonos y duplica la cotización.",
-    };
-    if (!updated.count) {
-      return {
-        ok: false,
-        message: "Resuelve los cobros abiertos antes de editar. Una venta con abonos o cobros debe conservar su cliente.",
-      };
-    }
+    if (error) return { ok: false, message: error };
   } else {
     await prisma.sale.create({
       data: {

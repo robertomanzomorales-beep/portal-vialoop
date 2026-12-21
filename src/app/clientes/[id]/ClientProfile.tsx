@@ -1,11 +1,13 @@
 import Link from "next/link";
 import RenewalCompletionForm from "@/app/renovaciones/RenewalCompletionForm";
 import RenewalEmailComposer from "@/app/renovaciones/RenewalEmailComposer";
-import type { Client, RenewalReminderType } from "@/generated/prisma/client";
+import type { Client, Payment } from "@/generated/prisma/client";
 import { accessForDisplay, hostingRecord, latestHostingAccess } from "../hosting-store";
 import HostingAccess from "./HostingAccess";
-import { getPendingRenewalIds, operationalRenewalSelect } from "@/lib/operational-renewals";
+import { isCurrentCycle, operationalRenewalSelect } from "@/lib/operational-renewals";
+import { planPeriodPayment } from "@/lib/plan-period";
 import { prisma } from "@/lib/prisma";
+import { getReminderInfo } from "@/lib/renewal-reminder";
 import { pendingPlanPayment, serviceDay, subscriptionTermEnded, subscriptionViewStatus } from "@/lib/subscription-renewals";
 import { chileDateKey, formatDate as formatCalendarDate, openRenewals, serviceLabels } from "../client-view";
 import styles from "../clientes.module.css";
@@ -32,15 +34,6 @@ function formatDate(date: Date | null) {
   return formatCalendarDate(date ? new Date(serviceDay(date)) : null);
 }
 
-function reminderType(dueDate: Date, today: string): RenewalReminderType {
-  const days = (Date.parse(serviceDay(dueDate)) - Date.parse(today)) / 86_400_000;
-  if (days < 0) return "OVERDUE_NOTICE";
-  if (days <= 7) return "FINAL_NOTICE";
-  if (days <= 15) return "SECOND_NOTICE";
-  if (days <= 30) return "FIRST_NOTICE";
-  return "MANUAL";
-}
-
 const renewalResults: Record<string, [string, string]> = {
   enviada: ["success", "Aviso de renovación enviado."],
   duplicada: ["warning", "El aviso ya se envió hoy."],
@@ -54,11 +47,32 @@ const renewalResults: Record<string, [string, string]> = {
   "pago-por-verificar": ["warning", "Pago registrado. El correo de confirmación está pendiente de verificación."],
   "pago-encolado": ["warning", "Pago registrado. El envío se reintentará automáticamente."],
   "cobro-vigente": ["warning", "El ciclo ya tiene un cobro. Revisa Pagos antes de cambiar su fecha, monto o estado."],
+  "pago-existente": ["warning", "El período ya tiene un pago registrado. Consulta el último movimiento del servicio."],
+  "revisar-abono": ["warning", "Los abonos cambiaron. Abre Registrar pago y selecciona el abono correcto o un ingreso distinto."],
   "pago-invalido": ["danger", "No se pudo registrar el pago. Revisa el monto y el vínculo de venta."],
   "ya-cerrada": ["warning", "Esta renovación ya estaba cerrada."],
   "ciclo-modificado": ["warning", "El ciclo cambió durante la edición. Abre de nuevo la ficha para guardar los cambios."],
 };
 const currency = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
+
+function paymentHref(id: string) {
+  return `/pagos?cobro=${id}#pago-${id}`;
+}
+
+function LastPayment({ payment, hosting }: {
+  payment?: Pick<Payment, "id" | "amount" | "paidAt">;
+  hosting?: boolean;
+}) {
+  if (!payment) return null;
+  return (
+    <small>
+      {hosting ? "Último pago de hosting" : "Último pago"} ·{" "}
+      <Link className={styles.textLink} prefetch={false} href={paymentHref(payment.id)}>
+        {currency.format(Number(payment.amount))} · {formatDate(payment.paidAt)}
+      </Link>
+    </small>
+  );
+}
 
 export default async function ClientProfile({
   client, service, result, directory, admin,
@@ -70,7 +84,7 @@ export default async function ClientProfile({
   result?: string;
 }) {
   const clientId = client.id;
-  const [projects, subscriptions, renewals, generalAccess] = await Promise.all([
+  const [projects, subscriptions, renewals, generalAccess, payments] = await Promise.all([
     prisma.project.findMany({
       where: { clientId },
       orderBy: { createdAt: "desc" },
@@ -84,7 +98,10 @@ export default async function ClientProfile({
     prisma.subscription.findMany({
       where: { clientId },
       orderBy: { createdAt: "desc" },
-      include: { plan: { select: { name: true, includedRequests: true } }, payments: pendingPlanPayment },
+      include: {
+        plan: { select: { name: true, includedRequests: true } },
+        payments: { ...pendingPlanPayment, where: { ...pendingPlanPayment.where, clientId } },
+      },
     }),
     prisma.renewal.findMany({
       where: { clientId },
@@ -99,15 +116,67 @@ export default async function ClientProfile({
       },
     }),
     prisma.activityLog.findFirst(hostingRecord(clientId, null)),
+    prisma.payment.findMany({
+      where: {
+        clientId,
+        status: { in: ["PAID", "PENDING", "OVERDUE"] },
+        AND: [
+          { OR: [{ reference: { startsWith: "renewal:" } }, { subscriptionId: { not: null }, status: "PAID" }] },
+          { OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] },
+        ],
+      },
+      orderBy: [{ paidAt: { sort: "desc", nulls: "last" } }, { updatedAt: "desc" }],
+      select: {
+        id: true, amount: true, paidAt: true, status: true, reference: true, subscriptionId: true,
+        flowOrders: { where: { status: "PAID" }, take: 1, select: { id: true } },
+      },
+    }),
   ]);
   const today = chileDateKey();
   const name = client.tradeName || client.businessName;
   const ficha = `/clientes/${clientId}`;
   const editor = `${ficha}/editar${directory}`;
   const editWith = editor + (directory ? "&" : "?");
-  const pending = await getPendingRenewalIds(renewals, { includeEndedPlans: true });
-  const open = renewals.filter(({ id }) => pending.has(id));
-  const previous = renewals.filter(({ id }) => !pending.has(id)).reverse();
+  type ServicePayment = (typeof payments)[number];
+  const cycles = new Map(renewals.map(row => [`renewal:${row.id}`, row]));
+  const charges = new Map<string, ServicePayment>();
+  const lastHosting = new Map<string, ServicePayment>();
+  const lastPlan = new Map<string, ServicePayment>();
+  const isSettled = (payment?: ServicePayment) => payment?.status === "PAID" || Boolean(payment?.flowOrders.length);
+  for (const payment of payments) {
+    const cycle = payment.reference ? cycles.get(payment.reference) : undefined;
+    if (cycle?.status === "CANCELLED") continue;
+    if (cycle && (!charges.has(cycle.id) || isSettled(payment) && !isSettled(charges.get(cycle.id)))) {
+      charges.set(cycle.id, payment);
+    }
+    if (payment.status !== "PAID") continue;
+    // Un cliente puede tener varios dominios o planes del mismo importe.
+    if (cycle?.type === "HOSTING" && cycle.projectId && !lastHosting.has(cycle.projectId)) {
+      lastHosting.set(cycle.projectId, payment);
+    }
+    const planId = cycle ? cycle.subscriptionId : payment.subscriptionId;
+    if (planId && !lastPlan.has(planId)) lastPlan.set(planId, payment);
+  }
+  const open: typeof renewals = [];
+  const previous = [];
+  const hostingToReview = new Map<string, string>();
+  const planToReview = new Map<string, string>();
+  for (const row of renewals) {
+    const charge = charges.get(row.id);
+    const payment = isSettled(charge) ? charge : row.status === "CANCELLED" ? null : planPeriodPayment(row);
+    if (!payment && isCurrentCycle(row, today, true)) {
+      open.push(row);
+      continue;
+    }
+    if (payment && openRenewals.includes(row.status)) {
+      if (row.type === "HOSTING" && row.projectId) hostingToReview.set(row.projectId, payment.id);
+      if (row.subscriptionId) planToReview.set(row.subscriptionId, payment.id);
+    }
+    const missing = !payment && (row.status === "PAID" || row.status === "RENEWED");
+    previous.push({ renewal: row, payment, missing });
+  }
+  previous.reverse();
+  const unlinked = previous.filter(row => row.missing).length;
   const message = result && Object.hasOwn(renewalResults, result) ? renewalResults[result] : null;
   const showContract = service && !projects.some(({ name }) => name === service) &&
     !subscriptions.some(({ plan }) => plan.name === service);
@@ -185,6 +254,7 @@ export default async function ClientProfile({
         {projects.map((project) => {
           const edit = `${editWith}proyecto=${project.id}`;
           const hosting = open.find((item) => item.projectId === project.id && item.type === "HOSTING");
+          const review = hostingToReview.get(project.id);
           const hostingInfo = [project.hostingProvider, project.hostingCapacity].filter(Boolean).join(" · ");
           return (
             <article key={project.id} className={styles.service}>
@@ -192,14 +262,18 @@ export default async function ClientProfile({
                 <div>
                   <strong>{project.domain || project.name}</strong>
                   <small>{[project.websiteType, project.technology, hostingInfo].filter(Boolean).join(" · ")}</small>
+                  <LastPayment hosting payment={lastHosting.get(project.id)} />
                 </div>
                 <div>
                   <span className={styles.serviceState}>{projectLabels[project.status]}</span>
-                  <small>{hosting || project.hostingRenewalDate ? `Hosting hasta ${formatDate(hosting?.dueDate || project.hostingRenewalDate)}` : null}</small>
+                  {hosting ? (
+                    <small><Link className={styles.textLink} href={`#renewal-${hosting.id}`}>Hosting hasta {formatDate(hosting.dueDate)}</Link></small>
+                  ) : project.hostingRenewalDate && <small>Hosting hasta {formatDate(project.hostingRenewalDate)}</small>}
                 </div>
                 <Link className={styles.textLink} href={`${edit}#servicio`}>Editar</Link>
               </div>
-              {project.hostingRenewalDate && !hosting && project.status !== "FINISHED" && (
+              {review && <Link className={styles.textLink} prefetch={false} href={paymentHref(review)}>Revisar pago de hosting</Link>}
+              {project.hostingRenewalDate && !hosting && !review && project.status !== "FINISHED" && (
                 <Link className={styles.textLink} href={`${edit}&renovacion=nueva#renovacion`}>Configurar cobro de hosting</Link>
               )}
               <details className={styles.compactDetails}>
@@ -222,6 +296,7 @@ export default async function ClientProfile({
           const ended = state === "ENDED";
           const payment = subscription.payments[0];
           const cycle = open.find((item) => item.subscriptionId === subscription.id);
+          const review = planToReview.get(subscription.id);
           return (
           <article className={styles.serviceRow} key={subscription.id}>
             <div>
@@ -230,17 +305,20 @@ export default async function ClientProfile({
                 {cycleLabels[subscription.billingCycle]} · {currency.format(Number(subscription.agreedPrice))} neto
                 {subscription.plan.includedRequests > 0 && ` · ${subscription.requestsUsed} de ${subscription.plan.includedRequests} solicitudes`}
               </small>
+              <LastPayment payment={lastPlan.get(subscription.id)} />
             </div>
             <div>
               <span className={styles.serviceState}>{planLabels[state]}</span>
               {ended && <small>Finalizó el {formatDate(subscription.endsAt)}</small>}
               {state === "SCHEDULED" && <small>Inicia el {formatDate(subscription.startsAt)}</small>}
-              {subscription.renewsAt && state === "ACTIVE" && <small>Renueva el {formatDate(subscription.renewsAt)}</small>}
-              {ended && (cycle || payment) && (
-                <Link className={styles.textLink} href={cycle ? `#renewal-${cycle.id}` : `/pagos?cobro=${payment.id}#pago-${payment.id}`}>
-                  Registrar pago
-                </Link>
+              {state === "ACTIVE" && subscription.renewsAt && (cycle || !review) && (
+                <small>{cycle ? (
+                  <Link className={styles.textLink} href={`#renewal-${cycle.id}`}>Renueva el {formatDate(cycle.dueDate)}</Link>
+                ) : `Renueva el ${formatDate(subscription.renewsAt)}`}</small>
               )}
+              {ended && cycle && <Link className={styles.textLink} href={`#renewal-${cycle.id}`}>Registrar pago</Link>}
+              {review && <small><Link className={styles.textLink} prefetch={false} href={paymentHref(review)}>Revisar pago</Link></small>}
+              {!cycle && !review && payment && <small><Link className={styles.textLink} prefetch={false} href={paymentHref(payment.id)}>Ver cobro</Link></small>}
             </div>
             <Link className={styles.textLink} href={`/suscripciones/${subscription.id}/editar`}>
               {ended ? "Revisar plan" : "Editar"}
@@ -259,8 +337,10 @@ export default async function ClientProfile({
           const project = projects.find((item) => item.id === renewal.projectId);
           const subscription = subscriptions.find((item) => item.id === renewal.subscriptionId);
           const domain = project?.domain || project?.name || name;
-          const reminder = reminderType(renewal.dueDate, today);
-          const overdue = reminder === "OVERDUE_NOTICE";
+          const charge = charges.get(renewal.id);
+          const days = (Date.parse(serviceDay(renewal.dueDate)) - Date.parse(today)) / 86_400_000;
+          const reminder = getReminderInfo(days, subscription?.billingCycle === "MONTHLY");
+          const overdue = days < 0;
           const sentToday = renewal.notifications.some(
             (notice) => notice.sentOn.toISOString().slice(0, 10) === today,
           );
@@ -278,8 +358,10 @@ export default async function ClientProfile({
                 </small>
               </div>
               <div className={styles.renewalActions}>
+                {charge && <Link className={styles.textLink} prefetch={false} href={paymentHref(charge.id)}>Ver cobro</Link>}
                 <Link className={styles.textLink} href={edit}>Editar</Link>
                 {!subscriptionTermEnded(subscription?.endsAt, today) && <RenewalEmailComposer
+                  clientId={clientId}
                   alreadyNotified={renewal.notifications.length > 0}
                   amount={amount}
                   clientName={name}
@@ -292,8 +374,8 @@ export default async function ClientProfile({
                     recipient: notice.recipient, subject: notice.subject, sentAt: formatDate(notice.sentAt),
                   }))}
                   recipient={client.email || ""}
-                  reminderLabel={noticeLabels[reminder]}
-                  reminderType={reminder}
+                  reminderLabel={reminder.label}
+                  reminderType={reminder.type}
                   renewalId={renewal.id}
                   returnTo={ficha}
                   sentToday={sentToday}
@@ -316,17 +398,37 @@ export default async function ClientProfile({
         })}
         {previous.length > 0 && (
           <details className={styles.compactDetails}>
-            <summary>Historial de renovaciones ({previous.length})</summary>
-            {previous.map((renewal) => (
-              <div className={styles.serviceRow} key={renewal.id} id={`renewal-${renewal.id}`}>
-                <div>
-                  <strong>{renewal.description}</strong>
-                  <small>{formatDate(renewal.renewedAt || renewal.dueDate)} · {renewal.amount ? currency.format(Number(renewal.amount)) : "Sin monto"}</small>
+            <summary>
+              Historial de renovaciones ({previous.length})
+              {unlinked > 0 && ` · ${unlinked} sin pago vinculado`}
+            </summary>
+            {previous.map(({ renewal, payment, missing }) => {
+              const label = payment && payment.status !== "PAID" ? "Pago Flow por conciliar"
+                : payment && openRenewals.includes(renewal.status) ? "Pago por conciliar"
+                : openRenewals.includes(renewal.status) ? "Fuera del ciclo actual"
+                : missing && renewal.status === "PAID" ? "Ciclo cerrado"
+                : renewalLabels[renewal.status];
+              return (
+                <div className={styles.serviceRow} key={renewal.id} id={`renewal-${renewal.id}`}>
+                  <div>
+                    <strong>{renewal.description}</strong>
+                    <small>
+                      Vencimiento {formatDate(renewal.dueDate)}
+                      {renewal.renewedAt && !payment && ` · Renovada el ${formatDate(renewal.renewedAt)}`}
+                      {payment ? (
+                        <> · <Link className={styles.textLink} prefetch={false} href={paymentHref(payment.id)}>
+                          {payment.status === "PAID" ? `Pago de ${currency.format(Number(payment.amount))} · ${formatDate(payment.paidAt)}` : "Ver pago Flow"}
+                        </Link></>
+                      ) : renewal.amount && ` · ${currency.format(Number(renewal.amount))}`}
+                    </small>
+                  </div>
+                  <span>{label}{missing && " · Sin pago vinculado"}</span>
+                  <Link className={styles.textLink} prefetch={false} href={`/renovaciones?renovacion=${renewal.id}#renewal-${renewal.id}`}>
+                    {missing ? "Vincular pago" : "Ver detalle"}
+                  </Link>
                 </div>
-                <span>{openRenewals.includes(renewal.status) ? "Fuera del ciclo actual" : renewalLabels[renewal.status]}</span>
-                <Link className={styles.textLink} href={`/renovaciones?renovacion=${renewal.id}#renewal-${renewal.id}`}>Ver detalle</Link>
-              </div>
-            ))}
+              );
+            })}
           </details>
         )}
       </section>
