@@ -1,6 +1,6 @@
 import {
   buildVialoopEmailLayout,
-  escapeEmailHtml,
+  emailParagraphs,
   normalizeVialoopEmailHtml,
 } from "@/lib/vialoop-email";
 
@@ -49,11 +49,8 @@ export function hasUnfilledHostingFields(message: string) {
 
 export function buildHostingEmail({ subject, message }: { subject: string; message: string }) {
   const body = message.trim();
-  const paragraphs = body.split(/(?:\r?\n){2,}/);
   const signature = ["Saludos cordiales,", HOSTING_EMAIL_SENDER, HOSTING_EMAIL_ADDRESS, "vialoop.cl"];
-  const content = paragraphs
-    .map((paragraph) => `<p style="margin:0 0 13px;color:#344054;font-size:14px;line-height:1.65;overflow-wrap:anywhere;word-wrap:break-word;">${escapeEmailHtml(paragraph).replace(/\r?\n/g, "<br />")}</p>`)
-    .join("");
+  const content = emailParagraphs(body);
 
   const html = buildVialoopEmailLayout({
     eyebrow: "Hosting y soporte",

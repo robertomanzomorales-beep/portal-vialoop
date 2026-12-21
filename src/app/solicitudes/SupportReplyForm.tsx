@@ -1,17 +1,22 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { supportReplyContent, type SupportEnvelope } from "@/lib/support-reply";
+import { getStatusLabel } from "./request-view";
 import { recipientAddress } from "@/lib/recipient-address";
-import { useRouter } from "next/navigation";
+import { unstable_rethrow, useRouter } from "next/navigation";
 import { checkSupportReply, recoverSupportReply, sendSupportReply, type SupportReplyState } from "./actions";
 import styles from "./solicitudes.module.css";
+
+const subscribe = () => () => {};
 
 type SupportReplyFormProps = {
   requestId: string;
   version: string;
   failedId?: string;
   initialAttemptId: string;
-  initialRecipient: string;
+  envelope: SupportEnvelope;
+  lastSender?: string;
   initialStatus: string;
 };
 
@@ -20,11 +25,19 @@ export default function SupportReplyForm({
   version,
   failedId,
   initialAttemptId,
-  initialRecipient,
+  envelope,
+  lastSender,
   initialStatus,
 }: SupportReplyFormProps) {
   const router = useRouter();
-  const [recipient, setRecipient] = useState(initialRecipient);
+  // Esperar a React evita que la hidratación revierta un destinatario editado al abrir la ficha.
+  const ready = useSyncExternalStore(subscribe, () => true, () => false);
+  const preview = useRef<HTMLDialogElement>(null);
+  const address = useRef<HTMLInputElement>(null);
+  const restored = useRef(false);
+  const [mail, setMail] = useState<ReturnType<typeof supportReplyContent> | null>(null);
+  const [recipient, setRecipient] = useState(envelope.email);
+  const [edited, setEdited] = useState(false);
   const [selectedStatus, selectStatus] = useState({ version, value: initialStatus });
   const requestStatus = selectedStatus.version === version ? selectedStatus.value : initialStatus;
   function setRequestStatus(value: string) {
@@ -35,10 +48,12 @@ export default function SupportReplyForm({
     async (previous: SupportReplyState, formData: FormData): Promise<SupportReplyState> => {
       if (previous.status === "sent" && formData.get("attemptId") !== previous.attemptId) return previous;
       if (previous.status === "sentPendingHistory") return previous;
+      setEdited(false);
       if (formData.get("recover")) {
         if (!failedId || draft || previous.status !== "idle") return previous;
         const saved = await recoverSupportReply(requestId, failedId).catch(() => null);
         if (!saved) return { ...previous, message: "El borrador ya no está disponible. Consulta el historial." };
+        restored.current = true;
         setRecipient(saved.recipient);
         setDraft(saved.body);
         setRequestStatus(saved.status);
@@ -51,11 +66,17 @@ export default function SupportReplyForm({
         result = previous.status === "uncertain"
           ? await checkSupportReply(requestId, attemptId)
           : await sendSupportReply(requestId, previous, formData);
-      } catch {
-        result = {
-          status: "uncertain", attemptId,
-          message: "Se interrumpió la conexión. Comprueba el resultado de este intento antes de volver a enviar.",
-        };
+      } catch (error) {
+        unstable_rethrow(error);
+        try {
+          result = await checkSupportReply(requestId, attemptId);
+        } catch (verificationError) {
+          unstable_rethrow(verificationError);
+          result = {
+            status: "uncertain", attemptId,
+            message: "Se interrumpió la conexión. Comprueba el resultado de este intento antes de volver a enviar.",
+          };
+        }
       }
 
       if (result.requestStatus) setRequestStatus(result.requestStatus);
@@ -65,6 +86,14 @@ export default function SupportReplyForm({
     },
     { status: "idle", message: "", attemptId: initialAttemptId },
   );
+  useEffect(() => {
+    if (pending || !restored.current) return;
+    restored.current = false;
+    address.current?.focus({ preventScroll: true });
+    address.current?.closest("form")?.scrollIntoView({ block: "nearest" });
+  }, [pending, reply]);
+
+  const busy = !ready || pending;
   const verifyOnly = reply.status === "uncertain";
   const blocked = verifyOnly || reply.status === "sentPendingHistory";
   const recovering = failedId && !draft && reply.status === "idle";
@@ -78,14 +107,19 @@ export default function SupportReplyForm({
     <form
       action={formAction}
       className={styles.commentForm}
-      aria-busy={pending}
+      onChange={() => setEdited(true)}
+      onSubmit={event => {
+        if (busy) event.preventDefault();
+        preview.current?.close();
+      }}
+      aria-busy={busy}
       // El formulario controla sus campos. El reset nativo perdería el estado de la respuesta recuperada.
       onReset={(event) => event.preventDefault()}
     >
       <input type="hidden" name="attemptId" value={reply.attemptId ?? initialAttemptId} />
       <input type="hidden" name="version" value={version} />
       {recovering && (
-        <button className={styles.secondaryButton} type="submit" name="recover" value="yes" formNoValidate disabled={pending}>
+        <button className={styles.secondaryButton} type="submit" name="recover" value="yes" formNoValidate disabled={busy}>
           {pending ? "Recuperando…" : "Recuperar respuesta sin enviar"}
         </button>
       )}
@@ -93,15 +127,23 @@ export default function SupportReplyForm({
       <label className={styles.field}>
         <span>Destinatario *</span>
         <input
+          ref={address}
           maxLength={254}
           name="recipientEmail"
           type="email"
           required
           value={recipient}
           onChange={(event) => setRecipient(recipientAddress(event.target.value))}
-          disabled={pending || blocked}
+          disabled={busy || blocked}
         />
       </label>
+
+      {lastSender && lastSender !== recipient.toLowerCase() && (
+        <button type="button" disabled={busy || blocked} className={styles.senderLink}
+          onClick={() => { setRecipient(lastSender); setEdited(true); }}>
+          Usar correo de la última respuesta · {lastSender}
+        </button>
+      )}
 
       <label className={styles.field}>
         <span>Nuevo estado *</span>
@@ -110,7 +152,7 @@ export default function SupportReplyForm({
           required
           value={requestStatus}
           onChange={(event) => setRequestStatus(event.target.value)}
-          disabled={pending || blocked}
+          disabled={busy || blocked}
         >
           <option value="RECEIVED">Recibida</option>
           <option value="UNDER_REVIEW">En revisión</option>
@@ -130,15 +172,15 @@ export default function SupportReplyForm({
           name="message"
           placeholder="Escribe la actualización que recibirá el cliente."
           required
-          rows={7}
+          rows={8}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          disabled={pending || blocked}
+          disabled={busy || blocked}
         />
       </label>
 
       <div role="status" aria-atomic="true">
-        {!pending && reply.message && (
+        {!pending && !edited && reply.message && (
           <p className={`${styles.replyFeedback} ${feedbackClass}`}>
             {reply.message}
           </p>
@@ -146,16 +188,45 @@ export default function SupportReplyForm({
       </div>
 
       {verifyOnly ? (
-        <button className={styles.secondaryButton} type="submit" disabled={pending} formNoValidate>
+        <button className={styles.secondaryButton} type="submit" disabled={busy} formNoValidate>
           {pending ? "Consultando…" : "Comprobar envío"}
         </button>
       ) : blocked ? (
         <a href="#historial" className={styles.textLink}>Ver historial</a>
       ) : (
-        <button className={styles.primaryButton} type="submit" disabled={pending}>
-          {pending && !recovering ? "Enviando actualización…" : "Enviar actualización"}
-        </button>
+        <div className={styles.replyActions}>
+          <button className={styles.secondaryButton} type="button" disabled={busy || !draft.trim()}
+            onClick={() => {
+              if (!preview.current?.closest("form")?.reportValidity()) return;
+              setMail(supportReplyContent(envelope, recipient, getStatusLabel(requestStatus), draft));
+              preview.current?.showModal();
+            }}>
+            Vista previa
+          </button>
+          <button className={styles.primaryButton} type="submit" disabled={busy}>
+            {pending && !recovering ? "Enviando actualización…" : "Enviar actualización"}
+          </button>
+        </div>
       )}
+      <dialog ref={preview} className={styles.preview} aria-label="Vista previa del correo" onClose={() => setMail(null)}>
+        {mail && (
+          <>
+            <header>
+              <h2>{mail.subject}</h2>
+              <p>De {envelope.from} · Para {recipient || "destinatario pendiente"}</p>
+            </header>
+            <iframe sandbox="" title="Correo de soporte" srcDoc={mail.html} />
+            <footer className={styles.replyActions}>
+              <button className={styles.secondaryButton} type="button" onClick={() => preview.current?.close()}>
+                Volver a editar
+              </button>
+              <button className={styles.primaryButton} type="submit" disabled={busy || !recipient}>
+                Enviar actualización
+              </button>
+            </footer>
+          </>
+        )}
+      </dialog>
     </form>
   );
 }

@@ -6,7 +6,10 @@ import { redirect } from "next/navigation";
 import { Prisma } from "@/generated/prisma/client";
 import { requireAdmin, requireUser } from "@/lib/auth";
 import { mailFailure, refreshClientMail } from "@/lib/client-mail";
-import { sendEmail } from "@/lib/mail";
+import { deliverVialoopMail } from "@/lib/mail";
+import { getSupportSmtpConnection } from "@/lib/support-email";
+import { extractSupportBody, supportReplyContent } from "@/lib/support-reply";
+import { replyEnvelope, reserveReply, ticketChanged } from "./reply-delivery";
 import { maskMailCredentials, openMailText, protectMailText } from "@/lib/mail-archive";
 import { prisma } from "@/lib/prisma";
 
@@ -495,10 +498,7 @@ export async function addSupportComment(
   const message = getOptionalString(formData, "message");
   if (!message) return "Escribe un comentario antes de guardarlo.";
 
-  const authorName =
-    getOptionalString(formData, "authorName") ??
-    user.name;
-
+  const authorName = user.name;
   const internal =
     formData.get("internal") === "on";
 
@@ -526,7 +526,7 @@ export async function addSupportComment(
           supportRequestId: requestId,
           authorName,
           authorType: user.role,
-          message,
+          message: maskMailCredentials(message),
           internal,
         },
       });
@@ -563,9 +563,7 @@ export async function addSupportComment(
     revalidatePath(`/clientes/${request.clientId}`);
   }
 
-  redirect(
-    `/solicitudes/${requestId}?resultado=comentario`,
-  );
+  return "";
 }
 
 export type SupportReplyState = {
@@ -612,10 +610,8 @@ export async function recoverSupportReply(requestId: string, logId: string) {
   const text = openMailText(logId, metadata.protectedText);
   if (!text) return null;
 
-  // Remove the same greeting and signature added by sendSupportReply.
-  const start = text.indexOf("\n\n");
-  const end = text.lastIndexOf("\n\nEstado de la solicitud:");
-  if (start < 0 || end <= start + 2) return null;
+  const body = extractSupportBody(text);
+  if (!body) return null;
 
   const prefix = "support-reply-" + requestId + "-";
   const originalId = logId.startsWith(prefix) ? logId.slice(prefix.length) : "";
@@ -623,7 +619,7 @@ export async function recoverSupportReply(requestId: string, logId: string) {
     attemptId: validAttemptId.test(originalId) ? originalId : undefined,
     recipient: metadata.recipientEmail,
     status: metadata.status,
-    body: maskMailCredentials(text.slice(start + 2, end)),
+    body: maskMailCredentials(body),
   };
 }
 
@@ -643,6 +639,9 @@ export async function checkSupportReply(requestId: string, attemptId: string): P
   if (entry?.action === "SUPPORT_REPLY_ACCEPTED") return replyHistoryPending;
   if (entry?.action === "SUPPORT_REPLY_FAILED") {
     return { status: "error", attemptId, message: metadata?.failure || "El correo no se envió. Puedes volver a intentarlo." };
+  }
+  if (!entry) {
+    return { status: "error", attemptId, message: "No se registró el intento. Puedes reintentar desde este formulario." };
   }
   return { ...replyUncertain, attemptId };
 }
@@ -675,101 +674,65 @@ export async function sendSupportReply(
   const logId = `support-reply-${requestId}-${attemptId}`;
   const statusLabel = getStatusLabel(status);
   let metadata;
-  let text: string;
+  let content;
   let request;
+  let connection;
   try {
     request = await prisma.supportRequest.findUnique({
       where: { id: requestId },
-      include: { client: { select: { businessName: true } } },
+      include: {
+        client: { select: { mainContactName: true, email: true } },
+        emailMessages: {
+          where: { direction: "INBOUND", fromEmail: { equals: recipient, mode: "insensitive" }, internetMessageId: { not: null } },
+          orderBy: { createdAt: "desc" }, take: 1, select: { internetMessageId: true },
+        },
+      },
     });
     if (!request) return { status: "error", message: "La solicitud seleccionada ya no existe." };
-
-    const version = getOptionalString(formData, "version");
-    if (version && version !== request.updatedAt.toISOString()) {
-      return { status: "error", message: "La solicitud cambió. Comprueba el estado y el destinatario antes de volver a enviar.", requestStatus: request.status };
+    if (getOptionalString(formData, "version") !== request.updatedAt.toISOString()) {
+      return { status: "error", message: ticketChanged, requestStatus: request.status };
     }
 
-    const requestCode = `#${request.number.toString().padStart(4, "0")}`;
-    text = [
-      `Estimado/a ${request.requesterName ?? request.client?.businessName ?? "cliente"}:`,
-      "",
-      message,
-      "",
-      `Estado de la solicitud: ${statusLabel}`,
-      `Número de atención: ${requestCode}`,
-      "",
-      "Soporte Hosting Vialoop",
-      "hosting@vialoop.cl",
-    ].join("\n");
+    const envelope = replyEnvelope(request);
+    content = supportReplyContent(envelope, recipient, statusLabel, message);
     metadata = {
       recipientEmail: recipient,
+      fromEmail: envelope.from,
       status,
-      subject: `[Atención ${requestCode}] ${request.subject}`,
-      protectedText: protectMailText(logId, text),
+      subject: content.subject,
+      protectedText: protectMailText(logId, content.text),
     };
-
     try {
-      await prisma.activityLog.create({
-        data: {
-          id: logId,
-          userId: user.id,
-          clientId: request.clientId,
-          projectId: request.projectId,
-          supportRequestId: request.id,
-          action: "SUPPORT_REPLY_SENDING",
-          entityType: "SupportRequest",
-          entityId: request.id,
-          description: "Envío de actualización iniciado.",
-          metadata,
-        },
-      });
-    } catch (error) {
-      if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) throw error;
-
-      const previous = await prisma.activityLog.findUnique({
-        where: { id: logId },
-        select: { action: true },
-      });
-      if (previous?.action === "SUPPORT_REPLY_SENT") return checkSupportReply(requestId, attemptId);
-      if (previous?.action === "SUPPORT_REPLY_ACCEPTED") return replyHistoryPending;
-      if (previous?.action !== "SUPPORT_REPLY_FAILED") return { ...replyUncertain, attemptId };
-
-      const retried = await prisma.activityLog.updateMany({
-        where: { id: logId, action: "SUPPORT_REPLY_FAILED", userId: user.id, clientId: request.clientId },
-        data: {
-          userId: user.id,
-          clientId: request.clientId,
-          createdAt: new Date(),
-          action: "SUPPORT_REPLY_SENDING",
-          description: "Reintento de actualización iniciado.",
-          metadata,
-        },
-      });
-      if (retried.count !== 1) return { ...replyUncertain, attemptId };
+      connection = getSupportSmtpConnection();
+    } catch {
+      return { status: "error", message: "Falta configurar el correo de Soporte. Tu respuesta sigue en el formulario." };
     }
+    const reservation = await reserveReply({ id: logId, userId: user.id, request, metadata, body: message });
+    if (reservation.replay) return checkSupportReply(requestId, attemptId);
+    if (reservation.error) return { status: "error", message: reservation.error, attemptId };
   } catch (error) {
     console.error("No se pudo preparar la respuesta de soporte", { requestId, attemptId, errorName: error instanceof Error ? error.name : undefined });
     return { status: "error", message: "No pudimos preparar el envío. Tu respuesta sigue en el formulario." };
   }
 
-  const { subject } = metadata;
+  const { subject, fromEmail } = metadata;
+  const inboundId = request.emailMessages[0]?.internetMessageId?.trim();
+  const parent = inboundId && /^<[^<>\s]+@[^<>\s]+>$/.test(inboundId) ? inboundId : undefined;
   let messageId: string;
   try {
-    const result = await sendEmail({
+    const result = await deliverVialoopMail(connection, {
+      ...content,
       to: recipient,
-      subject,
-      text,
-      fromEmail: "hosting@vialoop.cl",
-      fromName: "Soporte Hosting Vialoop",
-      replyTo: "hosting@vialoop.cl",
-      mailAccount: "default",
-      retryOnSmtpConnectionFailure: true,
-      signal: AbortSignal.timeout(25_000),
+      from: { name: "Soporte Hosting Vialoop", address: fromEmail },
+      replyTo: fromEmail,
+      inReplyTo: parent,
+      references: parent ? [parent] : undefined,
     });
 
     if (result.accepted.length === 0) {
       throw Object.assign(new Error("El servidor no aceptó el destinatario."), { code: "EENVELOPE", command: "RCPT TO" });
     }
+    if (!result.messageId) throw new Error("Falta el identificador de confirmación.");
     messageId = result.messageId;
   } catch (error) {
     const smtp = error as { code?: string; command?: string; responseCode?: number; timeoutType?: string } | null;
@@ -814,6 +777,7 @@ export async function sendSupportReply(
           completedAt: status === "COMPLETED" ? request.completedAt ?? new Date() : null,
         },
       });
+      const commentId = randomUUID();
       await transaction.activityLog.update({
         where: { id: logId, action: "SUPPORT_REPLY_SENDING" },
         data: {
@@ -821,11 +785,12 @@ export async function sendSupportReply(
           description: updated.count
             ? user.name + " respondió al cliente y actualizó el estado a " + statusLabel + "."
             : user.name + " respondió al cliente. Se conservó la modificación simultánea de la solicitud.",
-          metadata: { ...metadata, messageId },
+          metadata: { ...metadata, messageId, commentId },
         },
       });
       await transaction.supportComment.create({
         data: {
+          id: commentId,
           supportRequestId: request.id,
           authorName: user.name,
           authorType: user.role,
@@ -839,7 +804,7 @@ export async function sendSupportReply(
           providerMessageId: messageId,
           internetMessageId: messageId,
           direction: "OUTBOUND",
-          fromEmail: "hosting@vialoop.cl",
+          fromEmail,
           toEmail: recipient,
           subject,
           automaticReplyRequired: false,

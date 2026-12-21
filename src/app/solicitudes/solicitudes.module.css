@@ -142,7 +142,7 @@
 .summary > * {
   display: grid;
   gap: 6px;
-  align-content: space-between;
+  align-content: start;
   padding: 14px 16px;
   color: var(--portal-muted);
   font-size: var(--portal-font-label);
@@ -165,6 +165,7 @@
 }
 
 .summary .summaryText {
+  font-weight: var(--portal-weight-label);
   color: var(--portal-text);
   font-size: var(--portal-font-body);
   overflow-wrap: anywhere;
@@ -390,8 +391,7 @@
   margin-bottom: 15px;
 }
 
-.formGrid,
-.infoGrid {
+.formGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 15px;
@@ -408,9 +408,7 @@
   grid-column: 1 / -1;
 }
 
-.field > span,
-.infoBlock > span,
-.descriptionBox > span {
+.field > span {
   color: var(--portal-text-secondary);
   font-size: 12px;
   font-weight: var(--portal-weight-label);
@@ -470,53 +468,76 @@
   gap: 18px;
 }
 
-.mainColumn,
-.sideColumn {
-  min-width: 0;
-}
 
-.sideColumn {
+.ticketMeta, .threadHeader, .replyActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.ticketMeta { margin-top: 10px; }
+.senderLink {
+  color: var(--portal-accent);
+  text-align: left;
+  font-size: var(--portal-font-label);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.senderLink:hover { text-decoration: underline; }
+.mainColumn, .sideColumn {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-}
-
-.infoBlock {
   min-width: 0;
+  gap: 16px;
+}
+.detailLayout section, .activityItem { scroll-margin-top: 16px; }
+.threadHeader {
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--portal-border);
+}
+.threadHeader h2, .preview h2 {
+  margin: 0;
+  font-size: var(--portal-font-section);
+}
+.original, .threadHeader small, .note small, .preview p {
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
+}
+.commentHeader strong, .commentHeader > div, .preview h2, .preview p {
   overflow-wrap: anywhere;
-  padding: 4px 0;
+  min-width: 0;
 }
-
-.infoBlock strong {
-  display: block;
-  margin-top: 8px;
-  overflow: hidden;
+.original, .commentHeader > span { flex: none; }
+.management summary, .note summary {
+  padding: 16px 20px;
+  font-size: var(--portal-font-body);
+  font-weight: var(--portal-weight-heading);
+  cursor: pointer;
+}
+.management summary:hover, .note summary:hover { background: var(--portal-surface-soft); }
+.management[open] summary, .note[open] summary { border-bottom: 1px solid var(--portal-border); }
+.commentForm > div[role="status"]:empty { display: none; }
+.replyActions { gap: 8px; justify-content: flex-end; }
+.replyActions button { flex: 1 1 auto; min-height: 39px; }
+.replyActions .primaryButton { flex-grow: 3; }
+.replyActions button:disabled { cursor: default; }
+.preview {
+  width: min(670px, calc(100vw - 24px));
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 0;
   color: var(--portal-text);
-  font-size: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  background: var(--portal-surface-elevated);
+  border: 1px solid var(--portal-border);
+  border-radius: var(--portal-radius-lg);
+  box-shadow: var(--portal-shadow-md);
+  overscroll-behavior: contain;
 }
-
-.infoBlock small {
-  display: block;
-  margin-top: 5px;
-  color: var(--portal-text-tertiary);
-  font-size: 11px;
-}
-
-.descriptionBox {
-  margin-top: 18px;
-  border-top: 1px solid var(--portal-border);
-  padding-top: 16px;
-}
-
-.descriptionBox p {
-  margin: 10px 0 0;
-  color: var(--portal-text-secondary);
-  font-size: 13px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-}
+.preview::backdrop { background: var(--portal-overlay); }
+.preview header, .preview footer { padding: 14px 18px; }
+.preview p { margin: 5px 0 0; }
+.preview iframe { display: block; width: 100%; height: min(54dvh, 600px); background: white; border: 0; }
 
 .commentForm {
   display: flex;
@@ -591,7 +612,7 @@
 }
 
 .commentItem {
-  padding: 19px 22px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--portal-border);
 }
 
@@ -641,7 +662,7 @@
 .commentMessage {
   margin: 14px 0 11px;
   color: var(--portal-text-secondary);
-  font-size: 12px;
+  font-size: var(--portal-font-body);
   line-height: 1.65;
   white-space: pre-wrap;
 }
@@ -712,7 +733,6 @@
 
 .activityContent,
 .commentMessage,
-.descriptionBox,
 .replyFeedback {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -771,6 +791,9 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .mainColumn, .sideColumn { display: contents; }
+  .management { grid-row: 4; }
+  .mainColumn > section:last-child { grid-row: 5; }
   .summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -791,15 +814,20 @@
 @container portal-content (max-width: 540px) {
   .page { padding: 18px 14px 32px; }
 
-  .headerActions {
-    gap: 8px;
-  }
+  .headerActions { gap: 8px; }
+  .ticketSummary article { gap: 3px; padding: 10px 14px; }
+  .ticketSummary article:nth-child(-n+2) { grid-column: 1 / -1; border-left: 0; }
+  .ticketSummary article:nth-child(2) { border-top: 1px solid var(--portal-border); }
+  .ticketSummary article:nth-child(2) a { justify-self: start; padding: 4px 0; }
+  .ticketSummary .summaryText { font-size: 13px; }
 
-  .formGrid,
-  .infoGrid {
+  .formGrid {
     grid-template-columns: 1fr;
   }
 
+  .commentItem,
+  .panelHeader,
+  .threadHeader,
   .formSection,
   .formFooter,
   .commentForm {

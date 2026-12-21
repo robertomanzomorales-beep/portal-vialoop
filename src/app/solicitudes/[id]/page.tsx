@@ -1,5 +1,7 @@
 import RequestForm from "../RequestForm";
-import { formatDate, formatDateTime, getPriorityClass, getPriorityLabel, getStatusClass, getStatusLabel } from "../request-view";
+import { maskMailCredentials } from "@/lib/mail-archive";
+import { replyEnvelope } from "../reply-delivery";
+import { mailSummary, requestNumber, formatDate, formatDateTime, getPriorityClass, getPriorityLabel, getStatusClass, getStatusLabel } from "../request-view";
 import MailReader from "@/app/hosting/correos/MailReader";
 import ClientProjectSelector from "../nuevo/ClientProjectSelector";
 import { randomUUID } from "node:crypto";
@@ -101,29 +103,20 @@ export default async function SupportRequestDetailPage({
           id,
         },
         include: {
-          client: true,
-          project: true,
+          client: { select: { id: true, businessName: true, tradeName: true, email: true, mainContactName: true } },
+          project: { select: { id: true, clientId: true, domain: true, name: true } },
           assignedTo: { select: { name: true, role: true } },
           comments: {
-            orderBy: {
-              createdAt: "desc",
-            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           },
           activityLogs: {
-            orderBy: {
-              createdAt: "desc",
-            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             take: 50,
             include: {
               user: { select: { name: true } },
             },
           },
-          _count: {
-            select: {
-              comments: true,
-              attachments: true,
-            },
-          },
+          _count: { select: { attachments: true } },
         },
       }),
 
@@ -188,9 +181,26 @@ export default async function SupportRequestDetailPage({
   if (request.project && !linkedProjects.some((item) => item.id === request.projectId)) {
     linkedProjects.push(request.project);
   }
-  const latestReply = request.activityLogs.find((entry) => entry.action.startsWith("SUPPORT_REPLY_"));
+  const envelope = replyEnvelope(request);
+  const customer = request.client?.tradeName || request.client?.businessName || request.requesterName || "Sin cliente asociado";
+  const latestContact = request.activityLogs.find(entry => entry.clientId === request.clientId && mailSummary[entry.action]);
+  const latestReply = request.activityLogs.find(entry => entry.action.startsWith("SUPPORT_REPLY_"));
   const canRecover = latestReply?.action === "SUPPORT_REPLY_FAILED" &&
     latestReply.userId === currentUser.id && latestReply.clientId === request.clientId;
+  const contacts = new Map<string, string>();
+  let lastSender: string | undefined;
+  for (const entry of request.activityLogs) {
+    if (entry.clientId !== request.clientId) continue;
+    const copy = entry.metadata as { commentId?: string; recipientEmail?: string; fromEmail?: string } | null;
+    if (entry.action === "SUPPORT_REPLY_SENT" && copy?.commentId && copy.recipientEmail) {
+      contacts.set(copy.commentId, copy.recipientEmail);
+    }
+    if (entry.action === "SUPPORT_EMAIL_REPLY_RECEIVED" && copy?.commentId && copy.fromEmail) {
+      contacts.set(copy.commentId, copy.fromEmail);
+      if (latestContact?.id === entry.id) lastSender = copy.fromEmail;
+    }
+  }
+  const lastNote = request.activityLogs.find(entry => entry.action === "SUPPORT_COMMENT_CREATED");
 
   const updateAction =
     updateSupportRequest.bind(
@@ -209,38 +219,24 @@ export default async function SupportRequestDetailPage({
     <main className={styles.page}>
       <header className={styles.header}>
         <div>
-          <span className={styles.eyebrow}>
-            Solicitud #
-            {request.number
-              .toString()
-              .padStart(4, "0")}
-          </span>
-
-          <h1>{request.subject}</h1>
-
-          <p>
-            Registrada el{" "}
-            {formatDateTime(request.createdAt)} para{" "}
-            {request.client?.businessName ??
-              request.requesterName ??
-              request.requesterEmail ??
-              "un remitente sin asociar"}.
-          </p>
+          <Link className={styles.textLink} href="/solicitudes">← Solicitudes</Link>
+          <div className={styles.ticketMeta}>
+            <span className={styles.eyebrow}>Solicitud {requestNumber(request.number)}</span>
+            <span className={`${styles.status} ${getStatusClass(request.status)}`}>{getStatusLabel(request.status)}</span>
+            <span className={`${styles.priority} ${getPriorityClass(request.priority)}`}>
+              Prioridad {getPriorityLabel(request.priority).toLowerCase()}
+            </span>
+          </div>
+          <h1>{envelope.subject}</h1>
+          <p>{customer} · {formatDateTime(request.createdAt)}</p>
         </div>
 
         <div className={styles.headerActions}>
           <a className={styles.primaryButton} href="#respuesta">Responder</a>
-          <Link
-            className={styles.secondaryButton}
-            href="/solicitudes"
-          >
-            Volver a solicitudes
-          </Link>
-
           {request.clientId && (
             <Link
               className={styles.secondaryButton}
-              href={`/clientes/${request.clientId}`}
+              href={`/clientes/${request.clientId}?vista=solicitudes`}
             >
               Ver cliente
             </Link>
@@ -290,150 +286,75 @@ export default async function SupportRequestDetailPage({
         </div>
       )}
 
-      <section className={styles.summary}>
+      <section className={`${styles.summary} ${styles.ticketSummary}`} aria-label="Datos de atención">
         <article>
-          <span>Estado actual</span>
-
-          <strong>
-            <span
-              className={`${styles.status} ${getStatusClass(
-                request.status,
-              )}`}
-            >
-              {getStatusLabel(request.status)}
-            </span>
-          </strong>
-
-
+          <span>Solicitante</span>
+          <strong className={styles.summaryText}>{envelope.email || "Sin correo registrado"}</strong>
         </article>
-
         <article>
-          <span>Prioridad</span>
-
-          <strong>
-            <span
-              className={`${styles.priority} ${getPriorityClass(
-                request.priority,
-              )}`}
-            >
-              {getPriorityLabel(request.priority)}
-            </span>
-          </strong>
-
-
+          <span>Servicio</span>
+          <strong className={styles.summaryText}>{request.project?.domain || request.project?.name || "Solicitud general"}</strong>
+          {request.clientId && (
+            <Link className={styles.textLink}
+              href={`/clientes/${request.clientId}#acceso${request.projectId ? "-" + request.projectId : ""}`}
+              target="_blank" rel="noopener noreferrer" prefetch={false}>
+              Acceso a hosting <span aria-hidden="true">↗</span>
+            </Link>
+          )}
         </article>
-
         <article>
           <span>Responsable</span>
-
-          <strong className={styles.summaryText}>
-            {request.assignedTo?.name ??
-              "Sin asignar"}
-          </strong>
-
-
+          <strong className={styles.summaryText}>{request.assignedTo?.name || "Sin asignar"}</strong>
         </article>
-
         <article>
-          <span>Actividad</span>
-          <a className={styles.textLink} href="#historial">
-            {request._count.comments} comentarios · {request._count.attachments} archivos
-          </a>
+          <span>Entrega estimada</span>
+          <strong className={styles.summaryText}>{formatDate(request.estimatedDelivery)}</strong>
         </article>
       </section>
 
       <div className={styles.detailLayout}>
         <div className={styles.mainColumn}>
-          <section className={styles.formPanel}>
-            <section className={styles.formSection}>
-              <div className={styles.sectionHeader}>
-                <h2>Información de la solicitud</h2>
-
-
-              </div>
-
-              <div className={styles.infoGrid}>
-                <div className={styles.infoBlock}>
-                  <span>Cliente</span>
-
-                  <strong>
-                    {request.client?.businessName ??
-                      request.requesterName ??
-                      "Remitente sin asociar"}
-                  </strong>
-
-                  <small>
-                    {request.requesterEmail ??
-                      request.client?.email ??
-                      "Sin correo registrado"}
-                  </small>
+          <section className={styles.panel} id="historial">
+            <div className={styles.threadHeader}>
+              <h2>Conversación</h2>
+              {request._count.attachments > 0 && <small>Archivos adjuntos ({request._count.attachments})</small>}
+            </div>
+            <div className={styles.commentsList}>
+              {request.comments.map(comment => {
+                const address = contacts.get(comment.id);
+                const inbound = comment.authorType === "CLIENT";
+                const label = comment.internal ? "Interno" : inbound ? "Cliente" : address ? "Correo enviado" : "Visible";
+                return (
+                  <article className={styles.commentItem} key={comment.id}>
+                    <div className={styles.commentHeader}>
+                      <div>
+                        <strong>{comment.authorName}</strong>
+                        {address && address !== comment.authorName && <span>{inbound ? "De " : "Para "}{address}</span>}
+                        {!address && !inbound && <span>{getAuthorTypeLabel(comment.authorType)}</span>}
+                      </div>
+                      <span className={comment.internal ? styles.commentInternal : styles.commentVisible}>{label}</span>
+                    </div>
+                    <p className={styles.commentMessage}>{maskMailCredentials(comment.message)}</p>
+                    <time dateTime={comment.createdAt.toISOString()}>{formatDateTime(comment.createdAt)}</time>
+                  </article>
+                );
+              })}
+              <article className={styles.commentItem}>
+                <div className={styles.commentHeader}>
+                  <strong>{request.requesterName || customer}</strong>
+                  <span className={styles.original}>Solicitud inicial</span>
                 </div>
+                <p className={styles.commentMessage}>{maskMailCredentials(request.description)}</p>
+                <time dateTime={request.createdAt.toISOString()}>{formatDateTime(request.createdAt)}</time>
+              </article>
+            </div>
+          </section>
 
-                <div className={styles.infoBlock}>
-                  <span>Proyecto asociado</span>
-
-                  <strong>
-                    {request.project?.domain ??
-                      request.project?.name ??
-                      "Sin proyecto asociado"}
-                  </strong>
-
-                  <small>
-                    {request.project
-                      ? request.project.name
-                      : "Solicitud general del cliente"}
-                  </small>
-                  {request.clientId && (
-                    <Link
-                      className={styles.textLink}
-                      href={`/clientes/${request.clientId}#acceso${request.projectId ? "-" + request.projectId : ""}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      prefetch={false}
-                    >
-                      Acceso a hosting <span aria-hidden="true">↗</span>
-                    </Link>
-                  )}
-                </div>
-
-                <div className={styles.infoBlock}>
-                  <span>Fecha de registro</span>
-
-                  <strong>
-                    {formatDateTime(request.createdAt)}
-                  </strong>
-                </div>
-
-                <div className={styles.infoBlock}>
-                  <span>Entrega estimada</span>
-
-                  <strong>
-                    {formatDate(
-                      request.estimatedDelivery,
-                    )}
-                  </strong>
-                </div>
-              </div>
-
-              <div className={styles.descriptionBox}>
-                <span>Descripción</span>
-
-                <p>{request.description}</p>
-              </div>
-            </section>
-
+          <details className={`${styles.panel} ${styles.management}`}>
+            <summary>Gestión de la solicitud</summary>
             <RequestForm action={updateAction} key={request.updatedAt.toISOString()}>
               <input type="hidden" name="version" value={request.updatedAt.toISOString()} />
               <section className={styles.formSection}>
-                <div className={styles.sectionHeader}>
-                  <h2>Gestión de la solicitud</h2>
-
-                  <p>
-                    Actualiza el estado, responsable,
-                    prioridad, plazo y observaciones internas.
-                  </p>
-                </div>
-
                 <div className={styles.formGrid}>
                   <ClientProjectSelector
                     clients={linkedClients.map((client) => ({
@@ -573,20 +494,13 @@ export default async function SupportRequestDetailPage({
                       }
                       name="internalNotes"
                       placeholder="Avances, acuerdos, antecedentes técnicos o instrucciones internas."
-                      rows={7}
+                      rows={3}
                     />
                   </label>
                 </div>
               </section>
 
               <footer className={styles.formFooter}>
-                <Link
-                  className={styles.secondaryButton}
-                  href="/solicitudes"
-                >
-                  Cancelar
-                </Link>
-
                 <button
                   className={styles.primaryButton}
                   type="submit"
@@ -595,165 +509,11 @@ export default async function SupportRequestDetailPage({
                 </button>
               </footer>
             </RequestForm>
-          </section>
-        </div>
-
-        <aside className={styles.sideColumn}>
-          <section className={styles.panel} id="respuesta">
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>Responder al cliente</h2>
-                <p>Desde hosting@vialoop.cl</p>
-                {latestReply && (
-                  <a className={styles.textLink} href={"#mensaje-" + latestReply.id}>
-                    {getActivityLabel(latestReply.action)} · {formatDateTime(latestReply.createdAt)}
-                  </a>
-                )}
-              </div>
-            </div>
-
-            <SupportReplyForm
-              key={request.id + ":" + request.clientId}
-              requestId={request.id}
-              version={request.updatedAt.toISOString()}
-              failedId={canRecover ? latestReply.id : undefined}
-              initialAttemptId={randomUUID()}
-              initialRecipient={request.requesterEmail ?? request.client?.email ?? ""}
-              initialStatus={request.status}
-            />
-          </section>
+          </details>
 
           <section className={styles.panel}>
             <div className={styles.panelHeader}>
-              <div>
-                <h2>Agregar comentario</h2>
-
-                <p>
-                  El comentario se guarda en la solicitud. Para enviar un correo, usa «Responder al cliente».
-                </p>
-              </div>
-            </div>
-
-            <RequestForm
-              key={request._count.comments}
-              action={commentAction}
-              className={styles.commentForm}
-            >
-              <label className={styles.field}>
-                <span>Autor</span>
-
-                <input
-                  defaultValue={currentUser.name}
-                  name="authorName"
-                  required
-                  type="text"
-                />
-              </label>
-
-              <label className={styles.field}>
-                <span>Comentario *</span>
-
-                <textarea
-                  name="message"
-                  placeholder="Escribe el avance o antecedente que debe quedar registrado."
-                  required
-                  rows={6}
-                />
-              </label>
-
-              <label className={styles.checkboxField}>
-                <input
-                  defaultChecked
-                  name="internal"
-                  type="checkbox"
-                />
-
-                <span>
-                  Comentario interno, visible solo para
-                  Vialoop
-                </span>
-              </label>
-
-              <button
-                className={styles.primaryButton}
-                type="submit"
-              >
-                Agregar comentario
-              </button>
-            </RequestForm>
-          </section>
-
-          <section className={styles.panel} id="historial">
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>Comentarios</h2>
-
-                <p>
-                  {request.comments.length} registros asociados
-                  a la solicitud.
-                </p>
-              </div>
-            </div>
-
-            {request.comments.length === 0 ? (
-              <div className={styles.emptyCompact}>
-                Todavía no existen comentarios registrados.
-              </div>
-            ) : (
-              <div className={styles.commentsList}>
-                {request.comments.map((comment) => (
-                  <article
-                    className={styles.commentItem}
-                    key={comment.id}
-                  >
-                    <div className={styles.commentHeader}>
-                      <div>
-                        <strong>
-                          {comment.authorName}
-                        </strong>
-
-                        <span>
-                          {getAuthorTypeLabel(
-                            comment.authorType,
-                          )}
-                        </span>
-                      </div>
-
-                      <span
-                        className={
-                          comment.internal
-                            ? styles.commentInternal
-                            : styles.commentVisible
-                        }
-                      >
-                        {comment.internal
-                          ? "Interno"
-                          : "Visible"}
-                      </span>
-                    </div>
-
-                    <p className={styles.commentMessage}>
-                      {comment.message}
-                    </p>
-
-                    <time>
-                      {formatDateTime(comment.createdAt)}
-                    </time>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>Historial de actividad</h2>
-
-                <p>
-                  Últimos movimientos, del más reciente al más antiguo.
-                </p>
-              </div>
+              <h2>Historial de actividad</h2>
             </div>
 
             {request.activityLogs.length === 0 ? (
@@ -779,18 +539,18 @@ export default async function SupportRequestDetailPage({
                       </strong>
 
                       <p>
-                        {activity.description ??
+                        {(activity.description && maskMailCredentials(activity.description)) ||
                           "Actividad registrada en el sistema."}
                       </p>
 
-                      {activity.action.startsWith("SUPPORT_REPLY_") && (
+                      {activity.clientId === request.clientId && activity.action.startsWith("SUPPORT_REPLY_") && (
                         <MailReader
                           query={new URLSearchParams({
                             tipo: "correo",
                             id: activity.id,
                             ...(activity.clientId && { cliente: activity.clientId }),
                           }).toString()}
-                          subject={request.subject}
+                          subject={envelope.subject}
                         />
                       )}
                       <div className={styles.activityMeta}>
@@ -811,6 +571,47 @@ export default async function SupportRequestDetailPage({
               </div>
             )}
           </section>
+        </div>
+
+        <aside className={styles.sideColumn}>
+          <section className={styles.panel} id="respuesta">
+            <div className={styles.panelHeader}>
+              <h2>Responder al cliente</h2>
+              <p>Desde {envelope.from}</p>
+              {latestContact && (
+                <a className={styles.textLink} href={"#mensaje-" + latestContact.id}>
+                  {mailSummary[latestContact.action]} · {formatDateTime(latestContact.createdAt)}
+                </a>
+              )}
+            </div>
+            <SupportReplyForm
+              key={request.id + ":" + request.clientId}
+              requestId={request.id}
+              version={request.updatedAt.toISOString()}
+              failedId={canRecover ? latestReply.id : undefined}
+              initialAttemptId={randomUUID()}
+              envelope={envelope}
+              lastSender={lastSender}
+              initialStatus={request.status}
+            />
+          </section>
+
+          <details className={`${styles.panel} ${styles.note}`}>
+            <summary>Agregar comentario</summary>
+            <RequestForm key={lastNote?.id || "nuevo"} action={commentAction} className={styles.commentForm}>
+              <input type="hidden" name="authorName" value={currentUser.name} />
+              <label className={styles.field}>
+                <span>Comentario de {currentUser.name}</span>
+                <textarea name="message" placeholder="Avances o acuerdos del equipo" required rows={4} />
+              </label>
+              <label className={styles.checkboxField}>
+                <input defaultChecked name="internal" type="checkbox" />
+                <span>Interno, solo para Vialoop</span>
+              </label>
+              <small>Se guarda en la solicitud sin enviar correo.</small>
+              <button className={styles.secondaryButton} type="submit">Guardar comentario</button>
+            </RequestForm>
+          </details>
         </aside>
       </div>
     </main>

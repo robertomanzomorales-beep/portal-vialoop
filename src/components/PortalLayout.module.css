@@ -768,6 +768,7 @@
 
   .main {
     margin-left: 0;
+    transition: none;
   }
 
   .main > :global(main) {
@@ -781,6 +782,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .main,
   .sidebar,
   .routeProgress i,
   .alertPopover {

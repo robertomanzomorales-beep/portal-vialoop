@@ -4,6 +4,9 @@ import {
 } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma, type SupportRequest } from "@/generated/prisma/client";
+import { mailFailure } from "@/lib/client-mail";
+import { maskMailCredentials } from "@/lib/mail-archive";
 import { prisma } from "@/lib/prisma";
 import { sendSupportAcknowledgement } from "@/lib/support-email";
 
@@ -88,18 +91,12 @@ function getHeader(
     ?.Value?.trim();
 }
 
-function normalizeEmail(value: string | undefined) {
-  if (!value) {
-    return "";
-  }
-
-  const angleMatch = value.match(/<([^<>\s]+@[^<>\s]+)>/);
-  const candidate = angleMatch?.[1] ?? value;
-  const plainMatch = candidate.match(
-    /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i,
-  );
-
-  return plainMatch?.[0]?.trim().toLowerCase() ?? "";
+function normalizeEmail(value: string | null | undefined) {
+  const raw = value?.trim() || "";
+  const candidate = raw.match(/^[^<>\r\n]*<([^<>\s]+)>$/)?.[1] ?? raw;
+  return candidate.length <= 254 && /^[^\s@<>,;:"\\]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(candidate)
+    ? candidate.toLowerCase()
+    : "";
 }
 
 function normalizeDomain(value: string | null | undefined) {
@@ -169,24 +166,63 @@ function getTicketNumber(subject: string) {
 
   const value = Number(match[1]);
 
-  return Number.isSafeInteger(value) && value > 0
+  return Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647
     ? value
     : null;
 }
 
-function getReferencedMessageIds(
-  headers: PostmarkHeader[] | undefined,
-) {
-  const rawReferences = [
-    getHeader(headers, "In-Reply-To"),
-    getHeader(headers, "References"),
-  ]
-    .filter((value): value is string => Boolean(value))
-    .join(" ");
+async function referencedRequestId(headers: PostmarkHeader[] | undefined) {
+  const messageIds = (name: string) => getHeader(headers, name)?.match(/<[^<>\s]+>|[^\s<>]+@[^\s<>]+/g) ?? [];
+  // A direct reply identifies the parent. Older references are ordered oldest first.
+  const ids = [...messageIds("In-Reply-To"), ...messageIds("References").reverse()]
+    .slice(0, 30)
+    .map(id => id.replace(/^<|>$/g, ""));
+  if (!ids.length) return null;
 
-  return Array.from(
-    new Set(rawReferences.match(/<[^<>]+>/g) ?? []),
-  ).slice(0, 30);
+  const matches = await prisma.supportEmailMessage.findMany({
+    where: { internetMessageId: { in: ids.flatMap(id => [id, `<${id}>`]) } },
+    select: { internetMessageId: true, supportRequestId: true },
+  });
+  for (const id of ids) {
+    const requests = new Set(matches
+      .filter(row => row.internetMessageId === id || row.internetMessageId === `<${id}>`)
+      .map(row => row.supportRequestId));
+    if (requests.size === 1) return requests.values().next().value;
+  }
+  return null;
+}
+
+type ReplyTarget = Pick<SupportRequest, "id" | "number" | "clientId" | "projectId" | "status"> & {
+  requesterEmail: string | null;
+  clientEmail: string | null;
+};
+
+// Hold the ticket through the comment and status update. A reassignment or a
+// simultaneous reply must not attach the message to the wrong customer.
+async function replyTarget(tx: Prisma.TransactionClient, by: Prisma.Sql, sender: string) {
+  const [ticket] = await tx.$queryRaw<ReplyTarget[]>`
+    SELECT r.id, r.number, r."clientId", r."projectId", r.status,
+           r."requesterEmail", c.email AS "clientEmail"
+    FROM "SupportRequest" r
+    LEFT JOIN "Client" c ON c.id = r."clientId"
+    WHERE ${by}
+    FOR UPDATE OF r
+  `;
+  if (!ticket) return null;
+  if (sender === normalizeEmail(ticket.requesterEmail || ticket.clientEmail)) return ticket;
+
+  // Support may have replied to an alternate address. Only an accepted
+  // outgoing message on this ticket and its current client qualifies.
+  const sent = await tx.activityLog.findFirst({
+    where: {
+      supportRequestId: ticket.id,
+      clientId: ticket.clientId,
+      action: { in: ["SUPPORT_REPLY_SENT", "SUPPORT_REPLY_ACCEPTED"] },
+      metadata: { path: ["recipientEmail"], equals: sender, mode: "insensitive" },
+    },
+    select: { id: true },
+  });
+  return sent ? ticket : null;
 }
 
 function isAutomatedMessage(payload: PostmarkInboundPayload) {
@@ -223,11 +259,11 @@ function getStableProviderMessageId(
   }
 
   const fingerprint = [
-    payload.From,
-    payload.To,
+    payload.From || payload.FromFull?.Email,
+    payload.To || payload.OriginalRecipient,
     payload.Date,
     payload.Subject,
-    payload.TextBody,
+    payload.TextBody || payload.StrippedTextReply || payload.HtmlBody,
   ].join("|");
 
   return `postmark-fallback:${createHash("sha256")
@@ -236,45 +272,14 @@ function getStableProviderMessageId(
 }
 
 async function findClientAndProject(fromEmail: string) {
-  const directClient = await prisma.client.findFirst({
-    where: {
-      email: {
-        equals: fromEmail,
-        mode: "insensitive",
-      },
-    },
-    select: {
-      id: true,
-    },
+  const email = { equals: fromEmail, mode: "insensitive" as const };
+  const clients = await prisma.client.findMany({
+    where: { OR: [{ email }, { users: { some: { email, active: true } } }] },
+    select: { id: true },
+    take: 2,
   });
-
-  if (directClient) {
-    return {
-      clientId: directClient.id,
-      projectId: null,
-    };
-  }
-
-  const portalUser = await prisma.user.findFirst({
-    where: {
-      email: {
-        equals: fromEmail,
-        mode: "insensitive",
-      },
-      clientId: {
-        not: null,
-      },
-    },
-    select: {
-      clientId: true,
-    },
-  });
-
-  if (portalUser?.clientId) {
-    return {
-      clientId: portalUser.clientId,
-      projectId: null,
-    };
+  if (clients.length) {
+    return { clientId: clients.length === 1 ? clients[0].id : null, projectId: null };
   }
 
   const senderDomain = normalizeDomain(
@@ -311,16 +316,18 @@ async function findClientAndProject(fromEmail: string) {
     },
   });
 
-  const matchedProject = projects.find(
+  const matches = projects.filter(
     (project) =>
       normalizeDomain(project.domain) === senderDomain,
   );
 
   return {
-    clientId: matchedProject?.clientId ?? null,
-    projectId: matchedProject?.id ?? null,
+    clientId: matches.length === 1 ? matches[0].clientId : null,
+    projectId: matches.length === 1 ? matches[0].id : null,
   };
 }
+
+const acknowledgementPending = "Envío de confirmación por verificar.";
 
 async function sendPendingAcknowledgement(
   emailMessageId: string,
@@ -330,6 +337,18 @@ async function sendPendingAcknowledgement(
   requesterName: string | null,
   internetMessageId: string | null,
 ) {
+  // Repeated webhook deliveries can overlap while the first SMTP call is in flight.
+  const claimed = await prisma.supportEmailMessage.updateMany({
+    where: {
+      id: emailMessageId,
+      automaticReplyRequired: true,
+      automaticReplySentAt: null,
+      OR: [{ automaticReplyError: null }, { automaticReplyError: { not: acknowledgementPending } }],
+    },
+    data: { automaticReplyError: acknowledgementPending },
+  });
+  if (!claimed.count) return "not-required" as const;
+
   try {
     const delivery = await sendSupportAcknowledgement({
       to: requesterEmail,
@@ -392,25 +411,17 @@ async function sendPendingAcknowledgement(
 
     return "sent" as const;
   } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : "No fue posible enviar la confirmación.";
-
-    await prisma.supportEmailMessage.update({
-      where: {
-        id: emailMessageId,
-      },
-      data: {
-        automaticReplyError: message.slice(0, 2_000),
-      },
+    const failure = mailFailure(error);
+    await prisma.supportEmailMessage.updateMany({
+      where: { id: emailMessageId, automaticReplySentAt: null },
+      data: { automaticReplyError: failure.status === "failed" ? failure.message : acknowledgementPending },
     });
-
-    return "failed" as const;
+    return failure.status;
   }
 }
 
 export async function POST(request: NextRequest) {
+  let providerMessageId = "";
   try {
     if (!isAuthorized(request)) {
       return NextResponse.json(
@@ -437,13 +448,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const providerMessageId =
-      getStableProviderMessageId(payload);
-    const internetMessageId =
-      getHeader(payload.Headers, "Message-ID") ?? null;
-    const requestSubject =
-      payload.Subject?.trim().slice(0, 300) ||
-      "Solicitud de soporte por correo";
+    providerMessageId = getStableProviderMessageId(payload);
+    const messageId = getHeader(payload.Headers, "Message-ID")?.replace(/^<|>$/g, "");
+    const internetMessageId = messageId && /^[^<>\s@]+@[^<>\s@]+$/.test(messageId) ? `<${messageId}>` : null;
+    const requestSubject = maskMailCredentials(
+      payload.Subject?.trim().slice(0, 300) || "Solicitud de soporte por correo",
+    );
     const requesterName =
       payload.FromFull?.Name?.trim().slice(0, 180) ||
       payload.FromName?.trim().slice(0, 180) ||
@@ -492,134 +502,71 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const existingTicketNumber =
-      getTicketNumber(requestSubject);
+    const ticketNumber = getTicketNumber(requestSubject);
+    const parentId = await referencedRequestId(payload.Headers);
+    const message = maskMailCredentials(normalizeMessageBody(payload));
+    const providedDate = payload.Date ? new Date(payload.Date) : new Date();
+    const incoming = {
+      providerMessageId,
+      internetMessageId,
+      direction: "INBOUND" as const,
+      fromEmail,
+      toEmail: payload.OriginalRecipient?.trim() || payload.To?.trim() || SUPPORT_EMAIL,
+      subject: requestSubject,
+      receivedAt: Number.isNaN(providedDate.getTime()) ? new Date() : providedDate,
+    };
 
-    const referencedMessageIds =
-      getReferencedMessageIds(payload.Headers);
+    if (parentId || ticketNumber) {
+      const by = parentId ? Prisma.sql`r.id = ${parentId}` : Prisma.sql`r.number = ${ticketNumber}`;
+      const reply = await prisma.$transaction(async tx => {
+        const ticket = await replyTarget(tx, by, fromEmail);
+        if (!ticket) return null;
 
-    let existingRequest = existingTicketNumber
-      ? await prisma.supportRequest.findUnique({
-          where: {
-            number: existingTicketNumber,
-          },
-          select: {
-            id: true,
-            number: true,
-            clientId: true,
-            projectId: true,
-            status: true,
-          },
-        })
-      : null;
-
-    if (!existingRequest && referencedMessageIds.length > 0) {
-      const referencedEmail =
-        await prisma.supportEmailMessage.findFirst({
-          where: {
-            internetMessageId: {
-              in: referencedMessageIds,
-            },
-          },
-          select: {
-            supportRequest: {
-              select: {
-                id: true,
-                number: true,
-                clientId: true,
-                projectId: true,
-                status: true,
-              },
-            },
+        await tx.supportEmailMessage.create({
+          data: { ...incoming, supportRequestId: ticket.id },
+        });
+        const comment = await tx.supportComment.create({
+          select: { id: true },
+          data: {
+            supportRequestId: ticket.id,
+            authorName: requesterName || fromEmail,
+            authorType: "CLIENT",
+            message,
+            internal: false,
           },
         });
-
-      existingRequest =
-        referencedEmail?.supportRequest ?? null;
-    }
-
-    if (existingRequest) {
-        const message = normalizeMessageBody(payload);
-        const receivedAt = payload.Date
-          ? new Date(payload.Date)
-          : new Date();
-
-        await prisma.$transaction(async (transaction) => {
-          await transaction.supportEmailMessage.create({
-            data: {
-              supportRequestId: existingRequest.id,
-              providerMessageId,
-              internetMessageId,
-              direction: "INBOUND",
-              fromEmail,
-              toEmail:
-                payload.OriginalRecipient?.trim() ||
-                payload.To?.trim() ||
-                SUPPORT_EMAIL,
-              subject: requestSubject,
-              receivedAt: Number.isNaN(receivedAt.getTime())
-                ? new Date()
-                : receivedAt,
-            },
-          });
-
-          await transaction.supportComment.create({
-            data: {
-              supportRequestId: existingRequest.id,
-              authorName: requesterName || fromEmail,
-              authorType: "CLIENT",
-              message,
-              internal: false,
-            },
-          });
-
-          if (
-            existingRequest.status === "WAITING_FOR_CLIENT"
-          ) {
-            await transaction.supportRequest.update({
-              where: {
-                id: existingRequest.id,
-              },
-              data: {
-                status: "UNDER_REVIEW",
-              },
-            });
-          }
-
-          await transaction.activityLog.create({
-            data: {
-              clientId: existingRequest.clientId,
-              projectId: existingRequest.projectId,
-              supportRequestId: existingRequest.id,
-              action: "SUPPORT_EMAIL_REPLY_RECEIVED",
-              entityType: "SupportRequest",
-              entityId: existingRequest.id,
-              description: `Respuesta recibida por correo desde ${fromEmail}.`,
-              metadata: {
-                provider: "postmark",
-                providerMessageId,
-              },
-            },
-          });
+        await tx.supportRequest.update({
+          where: { id: ticket.id },
+          data: {
+            updatedAt: new Date(),
+            ...(ticket.status === "WAITING_FOR_CLIENT" && { status: "UNDER_REVIEW" }),
+          },
         });
+        await tx.activityLog.create({
+          data: {
+            clientId: ticket.clientId,
+            projectId: ticket.projectId,
+            supportRequestId: ticket.id,
+            action: "SUPPORT_EMAIL_REPLY_RECEIVED",
+            entityType: "SupportRequest",
+            entityId: ticket.id,
+            description: `Respuesta recibida por correo desde ${fromEmail}.`,
+            metadata: { provider: "postmark", providerMessageId, fromEmail, commentId: comment.id },
+          },
+        });
+        return ticket;
+      });
 
+      if (reply) {
         revalidatePath("/");
         revalidatePath("/solicitudes");
-        revalidatePath(`/solicitudes/${existingRequest.id}`);
-
-        return NextResponse.json({
-          accepted: true,
-          kind: "reply",
-          requestNumber: existingRequest.number,
-        });
+        revalidatePath(`/solicitudes/${reply.id}`);
+        if (reply.clientId) revalidatePath(`/clientes/${reply.clientId}`);
+        return NextResponse.json({ accepted: true, kind: "reply", requestNumber: reply.number });
+      }
     }
 
-    const association =
-      await findClientAndProject(fromEmail);
-    const description = normalizeMessageBody(payload);
-    const receivedAt = payload.Date
-      ? new Date(payload.Date)
-      : new Date();
+    const association = await findClientAndProject(fromEmail);
 
     const created = await prisma.$transaction(
       async (transaction) => {
@@ -629,7 +576,7 @@ export async function POST(request: NextRequest) {
               clientId: association.clientId,
               projectId: association.projectId,
               subject: requestSubject,
-              description,
+              description: message,
               priority: "NORMAL",
               status: "RECEIVED",
               source: "EMAIL",
@@ -643,20 +590,9 @@ export async function POST(request: NextRequest) {
         const emailMessage =
           await transaction.supportEmailMessage.create({
             data: {
+              ...incoming,
               supportRequestId: supportRequest.id,
-              providerMessageId,
-              internetMessageId,
-              direction: "INBOUND",
-              fromEmail,
-              toEmail:
-                payload.OriginalRecipient?.trim() ||
-                payload.To?.trim() ||
-                SUPPORT_EMAIL,
-              subject: requestSubject,
               automaticReplyRequired: true,
-              receivedAt: Number.isNaN(receivedAt.getTime())
-                ? new Date()
-                : receivedAt,
             },
           });
 
@@ -714,7 +650,11 @@ export async function POST(request: NextRequest) {
       associated: Boolean(association.clientId),
     });
   } catch (error) {
-    console.error("Error al procesar correo de soporte:", error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" &&
+        providerMessageId && await prisma.supportEmailMessage.count({ where: { providerMessageId } })) {
+      return NextResponse.json({ accepted: true, duplicate: true, acknowledgement: "not-required" });
+    }
+    console.error("Error al procesar correo de soporte", { errorName: error instanceof Error ? error.name : undefined });
 
     return NextResponse.json(
       {

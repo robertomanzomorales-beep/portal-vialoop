@@ -12,6 +12,7 @@ import styles from "../clientes.module.css";
 import ClientIcon from "../ClientIcon";
 import ClientActions from "./ClientActions";
 import ClientProfile from "./ClientProfile";
+import ClientRequests from "./ClientRequests";
 import ClientSales from "./ClientSales";
 
 type ClientDetailPageProps = {
@@ -62,6 +63,7 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
   const ficha = `/clientes/${id}`;
   const tab = (view?: string) => ficha + directoryQuery(filters, view);
   const requestCount = client._count.supportRequests;
+  const createRequest = client.status === "ACTIVE" ? `/solicitudes/nuevo?cliente=${id}` : null;
 
   return (
     <main className={styles.page}>
@@ -82,7 +84,7 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
           <Link className={styles.secondaryButton} href={`/cotizaciones?cliente=${id}`}>Nueva cotización</Link>
           <ClientActions>
             <Link href={`/ventas?cliente=${id}`}>Registrar venta</Link>
-            <Link href={`/solicitudes/nuevo?cliente=${id}`}>Crear solicitud</Link>
+            {createRequest && view !== "solicitudes" && <Link href={createRequest}>Crear solicitud</Link>}
             <Link href={`${tab("tareas")}#task-editor`}>Programar tarea</Link>
             <Link href={`/suscripciones/nuevo?cliente=${id}`}>Asignar plan</Link>
             <Link href={`${tab()}#acceso`}>Acceso a hosting</Link>
@@ -119,7 +121,7 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
           <ClientMailHistory clientId={id} />
         </div>
       )}
-      {view === "solicitudes" && <ClientRequests clientId={id} />}
+      {view === "solicitudes" && <ClientRequests clientId={id} createHref={createRequest} />}
       {view === "tareas" && <ClientTasks client={{ id, name, service: service || "Servicio Vialoop" }} />}
       {view === "movimientos" && <ClientSales clientId={id} />}
     </main>
@@ -162,35 +164,5 @@ async function ClientWelcome({
         sentCount={emails._count}
       />
     </div>
-  );
-}
-
-const requestLabels = {
-  RECEIVED: "Recibida", UNDER_REVIEW: "En revisión", WAITING_FOR_CLIENT: "Esperando al cliente",
-  APPROVED: "Aprobada", IN_PROGRESS: "En proceso", READY_FOR_REVIEW: "Lista para revisión",
-  COMPLETED: "Completada", REJECTED: "Rechazada", OUT_OF_SCOPE: "Fuera de alcance",
-};
-
-async function ClientRequests({ clientId }: { clientId: string }) {
-  const requests = await prisma.supportRequest.findMany({
-    where: { clientId },
-    orderBy: { updatedAt: "desc" },
-    select: { id: true, number: true, subject: true, status: true, updatedAt: true, assignedTo: { select: { name: true } } },
-  });
-
-  return (
-    <section className={styles.detailPanel}>
-      <h2>Solicitudes de soporte</h2>
-      {requests.length === 0 && <p className={styles.inlineEmpty}>Sin solicitudes registradas.</p>}
-      {requests.map((request) => (
-        <Link key={request.id} className={styles.serviceRow} href={`/solicitudes/${request.id}`}>
-          <div>
-            <strong>#{request.number} · {request.subject}</strong>
-            <small>{request.assignedTo?.name || "Sin asignar"} · {formatDate(request.updatedAt)}</small>
-          </div>
-          <span>{requestLabels[request.status]}</span>
-        </Link>
-      ))}
-    </section>
   );
 }

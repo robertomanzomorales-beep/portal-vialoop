@@ -1,4 +1,24 @@
+import type { Prisma } from "@/generated/prisma/client";
 import styles from "./solicitudes.module.css";
+
+export const mailSummary: Record<string, string> = {
+  SUPPORT_REPLY_SENT: "Respuesta enviada",
+  SUPPORT_REPLY_ACCEPTED: "Correo aceptado · Registro pendiente",
+  SUPPORT_REPLY_FAILED: "Respuesta sin enviar",
+  SUPPORT_REPLY_UNCONFIRMED: "Envío por confirmar",
+  SUPPORT_REPLY_SENDING: "Envío por confirmar",
+  SUPPORT_EMAIL_REPLY_RECEIVED: "Respondió el cliente",
+  SUPPORT_REQUEST_CREATED_FROM_EMAIL: "Recibida por correo",
+};
+
+export function latestRequestContact(clientId?: string) {
+  return {
+    where: { clientId, action: { in: Object.keys(mailSummary) } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 1,
+    select: { id: true, action: true, createdAt: true },
+  } satisfies Prisma.ActivityLogFindManyArgs;
+}
 
 export function formatDate(date: Date | null | undefined) {
   if (!date) {

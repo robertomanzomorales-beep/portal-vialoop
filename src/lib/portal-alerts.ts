@@ -313,7 +313,8 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
         estimatedDelivery: true, subject: true, requesterName: true,
         client: { select: { businessName: true, tradeName: true } },
         comments: {
-          where: { internal: false },
+          // A team note is not an email reply, even if marked visible.
+          where: { internal: false, authorType: "CLIENT" },
           orderBy: { createdAt: "desc" },
           take: 1,
           select: { authorType: true, createdAt: true },

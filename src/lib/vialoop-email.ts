@@ -16,6 +16,12 @@ export function escapeEmailHtml(value: string) {
     .replaceAll("'", "&#039;");
 }
 
+export function emailParagraphs(text: string) {
+  return text.trim().split(/(?:\r?\n){2,}/)
+    .map((paragraph) => `<p style="margin:0 0 13px;color:#344054;font-size:14px;line-height:1.65;overflow-wrap:anywhere;word-wrap:break-word;">${escapeEmailHtml(paragraph).replace(/\r?\n/g, "<br />")}</p>`)
+    .join("");
+}
+
 export function plainTextEmailContent(text: string) {
   return escapeEmailHtml(text)
     .split(/\r?\n/)

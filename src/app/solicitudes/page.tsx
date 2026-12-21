@@ -2,7 +2,11 @@ import Link from "next/link";
 import type { Prisma, SupportPriority, SupportStatus } from "@/generated/prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { formatDate, formatDateTime, getPriorityLabel, getStatusClass, getStatusLabel, requestNumber } from "./request-view";
+import { maskMailCredentials } from "@/lib/mail-archive";
+import {
+  formatDate, formatDateTime, getPriorityLabel, getStatusClass, getStatusLabel,
+  latestRequestContact, mailSummary, requestNumber,
+} from "./request-view";
 import styles from "./solicitudes.module.css";
 
 const closed: SupportStatus[] = ["COMPLETED", "REJECTED", "OUT_OF_SCOPE"];
@@ -33,16 +37,6 @@ const statusWhere: Record<keyof typeof states, Prisma.SupportRequestWhereInput> 
   entregas: { ...open, estimatedDelivery: { not: null } },
   completadas: { status: "COMPLETED" },
   cerradas: { status: { in: closed } },
-};
-
-const mailSummary: Record<string, string> = {
-  SUPPORT_REPLY_SENT: "Respuesta enviada",
-  SUPPORT_REPLY_ACCEPTED: "Correo aceptado · Registro pendiente",
-  SUPPORT_REPLY_FAILED: "Respuesta sin enviar",
-  SUPPORT_REPLY_UNCONFIRMED: "Envío por confirmar",
-  SUPPORT_REPLY_SENDING: "Envío por confirmar",
-  SUPPORT_EMAIL_REPLY_RECEIVED: "Respondió el cliente",
-  SUPPORT_REQUEST_CREATED_FROM_EMAIL: "Recibida por correo",
 };
 
 function searchWhere(query: string): Prisma.SupportRequestWhereInput {
@@ -108,12 +102,7 @@ export default async function SupportRequestsPage({
       client: { select: { id: true, businessName: true, tradeName: true, email: true, status: true } },
       project: { select: { name: true, domain: true } },
       assignedTo: { select: { name: true } },
-      activityLogs: {
-        where: { action: { in: Object.keys(mailSummary) } },
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: 1,
-        select: { action: true, createdAt: true },
-      },
+      activityLogs: latestRequestContact(),
     },
   });
 
@@ -200,7 +189,7 @@ export default async function SupportRequestsPage({
                     <tr key={request.id}>
                       <td>
                         <Link className={styles.subject} href={href}>
-                          <span>{requestNumber(request.number)}</span> {request.subject}
+                          <span>{requestNumber(request.number)}</span> {maskMailCredentials(request.subject)}
                         </Link>
                         <small className={last?.action === "SUPPORT_REPLY_FAILED" ? styles.warning : undefined}>
                           {last ? mailSummary[last.action] : "Actualizada"} · {formatDateTime(last?.createdAt || request.updatedAt)}
