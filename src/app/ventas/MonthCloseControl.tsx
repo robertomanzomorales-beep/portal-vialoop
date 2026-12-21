@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState } from "react";
 import type { MonthlyFinancialSummary } from "@/lib/monthly-financials";
 import {
@@ -25,6 +26,7 @@ export default function MonthCloseControl({
   summary,
   closed,
   differences,
+  excess,
   eventId,
   fingerprint,
   closedAt,
@@ -36,6 +38,7 @@ export default function MonthCloseControl({
   summary: MonthlyFinancialSummary;
   closed: boolean;
   differences: { label: string; before: string; after: string }[];
+  excess: number;
   eventId: string;
   fingerprint: string;
   closedAt: string;
@@ -119,6 +122,11 @@ export default function MonthCloseControl({
               Antes de cerrar, revisa gastos con IVA, cobros pendientes y pagos
               de hosting y planes confirmados.
             </p>
+          )}
+          {excess > 0 && (
+            <Link href={`/ventas?periodo=${period}&vista=excedentes#caja`} className={styles.excessLink} prefetch={false}>
+              La caja incluye {currency(excess)} en excedentes. Ver abonos por venta
+            </Link>
           )}
           {feedback.message ? (
             <span role="status" className={feedback.ok ? styles.closeFeedbackOk : styles.closeFeedbackError}>

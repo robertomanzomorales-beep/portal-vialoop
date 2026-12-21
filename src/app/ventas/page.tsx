@@ -91,24 +91,46 @@ function getPaymentMethodLabel(method: string) {
   return labels[method] ?? method;
 }
 
-function CashLedger({ entries, period }: { entries: CashMovement[]; period: string }) {
+function CashLedger({ entries, period, showExcess, excess }: {
+  entries: CashMovement[];
+  period: string;
+  showExcess: boolean;
+  excess: number;
+}) {
   const priorSales = entries.reduce((sum, row) => row.saleDate.slice(0, 7) < period ? sum + row.amount : sum, 0);
-  const excess = entries.reduce((sum, row) => sum + row.excess, 0);
+  const sales = new Set(entries.filter(row => row.excess > 0).map(row => row.originId));
+  // Include the original deposits as well so amounts and dates can be compared.
+  const visible = showExcess
+    ? entries.filter(row => row.origin === "sale" && sales.has(row.originId))
+      .sort((a, b) => (b.saleNumber ?? 0) - (a.saleNumber ?? 0) || a.date.localeCompare(b.date))
+    : entries;
   return (
     <section className={styles.listPanel} id="caja" aria-labelledby="cash-title">
       <header className={styles.listHeader}>
         <div>
-          <h2 id="cash-title">Movimientos de caja</h2>
-          <p>
-            {entries.length ? "Ingresos por fecha de pago, con IVA." : "Sin ingresos registrados en este mes."}
-            {priorSales > 0 && ` De ventas anteriores, ${formatCurrency(priorSales)}.`}
-            {excess > 0 && ` Excedentes incluidos, ${formatCurrency(excess)}.`}
-          </p>
+          <h2 id="cash-title">{showExcess ? "Ventas con excedente" : "Movimientos de caja"}</h2>
+          {showExcess ? (
+            <p>{excess
+              ? `${formatCurrency(excess)} de excedente en ${sales.size === 1 ? "una venta" : `${sales.size} ventas`}. Compara los abonos del mes con la cartola bancaria.`
+              : "Este mes no hay abonos que superen el total de la venta."}</p>
+          ) : (
+            <p>
+              {entries.length ? "Ingresos por fecha de pago, con IVA." : "Sin ingresos registrados en este mes."}
+              {priorSales > 0 && ` De ventas anteriores, ${formatCurrency(priorSales)}.`}
+              {excess > 0 && (
+                <Link className={styles.excessLink} href={`/ventas?periodo=${period}&vista=excedentes#caja`} prefetch={false}>
+                  {` Ver excedentes incluidos · ${formatCurrency(excess)}`}
+                </Link>
+              )}
+            </p>
+          )}
         </div>
-        <Link href={`/ventas?periodo=${period}`} className={styles.textButton} prefetch={false}>Ocultar detalle</Link>
+        <Link href={`/ventas?periodo=${period}${showExcess ? "&vista=caja#caja" : ""}`} className={styles.textButton} prefetch={false}>
+          {showExcess ? "Ver toda la caja" : "Ocultar detalle"}
+        </Link>
       </header>
       <ul className={styles.cashLedger}>
-        {entries.map((entry) => {
+        {visible.map((entry) => {
           const origin = entry.origin === "sale"
             ? `Venta #${entry.saleNumber} · ${formatDateOnly(new Date(entry.saleDate))}`
             : entry.origin === "HOSTING" ? "Pago de hosting" : "Pago de plan";
@@ -125,7 +147,10 @@ function CashLedger({ entries, period }: { entries: CashMovement[]; period: stri
                 <strong>{entry.clientName}</strong>
                 <small>{entry.service}</small>
               </div>
-              <Link href={href} prefetch={false}>{origin}</Link>
+              <Link href={href} prefetch={false}>
+                {origin}
+                {showExcess && entry.saleTotal !== undefined && <small>Total de la venta {formatCurrency(entry.saleTotal)}</small>}
+              </Link>
               <div>
                 <strong>{formatCurrency(entry.amount)}</strong>
                 {entry.excess > 0 && <small>Excedente {formatCurrency(entry.excess)}</small>}
@@ -140,8 +165,9 @@ function CashLedger({ entries, period }: { entries: CashMovement[]; period: stri
 
 export default async function SalesPage({ searchParams }: SalesPageProps) {
   const { periodo, cliente, vista } = await searchParams;
-  const showCash = vista === "caja";
-  const viewQuery = showCash ? "&vista=caja" : "";
+  const showExcess = vista === "excedentes";
+  const showCash = vista === "caja" || showExcess;
+  const viewQuery = showCash ? `&vista=${vista}` : "";
   const today = getChileDateKey();
   const thisPeriod = today.slice(0, 7);
   const { year, month, period } =
@@ -174,7 +200,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         tradeName: true,
       },
     }),
-    getMonthlyFinancials(year, month, showCash),
+    getMonthlyFinancials(year, month, true),
     getSalesTrend(chartStart, currentMonth.start),
     prisma.sale.findMany({
       where: {
@@ -362,6 +388,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
       })),
     };
   });
+  const excess = financials.cashMovements.reduce((sum, row) => sum + row.excess, 0);
   const defaultClientId = clients.some((client) => client.id === cliente) ? cliente : undefined;
 
   return (
@@ -378,7 +405,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
             </Link>
           )}
           <form className={styles.periodForm} method="get" key={period}>
-            {showCash && <input type="hidden" name="vista" value="caja" />}
+            {showCash && <input type="hidden" name="vista" value={vista} />}
             <input
               aria-label="Mes de ventas"
               defaultValue={period}
@@ -395,7 +422,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
               Siguiente ›
             </Link>
           )}
-          {period !== thisPeriod && <Link href={showCash ? "/ventas?vista=caja" : "/ventas"}>Mes actual</Link>}
+          {period !== thisPeriod && <Link href={showCash ? `/ventas?vista=${vista}` : "/ventas"}>Mes actual</Link>}
         </nav>
       </header>
 
@@ -424,7 +451,9 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         </article>
       </section>
 
-      {showCash && <CashLedger entries={financials.cashMovements} period={period} />}
+      {showCash && (
+        <CashLedger entries={financials.cashMovements} period={period} showExcess={showExcess} excess={excess} />
+      )}
       <section className={styles.listPanel}>
         <SalesManager
           clients={clients.map((client) => ({
@@ -485,6 +514,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         closedBy={latestMonthEvent?.user?.name ?? ""}
         monthLabel={monthLabel}
         key={`${period}:${latestMonthEvent?.id ?? "open"}`}
+        excess={excess}
         eventId={latestMonthEvent?.id ?? ""}
         fingerprint={financialSummaryFingerprint(summary)}
         differences={differences}

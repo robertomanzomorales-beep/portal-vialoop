@@ -328,6 +328,14 @@
   color: var(--portal-accent);
 }
 
+.excessLink {
+  color: var(--portal-warning);
+  font-size: var(--portal-font-label);
+  font-weight: var(--portal-weight-label);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .cashLedger a:hover,
 .metricCard a:hover {
   text-decoration: underline;

@@ -201,6 +201,7 @@ export type CashMovement = {
   excess: number;
   saleDate: string;
   saleNumber?: number;
+  saleTotal?: number;
   origin: "sale" | ServiceKind;
   originId: string;
   id: string;
@@ -239,11 +240,12 @@ async function loadCashSales(range: { start: Date; end: Date }, includeCash: boo
   let total = 0;
   for (const { id, amount, method, paidAt, sale } of payments) {
     const paid = paidBySale.get(sale.id) ?? sale.payments.reduce((sum, row) => sum + Number(row.amount), 0);
-    const remaining = Math.max(0, grossFromNet(Number(sale.netAmount)) - paid);
+    const saleTotal = grossFromNet(Number(sale.netAmount));
+    const remaining = Math.max(0, saleTotal - paid);
     paidBySale.set(sale.id, paid + Number(amount));
     total += Number(amount);
     entries.push({
-      id, origin: "sale", originId: sale.id, saleNumber: sale.number,
+      id, origin: "sale", originId: sale.id, saleNumber: sale.number, saleTotal,
       date: paidAt.toISOString().slice(0, 10),
       saleDate: sale.saleDate.toISOString().slice(0, 10),
       service: sale.service, clientName: sale.client.tradeName || sale.client.businessName,
