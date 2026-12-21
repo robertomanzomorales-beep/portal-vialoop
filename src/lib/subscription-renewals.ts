@@ -19,10 +19,29 @@ export function subscriptionTermEnded(endsAt: Date | null | undefined, today: st
   return Boolean(endsAt && serviceDay(endsAt) < today);
 }
 
+export function subscriptionViewStatus(
+  subscription: Pick<Subscription, "status" | "startsAt" | "endsAt">,
+  clientActive: boolean,
+  today: string,
+) {
+  if (subscription.status === "CANCELLED") return "CANCELLED";
+  if (subscriptionTermEnded(subscription.endsAt, today)) return "ENDED";
+  if (subscription.status !== "ACTIVE") return subscription.status;
+  if (!clientActive) return "PAUSED";
+  if (serviceDay(subscription.startsAt) > today) return "SCHEDULED";
+  return "ACTIVE";
+}
+
+// Charges linked to renewals are checked with getPendingRenewalIds. A stale
+// charge must not reappear as a separate installment after its cycle closes.
 export const pendingPlanPayment = {
   where: {
     status: { in: ["PENDING", "OVERDUE"] },
-    OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
+    flowOrders: { none: { status: "PAID" } },
+    AND: [
+      { OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] },
+      { OR: [{ reference: null }, { NOT: { reference: { startsWith: "renewal:" } } }] },
+    ],
   },
   orderBy: { dueDate: "asc" },
   take: 1,

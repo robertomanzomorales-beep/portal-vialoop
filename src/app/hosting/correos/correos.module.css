@@ -5,13 +5,12 @@
 
 .header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 12px 20px;
-  margin-bottom: 21px;
+  margin-bottom: 15px;
 }
 
-.headerActions,
 .connection [role="status"] {
   display: flex;
   flex-wrap: wrap;
@@ -19,8 +18,19 @@
   gap: 6px 16px;
 }
 
-.headerActions {
+.connection {
+  display: grid;
+  justify-items: end;
+}
+
+.connection [role="status"] {
   justify-content: flex-end;
+  gap: 6px 14px;
+}
+
+.connection button:disabled {
+  color: var(--portal-muted);
+  cursor: progress;
 }
 
 .connection button {
@@ -39,7 +49,7 @@
 .connection [data-ok="false"] { color: var(--portal-danger); }
 
 .header h1 {
-  margin: 0 0 5px;
+  margin: 5px 0 0;
 }
 
 .header p,
@@ -56,27 +66,75 @@
   font-size: 12px;
   font-weight: 620;
   text-underline-offset: 3px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+button.textLink {
+  cursor: pointer;
 }
 
 .textLink:hover {
   text-decoration: underline;
 }
 
+.viewLinks {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--portal-border);
+}
+
+.viewLinks a {
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  padding: 10px 2px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-body);
+  font-weight: var(--portal-weight-label);
+  transition: color var(--portal-motion-fast) ease;
+}
+
+.viewLinks a:hover,
+.viewLinks a[aria-current="page"] {
+  color: var(--portal-accent);
+}
+
+.viewLinks a[aria-current="page"] {
+  border-bottom-color: currentColor;
+}
+
+.composeView,
+.history {
+  scroll-margin-top: 125px;
+}
+
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  align-items: start;
-  gap: 16px;
+  align-items: stretch;
+}
+
+.workspace,
+.history {
+  min-width: 0;
+  background: var(--portal-surface);
+  border-radius: var(--portal-radius-md);
 }
 
 .composer,
-.preview,
-.history {
+.preview {
   min-width: 0;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
-  background: var(--portal-surface);
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--portal-border);
+}
+
+.mailWorkspace .history .panelHeader {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 
 .panelHeader {
@@ -85,7 +143,7 @@
   justify-content: space-between;
   gap: 12px;
   border-bottom: 1px solid var(--portal-border);
-  padding: 15px 18px;
+  padding: 17px 20px;
 }
 
 .panelHeader h2,
@@ -107,7 +165,7 @@
   min-width: 0;
   border: 0;
   margin: 0;
-  padding: 16px 18px 13px;
+  padding: 18px 20px;
 }
 
 .pairedFields {
@@ -196,8 +254,7 @@
   align-items: center;
   gap: 10px;
   justify-content: flex-end;
-  border-top: 1px solid var(--portal-border);
-  padding: 12px 18px;
+  padding: 0 20px 18px;
 }
 
 .primaryButton,
@@ -239,21 +296,16 @@
 .previewFrame {
   display: block;
   width: 100%;
-  height: 437px;
+  flex: 1 0 440px;
   border: 0;
-  border-radius: 0 0 var(--portal-radius-lg) var(--portal-radius-lg);
-  background: #eef2f6;
+  border-bottom-right-radius: var(--portal-radius-md);
+  background: var(--portal-surface-soft);
   color-scheme: light;
 }
 
 .history {
   container-type: inline-size;
   container-name: mail-history;
-  scroll-margin-top: 76px;
-}
-
-.page > .history {
-  margin-top: 17px;
 }
 
 .history .panelHeader {
@@ -262,17 +314,27 @@
 
 .historyLinks {
   display: flex;
-  gap: 8px 15px;
+  gap: 8px 16px;
   flex-wrap: wrap;
-  color: var(--portal-accent);
+  color: var(--portal-muted);
   font-size: var(--portal-font-label);
   font-weight: var(--portal-weight-label);
 }
 
+.historyLinks a {
+  padding-block: 5px;
+  text-underline-offset: 5px;
+}
+
 .historyLinks a[aria-current="page"],
-.historyLinks a:hover {
+.historyLinks a:hover,
+.history > footer a {
+  color: var(--portal-accent);
   text-decoration: underline;
-  text-underline-offset: 4px;
+}
+
+.historyLinks a[aria-current="page"] {
+  font-weight: var(--portal-weight-heading);
 }
 
 .history > .historyLinks {
@@ -286,7 +348,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  padding: 12px 18px;
+  padding: 15px 20px 18px;
   border-bottom: 1px solid var(--portal-border);
 }
 
@@ -294,7 +356,7 @@
 .historySearch select,
 .historySearch button {
   min-width: 0;
-  min-height: 34px;
+  min-height: 36px;
   color: var(--portal-text-secondary);
   background: var(--portal-surface);
   font-size: var(--portal-font-body);
@@ -303,11 +365,25 @@
   border-radius: var(--portal-radius-sm);
 }
 
-.historySearch input { flex: 1 1 160px; max-width: 420px; }
+.historySearch input { flex: 1 1 220px; max-width: 500px; }
 .historySearch select { min-width: 0; max-width: 100%; }
-.historySearch button { cursor: pointer; font-weight: var(--portal-weight-label); }
-.historySearch button:hover { background: var(--portal-surface-soft); }
-.historyRow:target { background: var(--portal-accent-soft); scroll-margin-top: 80px; }
+.historySearch button {
+  cursor: pointer;
+  font-weight: var(--portal-weight-label);
+  color: var(--portal-on-action);
+  background: var(--portal-action);
+  border-color: transparent;
+}
+
+.historySearch button:hover {
+  background: var(--portal-action-hover);
+}
+
+.historyRow:target,
+.historyRow:has(.readButton[aria-expanded="true"]) {
+  background: var(--portal-surface-soft);
+  box-shadow: inset 2px 0 var(--portal-accent);
+}
 
 .historyList {
   margin: 0;
@@ -317,10 +393,11 @@
 
 .historyRow {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 0.8fr) 82px 78px;
+  grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr) minmax(112px, 0.85fr) 84px 72px;
   align-items: center;
   gap: 9px 15px;
-  padding: 13px 18px;
+  padding: 14px 20px;
+  scroll-margin-top: 72px;
 }
 
 .historyRow + .historyRow {
@@ -336,6 +413,10 @@
   overflow-wrap: anywhere;
 }
 
+.historyRow:hover {
+  background: var(--portal-surface-soft);
+}
+
 .historyMessage strong {
   color: var(--portal-text);
   font-size: var(--portal-font-body);
@@ -344,6 +425,10 @@
 
 .historyContext a {
   color: var(--portal-accent);
+}
+
+.historyContext a:hover {
+  text-decoration: underline;
 }
 
 .retried { color: var(--portal-muted); }
@@ -387,8 +472,9 @@
 
 .mailDetail {
   grid-column: 1 / -1;
-  border-left: 2px solid var(--portal-border-strong);
-  padding: 6px 14px;
+  margin-top: 4px;
+  border-top: 1px solid var(--portal-border);
+  padding: 16px 0 5px;
   overflow-wrap: anywhere;
   font-size: var(--portal-font-body);
   line-height: 1.65;
@@ -396,13 +482,15 @@
 }
 
 .mailDetail p {
-  margin: 0 0 5px;
+  margin: 5px 0 0;
 }
 
 .mailBody {
-  max-width: 82ch;
+  max-width: 78ch;
   color: var(--portal-text);
   white-space: pre-wrap;
+  font-size: 14px;
+  line-height: 1.7;
 }
 
 .mailDetail a {
@@ -480,21 +568,32 @@
 
 @container portal-content (max-width: 760px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
-  .previewFrame { height: 365px; }
+  .preview { border-left: 0; border-top: 1px solid var(--portal-border); }
+  .previewFrame { flex-basis: 365px; }
 }
 
 @container portal-content (max-width: 490px) {
   .header { align-items: flex-start; flex-direction: column; }
-  .headerActions { justify-content: flex-start; }
+  .connection { justify-items: start; }
+  .connection [role="status"] { justify-content: flex-start; }
+  .viewLinks a { padding: 10px 3px; }
+  .formFooter .primaryButton { flex-grow: 1; }
+  .fields, .panelHeader { padding: 15px; }
+  .formFooter { padding: 0 15px 15px; }
   .pairedFields { grid-template-columns: minmax(0, 1fr); }
   .fields input, .fields select, .fields textarea { font-size: 16px; }
 }
 
 @container mail-history (max-width: 710px) {
-  .historyRow { grid-template-columns: minmax(0, 1fr) auto; }
+  .historyRow { grid-template-columns: minmax(0, 1fr) auto; padding: 14px 15px; gap: 6px 10px; }
+  .historyLinks { gap: 4px 14px; }
+  .historySearch { padding: 12px 15px; }
+  .historySearch input { flex: 1 1 100%; max-width: none; font-size: 16px; }
+  .historySearch select { flex: 1 1 130px; font-size: 16px; }
+  .historyMessage strong { line-height: 1.45; }
   .historyMessage { grid-column: 1; grid-row: 1; }
   .historyContext { grid-column: 1; grid-row: 2; }
   .historyDate { grid-column: 1; grid-row: 3; }
   .status { grid-column: 2; grid-row: 1; justify-self: end; }
-  .readButton { grid-column: 2; grid-row: 2 / 4; }
+  .historyRow > .readButton { grid-column: 2; grid-row: 2 / 4; min-height: 40px; }
 }

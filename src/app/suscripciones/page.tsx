@@ -1,672 +1,207 @@
 import Link from "next/link";
+import { searchKey } from "@/app/pagos/RecordSearch";
+import ServiceFilters, { serviceFilterUrl } from "@/components/ServiceFilters";
+import styles from "@/components/ServiceList.module.css";
+import { requireUser } from "@/lib/auth";
+import { getPendingRenewalIds, operationalRenewalSelect } from "@/lib/operational-renewals";
 import { prisma } from "@/lib/prisma";
-import { openSubscriptionCycle, pendingPlanPayment, serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
-import styles from "./suscripciones.module.css";
+import {
+  openSubscriptionCycle, pendingPlanPayment, serviceDay, subscriptionViewStatus,
+} from "@/lib/subscription-renewals";
 
 type SubscriptionsPageProps = {
-  searchParams: Promise<{
-    estado?: string;
-    q?: string;
-    resultado?: string;
-  }>;
+  searchParams: Promise<{ estado?: string; q?: string; plan?: string }>;
 };
 
-type StatusFilter =
-  | "todas"
-  | "ACTIVE"
-  | "PENDING"
-  | "SUSPENDED"
-  | "CANCELLED"
-  | "EXPIRED";
+const statusLabels = {
+  ACTIVE: "Activa", PENDING: "Pendiente", SUSPENDED: "Suspendida",
+  CANCELLED: "Cancelada", EXPIRED: "Vencida", ENDED: "Plazo cumplido",
+  SCHEDULED: "Programada", PAUSED: "Cliente inactivo",
+};
+const cycleLabels = { MONTHLY: "Mensual", SEMIANNUAL: "Semestral", ANNUAL: "Anual" };
+const currency = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
+const dates = new Intl.DateTimeFormat("es-CL", {
+  day: "2-digit", month: "2-digit", year: "numeric", timeZone: "America/Santiago",
+});
 
-function formatCurrency(
-  value: unknown,
-) {
-  const amount = Number(value);
-
-  if (!Number.isFinite(amount)) {
-    return "Sin monto";
-  }
-
-  return new Intl.NumberFormat("es-CL", {
-    style: "currency",
-    currency: "CLP",
-    maximumFractionDigits: 0,
-  }).format(amount);
-}
-
-function formatDate(
-  date: Date | null | undefined,
-) {
-  if (!date) {
-    return "Sin fecha";
-  }
-
-  return new Intl.DateTimeFormat(
-    "es-CL",
-    {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      timeZone:
-        "America/Santiago",
-    },
-  ).format(date);
-}
-
-function normalizeSearch(
-  value: string | null | undefined,
-) {
-  return (value ?? "")
-    .trim()
-    .toLocaleLowerCase("es-CL");
-}
-
-function getStatusLabel(
-  status: string,
-) {
-  const labels: Record<string, string> = {
-    ACTIVE: "Activa",
-    PENDING: "Pendiente",
-    SUSPENDED: "Suspendida",
-    CANCELLED: "Cancelada",
-    EXPIRED: "Vencida",
-  };
-
-  return labels[status] ?? status;
-}
-
-function getStatusClass(
-  status: string,
-) {
-  const classes: Record<string, string> = {
-    ACTIVE: styles.statusActive,
-    PENDING: styles.statusPending,
-    SUSPENDED:
-      styles.statusSuspended,
-    CANCELLED:
-      styles.statusCancelled,
-    EXPIRED: styles.statusExpired,
-  };
-
-  return (
-    classes[status] ??
-    styles.statusPending
-  );
-}
-
-function getCycleLabel(
-  cycle: string,
-) {
-  const labels: Record<string, string> = {
-    MONTHLY: "Mensual",
-    SEMIANNUAL: "Semestral",
-    ANNUAL: "Anual",
-  };
-
-  return labels[cycle] ?? cycle;
-}
-
-function buildFilterHref({
-  status,
-  query,
-}: {
-  status: StatusFilter;
-  query: string;
-}) {
-  const params =
-    new URLSearchParams();
-
-  if (status !== "todas") {
-    params.set("estado", status);
-  }
-
-  if (query) {
-    params.set("q", query);
-  }
-
-  const search = params.toString();
-
-  return search
-    ? `/suscripciones?${search}`
-    : "/suscripciones";
-}
-
-export default async function SubscriptionsPage({
-  searchParams,
-}: SubscriptionsPageProps) {
-  const resolvedSearchParams =
-    await searchParams;
-
-  const allowedStatuses: StatusFilter[] = [
-    "todas",
-    "ACTIVE",
-    "PENDING",
-    "SUSPENDED",
-    "CANCELLED",
-    "EXPIRED",
-  ];
-
-  const requestedStatus =
-    resolvedSearchParams.estado ??
-    "todas";
-
-  const activeStatus =
-    allowedStatuses.includes(
-      requestedStatus as StatusFilter,
-    )
-      ? (requestedStatus as StatusFilter)
-      : "todas";
-
-  const searchQuery = normalizeSearch(
-    resolvedSearchParams.q,
-  );
-
+export default async function SubscriptionsPage({ searchParams }: SubscriptionsPageProps) {
+  await requireUser();
+  const { q, estado, plan } = await searchParams;
+  const planId = typeof plan === "string" && plan ? plan : undefined;
+  const query = typeof q === "string" ? q.trim().slice(0, 120) : "";
+  const term = searchKey(query);
   const live = process.env.AUTO_RENEWAL_MODE?.trim().toLowerCase() === "live";
-  const todayKey = serviceDay(new Date());
-  const records =
-    await prisma.subscription.findMany({
+  const today = serviceDay(new Date());
+
+  const [selectedPlan, records] = await Promise.all([
+    planId ? prisma.plan.findUnique({ where: { id: planId }, select: { name: true, active: true } }) : null,
+    prisma.subscription.findMany({
+      where: { planId },
       orderBy: [{ renewsAt: "asc" }, { createdAt: "desc" }],
       include: {
-        client: true,
-        project: true,
-        plan: true,
+        client: { select: { businessName: true, tradeName: true, email: true, status: true } },
+        project: { select: { name: true, domain: true } },
+        plan: { select: { name: true, includedRequests: true } },
         payments: pendingPlanPayment,
         renewals: {
           where: openSubscriptionCycle,
           orderBy: { dueDate: "asc" },
-          take: 1,
-          select: { id: true, dueDate: true, amount: true, notifiedAt: true },
+          select: { ...operationalRenewalSelect, amount: true, notifiedAt: true },
         },
       },
-    });
+    }),
+  ]);
+  const pending = await getPendingRenewalIds(records.flatMap(row => row.renewals), { includeEndedPlans: true });
+  const rows = records.flatMap(row => {
+    const status = subscriptionViewStatus(row, row.client.status === "ACTIVE", today);
+    const values = [row.client.businessName, row.client.tradeName, row.client.email,
+      row.project?.name, row.project?.domain, row.plan.name, cycleLabels[row.billingCycle], statusLabels[status]];
+    if (term && !searchKey(values.join(" ")).includes(term)) return [];
 
-  const subscriptions = records.map((record) => {
-    const ended = record.status !== "CANCELLED" && subscriptionTermEnded(record.endsAt, todayKey);
-    return { ...record, ended, status: ended ? "EXPIRED" as const : record.status };
+    const cycle = row.renewals.find(item => pending.has(item.id));
+    const payment = row.payments[0];
+    const outstanding = cycle ?? payment;
+    const ended = status === "ENDED";
+    const review = !outstanding && row.renewals.length > 0;
+    const dueDate = outstanding?.dueDate ?? (ended ? row.endsAt : row.renewsAt);
+    const days = dueDate ? (Date.parse(serviceDay(dueDate)) - Date.parse(today)) / 86_400_000 : Infinity;
+    const upcoming = status === "ACTIVE" && Boolean(outstanding) && days >= 0 && days <= 30;
+    return [{ row, status, cycle, payment, outstanding, ended, dueDate, days, upcoming, review } as const];
   });
-  const filteredSubscriptions =
-    subscriptions.filter(
-      (subscription) => {
-        const matchesStatus =
-          activeStatus === "todas" ||
-          subscription.status ===
-            activeStatus;
 
-        const values = [
-          subscription.client
-            .businessName,
-          subscription.client
-            .tradeName,
-          subscription.client.email,
-          subscription.project?.name,
-          subscription.project?.domain,
-          subscription.plan.name,
-          subscription.ended ? "Plazo cumplido" : "",
-          getCycleLabel(
-            subscription.billingCycle,
-          ),
-          getStatusLabel(
-            subscription.status,
-          ),
-        ];
-
-        const matchesSearch =
-          !searchQuery ||
-          values.some((value) =>
-            normalizeSearch(
-              value,
-            ).includes(searchQuery),
-          );
-
-        return (
-          matchesStatus &&
-          matchesSearch
-        );
-      },
-    );
-
-  const today = new Date(todayKey);
-
-  const nextThirtyDays =
-    new Date(today);
-
-  nextThirtyDays.setDate(
-    nextThirtyDays.getDate() + 30,
-  );
-
-  nextThirtyDays.setHours(
-    23,
-    59,
-    59,
-    999,
-  );
-
-  const activeCount =
-    subscriptions.filter(
-      (subscription) =>
-        subscription.status ===
-        "ACTIVE",
-    ).length;
-
-  const pendingCount =
-    subscriptions.filter(
-      (subscription) =>
-        subscription.status ===
-        "PENDING",
-    ).length;
-
-  const upcomingRenewalCount =
-    subscriptions.filter(
-      (subscription) =>
-        subscription.renewsAt &&
-        subscription.renewsAt >=
-          today &&
-        subscription.renewsAt <=
-          nextThirtyDays &&
-        [
-          "ACTIVE",
-          "PENDING",
-        ].includes(
-          subscription.status,
-        ),
-    ).length;
-
-  const filters: Array<{
-    label: string;
-    value: StatusFilter;
-    count: number;
-  }> = [
-    {
-      label: "Todas",
-      value: "todas",
-      count:
-        subscriptions.length,
-    },
-    {
-      label: "Activas",
-      value: "ACTIVE",
-      count: activeCount,
-    },
-    {
-      label: "Pendientes",
-      value: "PENDING",
-      count: pendingCount,
-    },
-    {
-      label: "Suspendidas",
-      value: "SUSPENDED",
-      count:
-        subscriptions.filter(
-          (subscription) =>
-            subscription.status ===
-            "SUSPENDED",
-        ).length,
-    },
-    {
-      label: "Canceladas",
-      value: "CANCELLED",
-      count:
-        subscriptions.filter(
-          (subscription) =>
-            subscription.status ===
-            "CANCELLED",
-        ).length,
-    },
-    {
-      label: "Vencidas",
-      value: "EXPIRED",
-      count:
-        subscriptions.filter(
-          (subscription) =>
-            subscription.status ===
-            "EXPIRED",
-        ).length,
-    },
+  type Row = (typeof rows)[number];
+  const filters: { value: string; label: string; matches: (item: Row) => boolean }[] = [
+    { value: "todas", label: "Todas", matches: () => true },
+    { value: "ACTIVE", label: "Activas", matches: item => item.status === "ACTIVE" },
+    { value: "PENDING", label: "Por iniciar", matches: item => ["SCHEDULED", "PENDING"].includes(item.status) },
+    { value: "proximas", label: "Cuotas en 30 días", matches: item => item.upcoming },
+    { value: "SUSPENDED", label: "En pausa", matches: item => ["PAUSED", "SUSPENDED"].includes(item.status) },
+    { value: "CANCELLED", label: "Canceladas", matches: item => item.status === "CANCELLED" },
+    { value: "EXPIRED", label: "Vencidas", matches: item => ["EXPIRED", "ENDED"].includes(item.status) },
   ];
+  const active = filters.find(filter => filter.value === estado) ?? filters[0];
+  const counts = filters.map(({ value, label, matches }) => ({ value, label, count: rows.filter(matches).length }));
+  const filtered = rows.filter(active.matches);
+  if (active.value === "proximas") filtered.sort((a, b) => a.days - b.days);
 
   return (
     <main className={styles.page}>
       <header className={styles.header}>
         <div>
-          <span
-            className={styles.eyebrow}
-          >
-            Servicios recurrentes
-          </span>
-
           <h1>Suscripciones</h1>
-
-          <p>
-            Revisa cada vencimiento, registra un pago o vincula una venta existente.
-          </p>
+          {planId && (
+            <div className={styles.context}>
+              <strong>{selectedPlan?.name ?? "Plan no encontrado"}</strong>
+              <Link className={styles.link} href={serviceFilterUrl("/suscripciones", active.value, query)}>Quitar filtro de plan</Link>
+            </div>
+          )}
         </div>
-
-        <div
-          className={
-            styles.headerActions
-          }
-        >
-          <Link
-            className={
-              styles.secondaryButton
-            }
-            href="/planes"
-          >
-            Ver planes
-          </Link>
-
-          <Link
-            className={
-              styles.primaryButton
-            }
-            href="/suscripciones/nuevo"
-          >
-            Nueva suscripción
-          </Link>
+        <div className={styles.actions}>
+          <Link className={styles.secondary} href="/planes">Ver planes</Link>
+          {selectedPlan?.active && planId ? (
+            <Link className={styles.primary} href={`/suscripciones/nuevo?plan=${encodeURIComponent(planId)}`}>Asignar a cliente</Link>
+          ) : (
+            <Link className={styles.primary} href="/suscripciones/nuevo">Nueva suscripción</Link>
+          )}
         </div>
       </header>
-
       {!live && (
-        <div className={styles.warningMessage}>
+        <p className={styles.notice}>
           Los avisos automáticos a clientes están desactivados. Puedes enviar un aviso desde la renovación.
-        </div>
-      )}
-      <section className={styles.summary}>
-        <article>
-          <span>
-            Suscripciones registradas
-          </span>
-
-          <strong>
-            {subscriptions.length}
-          </strong>
-
-          <p>
-            Total almacenado en el sistema
-          </p>
-        </article>
-
-        <article>
-          <span>
-            Suscripciones activas
-          </span>
-
-          <strong>
-            {activeCount}
-          </strong>
-
-          <p>
-            Servicios actualmente vigentes
-          </p>
-        </article>
-
-        <article>
-          <span>
-            Suscripciones pendientes
-          </span>
-
-          <strong>
-            {pendingCount}
-          </strong>
-
-          <p>
-            Pendientes de activación
-          </p>
-        </article>
-
-        <article>
-          <span>
-            Próximas renovaciones
-          </span>
-
-          <strong>
-            {upcomingRenewalCount}
-          </strong>
-
-          <p>
-            Durante los próximos 30 días
-          </p>
-        </article>
-      </section>
-
-      <section
-        className={styles.controls}
-      >
-        <form
-          className={styles.searchForm}
-          method="get"
-        >
-          {activeStatus !==
-            "todas" && (
-            <input
-              name="estado"
-              type="hidden"
-              value={activeStatus}
-            />
-          )}
-
-          <label
-            className={
-              styles.searchField
-            }
-          >
-            <span>
-              Buscar suscripción
-            </span>
-
-            <div
-              className={
-                styles.searchRow
-              }
-            >
-              <input
-                defaultValue={
-                  resolvedSearchParams.q ??
-                  ""
-                }
-                name="q"
-                placeholder="Cliente, dominio, proyecto o plan"
-                type="search"
-              />
-
-              <button type="submit">
-                Buscar
-              </button>
-
-              {(searchQuery ||
-                activeStatus !==
-                  "todas") && (
-                <Link href="/suscripciones">
-                  Limpiar
-                </Link>
-              )}
-            </div>
-          </label>
-        </form>
-
-        <nav
-          className={styles.filters}
-        >
-          {filters.map((filter) => (
-            <Link
-              className={`${styles.filterButton} ${
-                activeStatus ===
-                filter.value
-                  ? styles.activeFilter
-                  : ""
-              }`}
-              href={buildFilterHref({
-                status: filter.value,
-                query: searchQuery,
-              })}
-              key={filter.value}
-            >
-              {filter.label}
-
-              <span>
-                {filter.count}
-              </span>
-            </Link>
-          ))}
-        </nav>
-      </section>
-
-      <section
-        className={styles.panel}
-      >
-        <div
-          className={
-            styles.panelHeader
-          }
-        >
-          <div>
-            <h2>
-              Registro de suscripciones
-            </h2>
-
-            <p>
-              {filteredSubscriptions.length} {filteredSubscriptions.length === 1 ? "suscripción" : "suscripciones"}
-            </p>
-          </div>
-        </div>
-
-        {filteredSubscriptions.length ===
-        0 ? (
-          <div
-            className={
-              styles.emptyState
-            }
-          >
-            <div
-              className={
-                styles.emptyIcon
-              }
-            >
-              +
-            </div>
-
-            <h3>
-              No existen suscripciones
-              para este filtro
-            </h3>
-
-            <p>
-              Registra una nueva
-              suscripción o modifica los
-              filtros seleccionados.
-            </p>
-
-            <Link
-              className={
-                styles.primaryButton
-              }
-              href="/suscripciones/nuevo"
-            >
-              Crear suscripción
-            </Link>
-          </div>
-        ) : (
-          <div
-            className={
-              styles.tableWrapper
-            }
-          >
-            <table
-              className={styles.table}
-            >
-              <thead>
-                <tr>
-                  <th>Cliente</th>
-                  <th>Plan y ciclo</th>
-                  <th>Cuota</th>
-                  <th>Vencimiento</th>
-                  <th>Estado</th>
-                  <th>Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredSubscriptions.map((subscription) => {
-                  const cycle = subscription.renewals[0];
-                  const active = subscription.status === "ACTIVE" && subscription.client.status === "ACTIVE";
-                  const payment = subscription.payments[0];
-                  const outstanding = cycle ?? payment;
-                  const dueDate = outstanding?.dueDate ?? (subscription.ended ? subscription.endsAt : subscription.renewsAt);
-                  const overdue = (active || outstanding) && dueDate && serviceDay(dueDate) < todayKey;
-                  const net = Number(subscription.agreedPrice);
-                  const total = outstanding?.amount ?? (net + Math.round(net * 0.19));
-                  const editPath = `/suscripciones/${subscription.id}/editar`;
-                  return (
-                    <tr key={subscription.id}>
-                      <td>
-                        <Link className={styles.clientLink} href={`/clientes/${subscription.clientId}`}>
-                          <strong>{subscription.client.businessName}</strong>
-                          <span>{subscription.client.email || "Sin correo"}</span>
-                        </Link>
-                      </td>
-                      <td>
-                        <div className={styles.planCell}>
-                          <strong>{subscription.plan.name}</strong>
-                          <span>{getCycleLabel(subscription.billingCycle)}
-                            {subscription.project && ` · ${subscription.project.domain || subscription.project.name}`}</span>
-                          {subscription.plan.includedRequests > 0 && (
-                            <span>{subscription.requestsUsed}/{subscription.plan.includedRequests} solicitudes</span>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <strong className={styles.price}>{formatCurrency(total)}</strong>
-                        <span className={styles.secondaryText}>
-                          {formatCurrency(Math.round(Number(total) / 1.19))} netos
-                        </span>
-                      </td>
-                      <td>
-                        <strong className={overdue ? styles.pastDue : styles.dateValue}>
-                          {formatDate(dueDate)}
-                        </strong>
-                        <span className={styles.secondaryText}>
-                          {subscription.ended ? (outstanding ? "Cobro pendiente" : "Fin de contrato")
-                            : !active ? "Avisos en pausa" : cycle?.notifiedAt
-                            ? `Aviso enviado el ${formatDate(cycle.notifiedAt)}`
-                            : cycle ? "Sin avisos enviados" : "Sin cuota programada"}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`${styles.status} ${getStatusClass(subscription.status)}`}>
-                          {subscription.ended ? "Plazo cumplido" : getStatusLabel(subscription.status)}
-                        </span>
-                      </td>
-                      <td>
-                        <div className={styles.rowActions}>
-                          {(active || (subscription.ended && outstanding)) && (
-                            <Link
-                              className={styles.paymentLink}
-                              href={cycle ? `/renovaciones?renovacion=${cycle.id}#renewal-${cycle.id}`
-                                : payment ? `/pagos?filtro=todos#pago-${payment.id}` : `${editPath}#vencimiento`}
-                            >
-                              {outstanding ? "Registrar pago" : "Programar cuota"}
-                            </Link>
-                          )}
-                          <Link className={styles.editButton} href={editPath}>
-                            {subscription.ended ? "Revisar plan" : "Editar"}
-                          </Link>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {live && (
-        <p className={styles.informationBox}>
-          Los planes mensuales reciben un aviso durante los siete días previos y otro al vencer si siguen pendientes.
-          El pago confirmado aparece en Ventas y programa el siguiente ciclo.
         </p>
       )}
+      <nav className={styles.summary} aria-label="Filtros de suscripciones">
+        {counts.slice(0, 4).map(filter => (
+          <Link key={filter.value} aria-current={filter.value === active.value ? "page" : undefined}
+            href={serviceFilterUrl("/suscripciones", filter.value, query, planId)}>
+            {filter.label}<strong>{filter.count}</strong>
+          </Link>
+        ))}
+      </nav>
+      <section className={styles.panel}>
+        <div className={styles.listHeader}>
+          <h2>{active.value === "todas" ? "Servicios contratados" : active.label} <span>{filtered.length}</span></h2>
+          <ServiceFilters path="/suscripciones" selected={active.value} filters={counts} search={query} planId={planId}
+            placeholder="Cliente, dominio, proyecto o plan" />
+        </div>
+        {!filtered.length ? (
+          <p className={styles.empty}>{planId && !records.length ? "Este plan aún no tiene suscripciones." : "Sin suscripciones para este filtro."}</p>
+        ) : (
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>Cliente</th>
+                <th>Plan y ciclo</th>
+                <th className={styles.amount}>Cuota con IVA</th>
+                <th>Vencimiento</th>
+                <th>Estado</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map(({ row, status, cycle, payment, outstanding, ended, dueDate, days, review }) => {
+                const editPath = `/suscripciones/${row.id}/editar`;
+                const activePlan = status === "ACTIVE";
+                const net = Number(row.agreedPrice);
+                const total = outstanding?.amount != null ? Number(outstanding.amount) : net + Math.round(net * 0.19);
+                const paymentPath = cycle ? `/renovaciones?renovacion=${cycle.id}#renewal-${cycle.id}`
+                  : payment ? `/pagos?cobro=${payment.id}#pago-${payment.id}` : null;
+                const canPay = paymentPath && (activePlan || ended || status === "SCHEDULED");
+                let detail = "Avisos en pausa";
+                if (review) detail = "Revisar cuota";
+                else if (ended) detail = outstanding ? "Cobro pendiente" : "Fin de contrato";
+                else if (status === "SCHEDULED") detail = `Inicio el ${dates.format(row.startsAt)}`;
+                else if (activePlan) {
+                  if (cycle?.notifiedAt) detail = `Aviso enviado el ${dates.format(cycle.notifiedAt)}`;
+                  else if (cycle) detail = "Sin avisos enviados";
+                  else detail = payment ? "Cobro pendiente" : "Sin cuota programada";
+                }
+                return (
+                  <tr key={row.id}>
+                    <td className={styles.name}>
+                      <Link href={`/clientes/${row.clientId}`}>
+                        <strong>{row.client.tradeName || row.client.businessName}</strong>
+                        <small>{row.client.email}</small>
+                      </Link>
+                    </td>
+                    <td className={styles.name} data-label="Plan y ciclo">
+                      <strong>{row.plan.name}</strong>
+                      <small>{cycleLabels[row.billingCycle]}{row.project && ` · ${row.project.domain || row.project.name}`}</small>
+                      {row.plan.includedRequests > 0 && <small>{row.requestsUsed}/{row.plan.includedRequests} solicitudes</small>}
+                    </td>
+                    <td className={styles.amount} data-label="Cuota con IVA">
+                      <strong>{currency.format(total)}</strong>
+                      <small>{currency.format(Math.round(total / 1.19))} netos</small>
+                    </td>
+                    <td data-label="Vencimiento">
+                      <strong className={canPay && days < 0 ? styles.overdue : undefined}>
+                        {dueDate ? dates.format(dueDate) : "Sin fecha"}
+                      </strong>
+                      <small>{detail}</small>
+                    </td>
+                    <td className={styles.stateCell}>
+                      <span className={styles.state} data-state={status}>{statusLabels[status]}</span>
+                    </td>
+                    <td>
+                      <div className={styles.actions}>
+                        {canPay && paymentPath && <Link className={styles.primary} href={paymentPath}>Registrar pago</Link>}
+                        {activePlan && !outstanding && !review && (
+                          <Link className={styles.secondary} href={`${editPath}#vencimiento`}>Programar cuota</Link>
+                        )}
+                        <Link className={styles.link} href={editPath}>{ended || review ? "Revisar plan" : "Editar"}</Link>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </section>
+      {live && <p className={styles.note}>
+        Los planes mensuales reciben un aviso durante los siete días previos y otro al vencer si siguen pendientes.
+        El pago confirmado aparece en Ventas y programa el siguiente ciclo.
+      </p>}
     </main>
   );
 }

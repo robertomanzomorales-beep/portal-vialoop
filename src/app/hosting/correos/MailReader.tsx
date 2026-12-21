@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import styles from "./correos.module.css";
 
 type MailDetail = {
@@ -22,6 +22,8 @@ export default function MailReader({
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<MailDetail | null>(null);
   const request = useRef<AbortController | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => () => request.current?.abort(), []);
 
   async function toggle() {
     if (open) {
@@ -31,6 +33,12 @@ export default function MailReader({
       return;
     }
     setOpen(true);
+    await loadMessage();
+  }
+
+  async function loadMessage() {
+    request.current?.abort();
+    setFailed(false);
     const controller = new AbortController();
     request.current = controller;
     try {
@@ -42,9 +50,7 @@ export default function MailReader({
       const body = await response.json();
       if (!controller.signal.aborted) setDetail(body);
     } catch {
-      if (!controller.signal.aborted) {
-        setDetail({ notice: "No se pudo abrir el correo. Cierra el detalle y vuelve a intentarlo." });
-      }
+      if (!controller.signal.aborted) setFailed(true);
     }
   }
 
@@ -62,7 +68,13 @@ export default function MailReader({
       </button>
       {open && (
         <section id={panelId} className={styles.mailDetail} aria-live="polite" aria-label={subject}>
-          {!detail && <p>Cargando correo…</p>}
+          {failed && (
+            <p>
+              No se pudo abrir el correo.{" "}
+              <button type="button" className={styles.textLink} onClick={loadMessage}>Volver a cargar</button>
+            </p>
+          )}
+          {!detail && !failed && <p>Cargando correo…</p>}
           {detail?.failure && <p className={styles.pending}>{detail.failure}</p>}
           {detail?.notice && <p>{detail.notice}</p>}
           {detail?.related && (

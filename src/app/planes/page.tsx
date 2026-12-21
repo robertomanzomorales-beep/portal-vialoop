@@ -1,7 +1,10 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { togglePlanStatus } from "./actions";
-import styles from "./planes.module.css";
+import { searchKey } from "@/app/pagos/RecordSearch";
+import { requireUser } from "@/lib/auth";
+import ServiceFilters, { serviceFilterUrl } from "@/components/ServiceFilters";
+import styles from "@/components/ServiceList.module.css";
 
 type PlansPageProps = {
   searchParams: Promise<{
@@ -10,11 +13,6 @@ type PlansPageProps = {
     resultado?: string;
   }>;
 };
-
-type StatusFilter =
-  | "todos"
-  | "activos"
-  | "inactivos";
 
 function formatCurrency(
   value: number,
@@ -37,49 +35,6 @@ function getTypeLabel(type: string) {
   return labels[type] ?? type;
 }
 
-function getTypeClass(type: string) {
-  const classes: Record<string, string> = {
-    ESSENTIAL: styles.typeEssential,
-    MANAGEMENT: styles.typeManagement,
-    ACTIVE: styles.typeActive,
-    CUSTOM: styles.typeCustom,
-  };
-
-  return classes[type] ?? styles.typeCustom;
-}
-
-function normalizeSearch(
-  value: string | null | undefined,
-) {
-  return (value ?? "")
-    .trim()
-    .toLocaleLowerCase("es-CL");
-}
-
-function buildFilterHref({
-  status,
-  query,
-}: {
-  status: StatusFilter;
-  query: string;
-}) {
-  const params = new URLSearchParams();
-
-  if (status !== "todos") {
-    params.set("estado", status);
-  }
-
-  if (query) {
-    params.set("q", query);
-  }
-
-  const search = params.toString();
-
-  return search
-    ? `/planes?${search}`
-    : "/planes";
-}
-
 function getResultMessage(
   result: string | undefined,
 ) {
@@ -92,471 +47,125 @@ function getResultMessage(
       "El plan fue desactivado correctamente. Las suscripciones existentes no fueron eliminadas.",
   };
 
-  return result
-    ? messages[result] ?? null
-    : null;
+  return result && Object.hasOwn(messages, result) ? messages[result] : null;
 }
 
 export default async function PlansPage({
   searchParams,
 }: PlansPageProps) {
-  const resolvedSearchParams =
-    await searchParams;
-
-  const allowedStatuses: StatusFilter[] = [
-    "todos",
-    "activos",
-    "inactivos",
-  ];
-
-  const requestedStatus =
-    resolvedSearchParams.estado ?? "todos";
-
-  const activeStatus =
-    allowedStatuses.includes(
-      requestedStatus as StatusFilter,
-    )
-      ? (requestedStatus as StatusFilter)
-      : "todos";
-
-  const searchQuery = normalizeSearch(
-    resolvedSearchParams.q,
-  );
-
-  const plans =
-    await prisma.plan.findMany({
-      orderBy: [
-        {
-          active: "desc",
-        },
-        {
-          monthlyPrice: "asc",
-        },
-      ],
-      include: {
-        _count: {
-          select: {
-            subscriptions: true,
-          },
-        },
-      },
-    });
-
-  const filteredPlans = plans.filter(
-    (plan) => {
-      const matchesStatus =
-        activeStatus === "todos" ||
-        (activeStatus === "activos" &&
-          plan.active) ||
-        (activeStatus === "inactivos" &&
-          !plan.active);
-
-      const values = [
-        plan.name,
-        getTypeLabel(plan.type),
-        plan.description,
-      ];
-
-      const matchesSearch =
-        !searchQuery ||
-        values.some((value) =>
-          normalizeSearch(value).includes(
-            searchQuery,
-          ),
-        );
-
-      return (
-        matchesStatus &&
-        matchesSearch
-      );
-    },
-  );
-
-  const activePlans = plans.filter(
-    (plan) => plan.active,
-  );
-
-  const activeCount =
-    activePlans.length;
-
-  const inactiveCount =
-    plans.length - activeCount;
-
-  const subscriptionCount =
-    plans.reduce(
-      (total, plan) =>
-        total +
-        plan._count.subscriptions,
-      0,
-    );
-
-  const averagePrice =
-    activePlans.length > 0
-      ? Math.round(
-          activePlans.reduce(
-            (total, plan) =>
-              total +
-              Number(
-                plan.monthlyPrice,
-              ),
-            0,
-          ) / activePlans.length,
-        )
-      : 0;
-
-  const resultMessage =
-    getResultMessage(
-      resolvedSearchParams.resultado,
-    );
-
-  const filters: Array<{
-    label: string;
-    value: StatusFilter;
-    count: number;
-  }> = [
-    {
-      label: "Todos",
-      value: "todos",
-      count: plans.length,
-    },
-    {
-      label: "Activos",
-      value: "activos",
-      count: activeCount,
-    },
-    {
-      label: "Inactivos",
-      value: "inactivos",
-      count: inactiveCount,
-    },
+  await requireUser();
+  const { estado, q, resultado } = await searchParams;
+  const activeStatus = estado === "activos" || estado === "inactivos" ? estado : "todos";
+  const query = typeof q === "string" ? q.trim().slice(0, 120) : "";
+  const term = searchKey(query);
+  const plans = await prisma.plan.findMany({
+    orderBy: [{ active: "desc" }, { monthlyPrice: "asc" }],
+    include: { _count: { select: { subscriptions: true } } },
+  });
+  const matching = plans.filter(plan => !term ||
+    searchKey([plan.name, getTypeLabel(plan.type), plan.description].join(" ")).includes(term));
+  const active = matching.filter(plan => plan.active);
+  const filtered = activeStatus === "todos" ? matching : matching.filter(plan => plan.active === (activeStatus === "activos"));
+  const average = active.length
+    ? Math.round(active.reduce((sum, plan) => sum + Number(plan.monthlyPrice), 0) / active.length)
+    : 0;
+  const assignments = filtered.reduce((sum, plan) => sum + plan._count.subscriptions, 0);
+  const resultMessage = getResultMessage(resultado);
+  const filters = [
+    { label: "Todos", value: "todos", count: matching.length },
+    { label: "Activos", value: "activos", count: active.length },
+    { label: "Inactivos", value: "inactivos", count: matching.length - active.length },
   ];
 
   return (
     <main className={styles.page}>
       <header className={styles.header}>
-        <div>
-          <span className={styles.eyebrow}>
-            Administración comercial
-          </span>
-
-          <h1>Planes</h1>
-
-          <p>
-            Asigna un plan a cada cliente y define el precio, el ciclo y la primera cuota.
-          </p>
-        </div>
-
-        <div className={styles.headerActions}>
-          <Link
-            className={styles.secondaryButton}
-            href="/suscripciones"
-          >
-            Ver suscripciones
-          </Link>
-
-          <Link
-            className={styles.primaryButton}
-            href="/planes/nuevo"
-          >
-            Nuevo plan
-          </Link>
+        <h1>Planes</h1>
+        <div className={styles.actions}>
+          <Link className={styles.secondary} href="/suscripciones">Suscripciones</Link>
+          <Link className={styles.primary} href="/planes/nuevo">Nuevo plan</Link>
         </div>
       </header>
-
-      {resultMessage && (
-        <div className={styles.successMessage}>
-          {resultMessage}
-        </div>
-      )}
-
-      <section className={styles.summary}>
-        <article>
-          <span>Planes registrados</span>
-
-          <strong>{plans.length}</strong>
-
-          <p>Total disponible en el catálogo</p>
-        </article>
-
-        <article>
-          <span>Planes activos</span>
-
-          <strong>{activeCount}</strong>
-
-          <p>Disponibles comercialmente</p>
-        </article>
-
-        <article>
-          <span>Suscripciones vinculadas</span>
-
-          <strong>{subscriptionCount}</strong>
-
-          <p>Servicios asociados a los planes</p>
-        </article>
-
-        <article>
-          <span>Precio mensual promedio</span>
-
-          <strong className={styles.amount}>
-            {formatCurrency(averagePrice)}
-          </strong>
-
-          <p>Valor neto promedio de planes activos</p>
-        </article>
-      </section>
-
-      <section className={styles.controls}>
-        <form
-          className={styles.searchForm}
-          method="get"
-        >
-          {activeStatus !== "todos" && (
-            <input
-              name="estado"
-              type="hidden"
-              value={activeStatus}
-            />
-          )}
-
-          <label className={styles.searchField}>
-            <span>Buscar plan</span>
-
-            <div className={styles.searchRow}>
-              <input
-                defaultValue={
-                  resolvedSearchParams.q ?? ""
-                }
-                name="q"
-                placeholder="Nombre, tipo o descripción"
-                type="search"
-              />
-
-              <button type="submit">
-                Buscar
-              </button>
-
-              {(searchQuery ||
-                activeStatus !== "todos") && (
-                <Link href="/planes">
-                  Limpiar
-                </Link>
-              )}
-            </div>
-          </label>
-        </form>
-
-        <nav
-          aria-label="Filtros de planes"
-          className={styles.filters}
-        >
-          {filters.map((filter) => (
-            <Link
-              className={`${styles.filterButton} ${
-                activeStatus === filter.value
-                  ? styles.activeFilter
-                  : ""
-              }`}
-              href={buildFilterHref({
-                status: filter.value,
-                query: searchQuery,
-              })}
-              key={filter.value}
-            >
-              {filter.label}
-
-              <span>{filter.count}</span>
-            </Link>
-          ))}
-        </nav>
-      </section>
-
+      {resultMessage && <div role="status" className={styles.success}>{resultMessage}</div>}
+      <nav className={styles.summary} aria-label="Filtros de planes">
+        {filters.map(filter => (
+          <Link key={filter.value} aria-current={filter.value === activeStatus ? "page" : undefined}
+            href={serviceFilterUrl("/planes", filter.value, query)}>
+            {filter.label}<strong>{filter.count}</strong>
+          </Link>
+        ))}
+        <div>Promedio mensual neto de activos<strong>{formatCurrency(average)}</strong></div>
+      </nav>
       <section className={styles.panel}>
-        <div className={styles.panelHeader}>
-          <div>
-            <h2>Planes comerciales</h2>
-
-            <p>
-              Se muestran {filteredPlans.length} planes
-              según los filtros seleccionados.
-            </p>
-          </div>
+        <div className={styles.listHeader}>
+          <h2>Catálogo <span>{filtered.length} · {assignments} {assignments === 1 ? "suscripción" : "suscripciones"}</span></h2>
+          <ServiceFilters path="/planes" filters={filters} selected={activeStatus} search={query}
+            placeholder="Nombre, tipo o descripción" />
         </div>
-
-        {filteredPlans.length === 0 ? (
-          <div className={styles.emptyState}>
-            <div className={styles.emptyIcon}>+</div>
-
-            <h3>
-              No existen planes para este filtro
-            </h3>
-
-            <p>
-              Crea un nuevo plan o modifica los filtros para
-              revisar los demás registros.
-            </p>
-
-            <Link
-              className={styles.primaryButton}
-              href="/planes/nuevo"
-            >
-              Crear plan
-            </Link>
-          </div>
+        {!filtered.length ? (
+          <p className={styles.empty}>{plans.length ? "Sin planes para esta búsqueda." : "Crea el primer plan para asignarlo a un cliente."}</p>
         ) : (
-          <div className={styles.tableWrapper}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>Plan</th>
-                  <th>Tipo</th>
-                  <th>Precio mensual</th>
-                  <th>Solicitudes</th>
-                  <th>Respuesta</th>
-                  <th>Suscripciones</th>
-                  <th>Estado</th>
-                  <th aria-label="Acciones" />
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>Plan</th>
+                <th className={styles.amount}>Mensual neto</th>
+                <th>Soporte</th>
+                <th>Suscripciones</th>
+                <th>Estado</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map(plan => (
+                <tr key={plan.id}>
+                  <td className={styles.name}>
+                    <strong>{plan.name}</strong>
+                    {plan.description ? (
+                      <details>
+                        <summary>{getTypeLabel(plan.type)}</summary>
+                        <small>{plan.description}</small>
+                      </details>
+                    ) : <small>{getTypeLabel(plan.type)}</small>}
+                  </td>
+                  <td className={styles.amount} data-label="Mensual neto">
+                    <strong>{formatCurrency(Number(plan.monthlyPrice))}</strong>
+                  </td>
+                  <td data-label="Soporte">
+                    {plan.includedRequests > 0
+                      ? `${plan.includedRequests} ${plan.includedRequests === 1 ? "solicitud" : "solicitudes"} por período`
+                      : "Se cotiza por separado"}
+                    <small>{plan.responseHours ? `Respuesta en ${plan.responseHours} h` : "Plazo por definir"}</small>
+                  </td>
+                  <td data-label="Suscripciones">
+                    <Link className={styles.link} href={`/suscripciones?plan=${encodeURIComponent(plan.id)}`}
+                      aria-label={`Ver suscripciones de ${plan.name} (${plan._count.subscriptions})`}>
+                      Ver ({plan._count.subscriptions})
+                    </Link>
+                  </td>
+                  <td className={styles.stateCell}>
+                    <span className={styles.state} data-state={plan.active ? "ACTIVE" : "INACTIVE"}>
+                      {plan.active ? "Activo" : "Inactivo"}
+                    </span>
+                  </td>
+                  <td>
+                    <div className={styles.actions}>
+                      {plan.active && <Link className={styles.primary} href={`/suscripciones/nuevo?plan=${plan.id}`}>Asignar</Link>}
+                      <Link className={styles.link} href={`/planes/${plan.id}/editar`}>Editar</Link>
+                      <form action={togglePlanStatus.bind(null, plan.id)}>
+                        <button type="submit" className={styles.toggle}>{plan.active ? "Desactivar" : "Activar"}</button>
+                      </form>
+                    </div>
+                  </td>
                 </tr>
-              </thead>
-
-              <tbody>
-                {filteredPlans.map((plan) => {
-                  const toggleAction =
-                    togglePlanStatus.bind(
-                      null,
-                      plan.id,
-                    );
-
-                  return (
-                    <tr key={plan.id}>
-                      <td>
-                        <div className={styles.planCell}>
-                          <strong>{plan.name}</strong>
-
-                          <span>
-                            {plan.description ??
-                              "Sin descripción registrada"}
-                          </span>
-                        </div>
-                      </td>
-
-                      <td>
-                        <span
-                          className={`${styles.typeBadge} ${getTypeClass(
-                            plan.type,
-                          )}`}
-                        >
-                          {getTypeLabel(plan.type)}
-                        </span>
-                      </td>
-
-                      <td>
-                        <strong className={styles.price}>
-                          {formatCurrency(
-                            Number(
-                              plan.monthlyPrice,
-                            ),
-                          )}
-                        </strong>
-
-                        <span className={styles.priceTax}>
-                          + IVA
-                        </span>
-                      </td>
-
-                      <td>
-                        <strong
-                          className={styles.metricValue}
-                        >
-                          {plan.includedRequests}
-                        </strong>
-
-                        <span
-                          className={styles.secondaryText}
-                        >
-                          {plan.includedRequests === 0
-                            ? "Cotizadas por separado"
-                            : "Incluidas por periodo"}
-                        </span>
-                      </td>
-
-                      <td>
-                        <strong
-                          className={styles.metricValue}
-                        >
-                          {plan.responseHours
-                            ? `${plan.responseHours} h`
-                            : "Sin definir"}
-                        </strong>
-                      </td>
-
-                      <td>
-                        <Link className={styles.assignButton} href={`/suscripciones?q=${encodeURIComponent(plan.name)}`}>
-                          {plan._count.subscriptions} · Ver
-                        </Link>
-                      </td>
-
-                      <td>
-                        <span
-                          className={`${styles.status} ${
-                            plan.active
-                              ? styles.statusActive
-                              : styles.statusInactive
-                          }`}
-                        >
-                          {plan.active
-                            ? "Activo"
-                            : "Inactivo"}
-                        </span>
-                      </td>
-
-                      <td>
-                        <div className={styles.actions}>
-                          {plan.active && (
-                            <Link
-                              className={styles.assignButton}
-                              href={`/suscripciones/nuevo?plan=${plan.id}`}
-                            >
-                              Asignar
-                            </Link>
-                          )}
-
-                          <Link
-                            className={styles.editButton}
-                            href={`/planes/${plan.id}/editar`}
-                          >
-                            Editar
-                          </Link>
-
-                          <form action={toggleAction}>
-                            <button
-                              className={
-                                plan.active
-                                  ? styles.deactivateButton
-                                  : styles.activateButton
-                              }
-                              type="submit"
-                            >
-                              {plan.active
-                                ? "Desactivar"
-                                : "Activar"}
-                            </button>
-                          </form>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+              ))}
+            </tbody>
+          </table>
         )}
       </section>
-
-      <div className={styles.informationBox}>
-        Desactivar un plan impide utilizarlo en nuevas
-        operaciones comerciales, pero no elimina ni cancela las
-        suscripciones que ya estén asociadas.
-      </div>
+      <p className={styles.note}>
+        Al desactivar un plan, las suscripciones existentes siguen vigentes y se bloquean las nuevas asignaciones.
+      </p>
     </main>
   );
 }

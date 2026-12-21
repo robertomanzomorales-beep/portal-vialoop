@@ -6,6 +6,7 @@ import { getMonthlySalesGoal } from "@/lib/sales-goal";
 import { getMonthlyFinancials, getSalesTrend } from "@/lib/monthly-financials";
 import { getPortalAlerts } from "@/lib/portal-alerts";
 import { requireUser } from "@/lib/auth";
+import SalesHistory from "./SalesHistory";
 import DashboardQueue from "./DashboardQueue";
 import styles from "./page.module.css";
 
@@ -24,19 +25,6 @@ function formatCurrency(value: unknown) {
     currency: "CLP",
     maximumFractionDigits: 0,
   }).format(amount);
-}
-
-function formatCompactCurrency(value: number) {
-  if (!Number.isFinite(value) || value === 0) {
-    return "$0";
-  }
-
-  return new Intl.NumberFormat("es-CL", {
-    style: "currency",
-    currency: "CLP",
-    notation: "compact",
-    maximumFractionDigits: 1,
-  }).format(value);
 }
 
 function formatLongDate(date: Date) {
@@ -71,44 +59,20 @@ function getChileDateKey(date: Date) {
   }).format(date);
 }
 
-function getChileMonthRange(date: Date) {
-  const dateParts = new Intl.DateTimeFormat("en-CA", {
-    year: "numeric",
-    month: "2-digit",
-    timeZone: "America/Santiago",
-  }).formatToParts(date);
-  const year = Number(
-    dateParts.find((part) => part.type === "year")?.value,
-  );
-  const month = Number(
-    dateParts.find((part) => part.type === "month")?.value,
-  );
-
-  return {
-    start: new Date(Date.UTC(year, month - 1, 1)),
-  };
-}
-
 export default async function Home() {
   await requireUser();
   const currentDate = new Date();
   const todayKey = getChileDateKey(currentDate);
-  const currentMonth = getChileMonthRange(currentDate);
-  const trendStart = new Date(
-    Date.UTC(
-      currentMonth.start.getUTCFullYear(),
-      currentMonth.start.getUTCMonth() - 5,
-      1,
-    ),
-  );
-  const year = currentMonth.start.getUTCFullYear();
-  const month = currentMonth.start.getUTCMonth() + 1;
+  const year = Number(todayKey.slice(0, 4));
+  const month = Number(todayKey.slice(5, 7));
+  const monthStart = new Date(Date.UTC(year, month - 1, 1));
+  const trendStart = new Date(Date.UTC(year, month - 12, 1));
   const [
     clientCount,
     openRequestCount,
     pending,
     alerts,
-    { summary },
+    { summary, cashMovements },
     monthlySalesTarget,
     trend,
     assignedSubscriptions,
@@ -128,9 +92,9 @@ export default async function Home() {
       select: { ...collectionFields, amount: true },
     }),
     getPortalAlerts().catch(() => null),
-    getMonthlyFinancials(year, month),
+    getMonthlyFinancials(year, month, true),
     getMonthlySalesGoal(year, month),
-    getSalesTrend(trendStart, currentMonth.start),
+    getSalesTrend(trendStart, monthStart),
     prisma.subscription.findMany({
       where: {
         status: "ACTIVE",
@@ -166,23 +130,6 @@ export default async function Home() {
     .filter((amount) => amount > 0);
   const pendingPaymentAmount = openAmounts.reduce((sum, amount) => sum + amount, 0);
   const pendingPaymentCount = openAmounts.length;
-  const monthlyDirectSalesAmount = summary.manualSalesNet;
-  const monthlyHostingSalesAmount = summary.hostingSalesNet + summary.subscriptionSalesNet;
-  const monthlySalesAmount = summary.netSales;
-  const monthlyCommercialCount = summary.saleCount;
-  const monthlySalesProgress =
-    monthlySalesTarget > 0
-      ? Math.round((monthlySalesAmount / monthlySalesTarget) * 100)
-      : 0;
-  const monthlySalesRemaining = Math.max(
-    monthlySalesTarget - monthlySalesAmount,
-    0,
-  );
-  const directSalesShare =
-    monthlySalesAmount > 0
-      ? Math.round((monthlyDirectSalesAmount / monthlySalesAmount) * 100)
-      : 0;
-  const hostingSalesShare = monthlySalesAmount > 0 ? 100 - directSalesShare : 0;
   const recurringPlanMap = new Map<
     string,
     {
@@ -222,62 +169,55 @@ export default async function Home() {
     (total, plan) => total + plan.monthlyRevenue,
     0,
   );
-  const recurringPlanMaximum = Math.max(
-    1,
-    ...recurringPlanMix.map((plan) => plan.monthlyRevenue),
-  );
-  const salesTrend = Array.from({ length: 6 }, (_, index) => {
-    const monthDate = new Date(
-      Date.UTC(
-        trendStart.getUTCFullYear(),
-        trendStart.getUTCMonth() + index,
-        1,
-      ),
-    );
-    const key = monthDate.toISOString().slice(0, 7);
+  const salesTrend = Array.from({ length: 12 }, (_, index) => {
+    const date = new Date(Date.UTC(year, month - 12 + index, 1));
+    const key = date.toISOString().slice(0, 7);
     const total = key === summary.period ? summary.netSales : trend.get(key) ?? 0;
-    return { key, label: formatMonthLabel(monthDate), total };
+    return { key, label: formatMonthLabel(date), total };
   });
-  const salesTrendMaximum = Math.max(
-    1,
-    ...salesTrend.map((item) => item.total),
-  );
-  const currentTrendTotal = salesTrend.at(-1)?.total ?? 0;
-  const previousTrendTotal = salesTrend.at(-2)?.total ?? 0;
-  const monthOverMonthChange =
-    previousTrendTotal > 0
-      ? Math.round(
-          ((currentTrendTotal - previousTrendTotal) / previousTrendTotal) * 100,
-        )
-      : 0;
+  const excess = cashMovements.reduce((sum, row) => sum + row.excess, 0);
+  const monthName = new Intl.DateTimeFormat("es-CL", { month: "long", timeZone: "UTC" }).format(monthStart);
+  const overview = [
+    {
+      label: `Venta neta de ${monthName}`, value: summary.netSales, href: "/ventas",
+      detail: `${summary.saleCount} ${summary.saleCount === 1 ? "venta" : "ventas"}`,
+    },
+    {
+      label: "IVA de ventas", value: summary.outputVat, href: "/ventas",
+      detail: summary.estimatedVatPayable < 0
+        ? `Saldo a favor estimado ${formatCurrency(-summary.estimatedVatPayable)}`
+        : `Pago estimado ${formatCurrency(summary.estimatedVatPayable)}`,
+    },
+    {
+      label: "Ventas con IVA", value: summary.grossSales, href: "/ventas",
+      detail: `${formatCurrency(summary.accountsReceivable)} por cobrar`,
+    },
+    {
+      label: "Caja cobrada", value: summary.cashCollected, href: "/ventas?vista=caja#caja",
+      detail: excess > 0 ? `${formatCurrency(excess)} en excedentes` : "Ver movimientos",
+      detailHref: excess > 0 ? "/ventas?vista=excedentes#caja" : undefined,
+    },
+  ];
   const metrics = [
     {
-      label: "Clientes activos",
-      value: String(clientCount),
-      detail: `${activeSubscriptions.length} ${activeSubscriptions.length === 1 ? "plan asignado" : "planes asignados"}`,
-      href: "/clientes?filtro=activos",
-      alert: false,
-    },
-    {
-      label: "Renovaciones",
-      value: alerts ? String(renewals.length) : "—",
-      detail: alerts ? `${overdueRenewals} ${overdueRenewals === 1 ? "vencida" : "vencidas"} · ${renewals.length - overdueRenewals} en 30 días` : "Abrir vencimientos",
-      href: "/renovaciones",
-      alert: overdueRenewals > 0,
-    },
-    {
-      label: "Solicitudes abiertas",
-      value: String(openRequestCount),
-      detail: "Pendientes de resolución",
+      label: "Solicitudes abiertas", value: openRequestCount,
       href: "/solicitudes?estado=abiertas",
-      alert: openRequestCount > 0,
     },
     {
-      label: "Pagos de servicios pendientes",
-      value: formatCurrency(pendingPaymentAmount),
-      detail: `${pendingPaymentCount} cobro${pendingPaymentCount === 1 ? "" : "s"} activo${pendingPaymentCount === 1 ? "" : "s"}`,
+      label: "Renovaciones", value: alerts ? renewals.length : "—",
+      detail: overdueRenewals ? `${overdueRenewals} ${overdueRenewals === 1 ? "vencida" : "vencidas"}` : "",
+      href: "/renovaciones",
+    },
+    {
+      label: "Pagos de servicios pendientes", value: formatCurrency(pendingPaymentAmount),
+      detail: `${pendingPaymentCount} ${pendingPaymentCount === 1 ? "cobro" : "cobros"}`,
       href: "/pagos?filtro=abiertos",
-      alert: pendingPaymentCount > 0,
+    },
+    {
+      label: "Clientes activos", value: clientCount, href: "/clientes?filtro=activos",
+    },
+    {
+      label: "Planes activos", value: activeSubscriptions.length, href: "/suscripciones?estado=ACTIVE",
     },
   ];
 
@@ -286,255 +226,77 @@ export default async function Home() {
       <header className={styles.header}>
         <div>
           <h1>Dashboard</h1>
-          <time className={styles.currentDate} dateTime={todayKey}>
-            {formatLongDate(currentDate)}
-          </time>
+          <time dateTime={todayKey}>{formatLongDate(currentDate)}</time>
         </div>
-
         <div className={styles.headerActions}>
-          <Link className={styles.secondaryButton} href="/cotizaciones">
-            Nueva cotización
-          </Link>
-          <Link className={styles.secondaryButton} href="/hosting/correos">
-            Enviar correo
-          </Link>
-          <Link className={styles.primaryButton} href="/clientes/nuevo">
-            Nuevo cliente
+          <Link href="/cotizaciones">Nueva cotización</Link>
+          <Link href="/hosting/correos">Enviar correo</Link>
+          <Link className={styles.primary} href="/clientes/nuevo">
+            <span aria-hidden="true">+</span> Nuevo cliente
           </Link>
         </div>
       </header>
 
-      <section aria-label="Indicadores principales" className={styles.metrics}>
-        {metrics.map((metric) => (
-          <Link
-            className={`${styles.metricCard} ${
-              metric.alert ? styles.metricCardAlert : ""
-            }`}
-            href={metric.href}
-            key={metric.label}
-          >
-            <span>{metric.label}</span>
-            <strong>{metric.value}</strong>
-            <p>{metric.detail}</p>
-          </Link>
-        ))}
-      </section>
+      <section aria-label="Resumen financiero del mes" className={styles.report}>
+        <div className={styles.overview}>
+          {overview.map(({ label, value, detail, href, detailHref }) => (
+            <div className={styles.metric} key={label}>
+              <Link href={href}>
+                <span>{label}</span>
+                <strong>{formatCurrency(value)}</strong>
+                {!detailHref && <small>{detail}</small>}
+              </Link>
+              {detailHref && <Link className={styles.excess} href={detailHref}>{detail}</Link>}
+            </div>
+          ))}
+        </div>
 
-      <section aria-label="Pulso del negocio" className={styles.performanceGrid}>
-        <article className={styles.goalPanel}>
-          <div className={styles.goalHeader}>
+        <div className={styles.split}>
+          <SalesHistory months={salesTrend} target={monthlySalesTarget} />
+          <section aria-label="Indicadores principales" className={styles.operations}>
+            <h2>Operación</h2>
+            {metrics.map(({ label, href, detail, value }) => (
+              <Link className={styles.operationRow} key={label} href={href}>
+                <span>{label}{detail && <small>{detail}</small>}</span>
+                <strong>{value}</strong>
+                <span aria-hidden="true" className={styles.chevron} />
+              </Link>
+            ))}
+          </section>
+        </div>
+
+        <details className={styles.breakdown}>
+          <summary>Desglose de ventas y resultado del mes</summary>
+          <div className={styles.breakdownContent}>
+            <dl>
+              <div><dt>Ventas directas</dt><dd>{formatCurrency(summary.manualSalesNet)}</dd></div>
+              <div><dt>Hosting</dt><dd>{formatCurrency(summary.hostingSalesNet)}</dd></div>
+              <div><dt>Planes</dt><dd>{formatCurrency(summary.subscriptionSalesNet)}</dd></div>
+              <div><dt>Venta neta</dt><dd>{formatCurrency(summary.netSales)}</dd></div>
+            </dl>
+            <dl>
+              <div><dt>Promedio por venta</dt><dd>{formatCurrency(summary.averageTicket)}</dd></div>
+              <div><dt>IVA crédito</dt><dd>{formatCurrency(summary.operatingExpenseVat)}</dd></div>
+              <div><dt><Link href="/gastos">Gastos netos</Link></dt><dd>{formatCurrency(summary.operatingExpenseNet)}</dd></div>
+              <div><dt>Resultado operativo</dt><dd>{formatCurrency(summary.operatingResult)}</dd></div>
+            </dl>
             <div>
-              <h2>Ventas frente a la meta</h2>
-            </div>
-            <Link className={styles.textAction} href="/ventas">
-              Ver ventas
-            </Link>
-          </div>
-
-          <div className={styles.goalBody}>
-            <div
-              aria-label={`${monthlySalesProgress}% de la meta mensual alcanzada`}
-              aria-valuemax={100}
-              aria-valuemin={0}
-              aria-valuenow={Math.min(monthlySalesProgress, 100)}
-              className={styles.goalRing}
-              role="progressbar"
-              style={{
-                background: `conic-gradient(var(--portal-data) ${Math.min(
-                  monthlySalesProgress,
-                  100,
-                )}%, var(--portal-border) 0)`,
-              }}
-            >
-              <span>
-                <strong>{monthlySalesProgress}%</strong>
-                <small>de la meta</small>
-              </span>
-            </div>
-
-            <div className={styles.goalSummary}>
-              <span>Venta neta confirmada</span>
-              <strong>{formatCurrency(monthlySalesAmount)}</strong>
-              <p>
-                Meta {formatCurrency(monthlySalesTarget)} · {monthlyCommercialCount}{" "}
-                movimiento{monthlyCommercialCount === 1 ? "" : "s"}
-              </p>
-              <b>
-                {monthlySalesRemaining > 0
-                  ? `Faltan ${formatCurrency(monthlySalesRemaining)}`
-                  : "Meta mensual cumplida"}
-              </b>
-            </div>
-          </div>
-
-          <div className={styles.salesMix}>
-            <div className={styles.salesMixHeader}>
-              <span>Composición de la venta neta</span>
-            </div>
-            <div aria-hidden="true" className={styles.salesMixTrack}>
-              <i
-                className={styles.directMix}
-                style={{ width: `${directSalesShare}%` }}
-              />
-              <i
-                className={styles.hostingMix}
-                style={{ width: `${hostingSalesShare}%` }}
-              />
-            </div>
-            <div className={styles.salesMixLegend}>
-              <span>
-                <i className={styles.directDot} />
-                Ventas directas <strong>{formatCurrency(monthlyDirectSalesAmount)}</strong>
-              </span>
-              <span>
-                <i className={styles.hostingDot} />
-                Hosting y planes <strong>{formatCurrency(monthlyHostingSalesAmount)}</strong>
-              </span>
-            </div>
-          </div>
-
-          <div className={styles.pulseMetrics}>
-            <Link href="/ventas">
-              <small>IVA de ventas</small>
-              <strong>{formatCurrency(summary.outputVat)}</strong>
-            </Link>
-            <Link href="/ventas">
-              <small>Ventas con IVA</small>
-              <strong>{formatCurrency(summary.grossSales)}</strong>
-            </Link>
-            <Link href="/ventas?vista=caja#caja">
-              <small>Caja cobrada</small>
-              <strong>{formatCurrency(summary.cashCollected)}</strong>
-            </Link>
-            <Link href="/ventas">
-              <small>Por cobrar del mes</small>
-              <strong>{formatCurrency(summary.accountsReceivable)}</strong>
-            </Link>
-            <Link href="/ventas">
-              <small>IVA neto estimado</small>
-              <strong>{formatCurrency(summary.estimatedVatPayable)}</strong>
-            </Link>
-            <Link href="/gastos">
-              <small>Resultado operativo</small>
-              <strong>{formatCurrency(summary.operatingResult)}</strong>
-            </Link>
-          </div>
-        </article>
-
-        <article className={styles.trendPanel}>
-          <div className={styles.trendHeader}>
-            <div>
-              <h2>Evolución de ventas</h2>
-              <p>Últimos 6 meses</p>
-            </div>
-            {previousTrendTotal > 0 && <span
-              className={`${styles.trendSignal} ${
-                monthOverMonthChange >= 0
-                  ? styles.trendSignalPositive
-                  : styles.trendSignalNegative
-              }`}
-            >
-              {monthOverMonthChange > 0 ? "+" : ""}{monthOverMonthChange}% vs. mes anterior
-            </span>}
-          </div>
-
-          <div className={styles.trendChart}>
-            {salesTrend.map((item, index) => {
-              const height =
-                item.total > 0
-                  ? Math.max(2, (item.total / salesTrendMaximum) * 100)
-                  : 0;
-              const isCurrentMonth = index === salesTrend.length - 1;
-
-              return (
-                <Link
-                  href={`/ventas?periodo=${item.key}`}
-                  aria-label={`${item.label}: ${formatCurrency(item.total)}`}
-                  title={`${item.label}: ${formatCurrency(item.total)}`}
-                  className={`${styles.trendColumn} ${
-                    isCurrentMonth ? styles.trendColumnCurrent : ""
-                  }`}
-                  key={item.key}
-                >
-                  <span>{formatCompactCurrency(item.total)}</span>
-                  <div className={styles.trendTrack}>
-                    <i style={{ height: `${height}%` }} />
-                  </div>
-                  <strong>{item.label}</strong>
-                </Link>
-              );
-            })}
-          </div>
-
-          <div className={styles.trendFooter}>
-            <span>Ventas netas por mes</span>
-            <strong>{formatCurrency(currentTrendTotal)} este mes</strong>
-          </div>
-        </article>
-
-        <article className={styles.recurringPanel}>
-          <div className={styles.trendHeader}>
-            <div>
-              <h2>Hosting y planes</h2>
-            </div>
-            <Link className={styles.textAction} href="/suscripciones">
-              Gestionar
-            </Link>
-          </div>
-
-          <div className={styles.recurringSummary}>
-            <span>Ingreso mensual contratado · neto</span>
-            <strong>{formatCurrency(monthlyRecurringRevenue)}</strong>
-            <p>
-              {activeSubscriptions.length} suscripción
-              {activeSubscriptions.length === 1 ? "" : "es"} activa
-              {activeSubscriptions.length === 1 ? "" : "s"}
-            </p>
-          </div>
-
-          <dl className={styles.receivedServices}>
-            <div><dt>Ventas de hosting</dt><dd>{formatCurrency(summary.hostingSalesNet)}</dd></div>
-            <div><dt>Ventas de planes</dt><dd>{formatCurrency(summary.subscriptionSalesNet)}</dd></div>
-          </dl>
-          {recurringPlanMix.length === 0 ? (
-            <div className={styles.recurringEmpty}>
-              <p>Sin planes activos este mes.</p>
-              <Link href="/suscripciones/nuevo">Asignar plan</Link>
-            </div>
-          ) : (
-            <div className={styles.planMixList}>
-              {recurringPlanMix.slice(0, 4).map((plan) => (
-                <div className={styles.planMixRow} key={plan.id}>
-                  <div>
-                    <strong>{plan.name}</strong>
-                    <span>
-                      {plan.subscriptions} suscripción
-                      {plan.subscriptions === 1 ? "" : "es"}
-                    </span>
-                  </div>
-                  <div className={styles.planMixValue}>
-                    <strong>{formatCompactCurrency(plan.monthlyRevenue)}</strong>
-                    <i>
-                      <b
-                        style={{
-                          width: `${Math.max(
-                            5,
-                            (plan.monthlyRevenue / recurringPlanMaximum) * 100,
-                          )}%`,
-                        }}
-                      />
-                    </i>
-                  </div>
+              <Link href="/suscripciones?estado=ACTIVE">Ingreso mensual contratado · neto</Link>
+              <strong>{formatCurrency(monthlyRecurringRevenue)}</strong>
+              {recurringPlanMix.length ? recurringPlanMix.map(plan => (
+                <div key={plan.id}>
+                  <Link href={`/suscripciones?plan=${encodeURIComponent(plan.id)}&estado=ACTIVE`}>{plan.name} ({plan.subscriptions})</Link>
+                  <span>{formatCurrency(plan.monthlyRevenue)}</span>
                 </div>
-              ))}
+              )) : <Link href="/suscripciones/nuevo">Asignar plan</Link>}
             </div>
-          )}
-        </article>
+          </div>
+        </details>
       </section>
 
       <section className={styles.activityGrid}>
-        <DashboardQueue items={alerts ? renewals : null} renewals />
         <DashboardQueue items={alerts ? otherAlerts : null} />
+        <DashboardQueue items={alerts ? renewals : null} renewals />
       </section>
     </main>
   );

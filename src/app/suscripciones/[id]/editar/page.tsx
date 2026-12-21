@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { salePaymentDate } from "@/lib/renewal-lifecycle";
 import { subscriptionSales } from "@/lib/subscription-sales";
+import { getPendingRenewalIds, operationalRenewalSelect } from "@/lib/operational-renewals";
 import { openSubscriptionCycle, possibleManualPayment, serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
 import { linkPreviousSales, updateSubscription } from "../../actions";
 import CreateRenewalModal from "../../CreateRenewalModal";
@@ -135,7 +136,7 @@ export default async function EditSubscriptionPage({
         renewals: {
           where: openSubscriptionCycle,
           orderBy: { dueDate: "asc" },
-          take: 1,
+          select: { ...operationalRenewalSelect, amount: true, notifiedAt: true },
         },
         _count: {
           select: {
@@ -230,10 +231,12 @@ export default async function EditSubscriptionPage({
       subscription.id,
     );
 
-  const openRenewal = subscription.renewals[0];
+  const pendingIds = await getPendingRenewalIds(subscription.renewals, { includeEndedPlans: true });
+  const openRenewal = subscription.renewals.find(cycle => pendingIds.has(cycle.id));
+  const reviewCycle = !openRenewal && subscription.renewals.length ? subscription.renewals[0] : null;
   const ended = subscriptionTermEnded(subscription.endsAt, serviceDay(new Date()));
   const active = subscription.status === "ACTIVE" && subscription.client.status === "ACTIVE" && !ended;
-  const canClose = !openRenewal && history.canClose;
+  const canClose = !openRenewal && !reviewCycle && history.canClose;
   const canReconcile = user.role === "ADMIN" && (canClose || history.candidates.length > 0);
   const possiblePayment = openRenewal && active
     ? await possibleManualPayment(prisma, openRenewal)
@@ -406,7 +409,12 @@ export default async function EditSubscriptionPage({
       <section className={styles.renewalActionPanel} id="vencimiento">
         <div className={styles.renewalActionInfo}>
           <span className={styles.panelEyebrow}>Próxima cuota</span>
-          {openRenewal ? (
+          {reviewCycle ? (
+            <>
+              <h2>Revisar cuota del {formatDate(reviewCycle.dueDate)}</h2>
+              <p>Revisa la vigencia de esta cuota y los pagos asociados antes de generar un cobro.</p>
+            </>
+          ) : openRenewal ? (
             <>
               <h2>{formatDate(openRenewal.dueDate)} · {formatCurrency(openRenewal.amount)} con IVA</h2>
               <p>{getRenewalStatusLabel(openRenewal.status)}
@@ -426,7 +434,11 @@ export default async function EditSubscriptionPage({
             </>
           )}
         </div>
-        {openRenewal ? (
+        {reviewCycle ? (
+          <Link className={styles.secondaryButton} href={`/renovaciones?renovacion=${reviewCycle.id}#renewal-${reviewCycle.id}`}>
+            Ver renovación
+          </Link>
+        ) : openRenewal ? (
           <Link className={styles.primaryButton} href={`/renovaciones?renovacion=${openRenewal.id}#renewal-${openRenewal.id}`}>
             {possiblePayment ? "Conciliar pago" : "Registrar pago"}
           </Link>

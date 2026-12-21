@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import SalesDialog from "./SalesDialog";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -173,10 +174,10 @@ function RegisterPaymentForm({
       {available > 0 && (
         <>
           <div className={styles.financeSectionHeader}>
-            <div>
-              <span className={styles.eyebrow}>Dinero recibido</span>
-              <h3>Registrar pago o abono</h3>
-            </div>
+            <h3>Registrar pago o abono</h3>
+            <Link className={styles.textButton} href={`/cobros?venta=${sale.id}`} prefetch={false}>
+              Solicitar cobro
+            </Link>
           </div>
 
           <div className={styles.formGrid}>
@@ -689,12 +690,7 @@ export default function SalePaymentManager({
   onClose: () => void;
 }) {
   return (
-    <div
-      aria-modal="true"
-      aria-labelledby="sale-payment-title"
-      className={styles.modalBackdrop}
-      role="dialog"
-    >
+    <SalesDialog titleId="sale-payment-title" onClose={onClose}>
       <div className={`${styles.modal} ${styles.financeModal}`}>
         <div className={styles.modalHeader}>
           <div>
@@ -749,10 +745,7 @@ export default function SalePaymentManager({
 
         <section className={styles.paymentHistory}>
           <div className={styles.financeSectionHeader}>
-            <div>
-              <span className={styles.eyebrow}>Historial</span>
-              <h3>Pagos registrados</h3>
-            </div>
+            <h3>Pagos registrados</h3>
           </div>
 
           {sale.payments.length === 0 ? (
@@ -774,7 +767,7 @@ export default function SalePaymentManager({
                       {payment.reference.startsWith("payment:") ? (
                         <Link
                           className={styles.textButton}
-                          href={`/pagos?filtro=pagados#pago-${payment.reference.slice(8)}`}
+                          href={`/pagos?filtro=pagados&cobro=${payment.reference.slice(8)}#pago-${payment.reference.slice(8)}`}
                           prefetch={false}
                         >
                           {" · Ver pago vinculado"}
@@ -809,6 +802,6 @@ export default function SalePaymentManager({
           )}
         </section>
       </div>
-    </div>
+    </SalesDialog>
   );
 }

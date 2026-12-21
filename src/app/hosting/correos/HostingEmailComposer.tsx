@@ -86,6 +86,17 @@ export default function HostingEmailComposer({
   const dialog = useRef<HTMLDialogElement>(null);
   const previewSubject = useDeferredValue(subject);
   const previewMessage = useDeferredValue(message);
+  const hasDraft = Boolean(subject.trim() || message.trim());
+  useEffect(() => {
+    if (!hasDraft) return;
+    function protectDraft(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", protectDraft);
+    return () => window.removeEventListener("beforeunload", protectDraft);
+  }, [hasDraft]);
+
   const hasUnfilledFields = hasUnfilledHostingFields(message) || hasUnfilledHostingFields(subject);
   const previewHtml = useMemo(() => buildHostingEmail({
     subject: previewSubject.trim() || "Asunto del correo",
@@ -94,7 +105,7 @@ export default function HostingEmailComposer({
 
   function changeTemplate(value: string) {
     if (!isHostingEmailTemplate(value) || value === template) return;
-    if ((subject.trim() || message.trim()) && !window.confirm("¿Reemplazar el asunto y el mensaje con esta plantilla?")) return;
+    if (hasDraft && !window.confirm("¿Reemplazar el asunto y el mensaje con esta plantilla?")) return;
 
     const next = hostingEmailTemplates[value];
     const contact = clients.find((client) => client.id === clientId)?.contactName.trim();
@@ -250,7 +261,12 @@ export default function HostingEmailComposer({
 
           <div className={styles.formFooter}>
             <div role="status" aria-atomic="true">
-              {feedback && <p className={styles.feedback} data-status={feedback.status}>{feedback.message}</p>}
+              {feedback && (
+                <p className={styles.feedback} data-status={feedback.status}>
+                  {feedback.message}
+                  {!blocked && <>{" "}<a className={styles.textLink} href="#historial">Ver historial</a></>}
+                </p>
+              )}
             </div>
             {blocked ? (
               <>
@@ -282,7 +298,7 @@ export default function HostingEmailComposer({
               <p>Para {recipient.trim() || "el destinatario"}</p>
             </div>
           </div>
-          <iframe className={styles.previewFrame} sandbox="" srcDoc={previewHtml} tabIndex={0} title="Vista previa del correo de Hosting Vialoop" />
+          <iframe className={styles.previewFrame} loading="lazy" sandbox="" srcDoc={previewHtml} tabIndex={0} title="Vista previa del correo de Hosting Vialoop" />
         </section>
       </div>
 

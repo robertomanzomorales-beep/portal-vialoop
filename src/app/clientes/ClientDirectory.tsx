@@ -2,20 +2,18 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { Client, RenewalType } from "@/generated/prisma/client";
-import { clientLabels, formatDate, serviceLabels } from "./client-view";
+import { normalizeClientSearch as normalize } from "@/lib/client-search";
+import ClientIcon from "./ClientIcon";
+import { clientLabels, directoryQuery, formatDate, serviceLabels } from "./client-view";
 import styles from "./clientes.module.css";
 
 type Entry = Pick<Client, "id" | "businessName" | "tradeName" | "mainContactName" | "rut" | "phone" | "email" | "status"> & {
   domains: string[];
   openRequests: number;
-  renewal: { id: string; date: string; type: RenewalType } | null;
+  renewals: { id: string; date: string; type: RenewalType }[];
 };
-
-function normalize(value: string) {
-  return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]/g, "");
-}
 
 const filters = {
   todos: "Todos los clientes",
@@ -27,11 +25,15 @@ const filters = {
   finalizados: "Finalizados",
 };
 
+function nextRenewal(entry: Entry, filter: string, today: string) {
+  return filter === "vencer" ? entry.renewals.find(row => row.date >= today) : entry.renewals[0];
+}
+
 function matchFilter(entry: Entry, filter: string, today: string, limit: string) {
   switch (filter) {
     case "activos": return entry.status === "ACTIVE";
-    case "vencer": return entry.renewal && entry.renewal.date >= today && entry.renewal.date <= limit;
-    case "vencidos": return entry.renewal && entry.renewal.date < today;
+    case "vencer": return entry.renewals.some(row => row.date >= today && row.date <= limit);
+    case "vencidos": return entry.renewals.some(row => row.date < today);
     case "solicitudes": return entry.openRequests > 0;
     case "suspendidos": return entry.status === "SUSPENDED";
     case "finalizados": return entry.status === "FINISHED";
@@ -46,6 +48,9 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
   const params = useSearchParams();
   const search = useRef<HTMLInputElement>(null);
   const query = params.get("q") ?? "";
+  useEffect(() => {
+    if (search.current && search.current.value !== query) search.current.value = query;
+  }, [query]);
   const requestedFilter = params.get("filtro") ?? "";
   const filter = Object.hasOwn(filters, requestedFilter) ? requestedFilter : "todos";
   const order = params.get("orden") === "vencimiento" ? "vencimiento" : "nombre";
@@ -60,7 +65,7 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
   const matches = searchIndex
     .filter(({ entry, terms }) => matchFilter(entry, filter, today, limit) &&
       tokens.every((token) => terms.includes(token)))
-    .map(({ entry }) => entry)
+    .map(({ entry }) => ({ ...entry, renewal: nextRenewal(entry, filter, today) }))
     .sort((a, b) => {
       if (order === "vencimiento") {
         const difference = (a.renewal?.date ?? "9999").localeCompare(b.renewal?.date ?? "9999");
@@ -72,6 +77,8 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
   const page = Math.min(pages, Math.max(1, Math.floor(Number(params.get("pagina"))) || 1));
   const start = (page - 1) * pageSize;
 
+  const filtersForReturn = Object.fromEntries(params);
+
   function update({ q = query, filtro = filter, orden = order, pagina = 1 }) {
     const next = new URLSearchParams();
     if (q) next.set("q", q);
@@ -82,19 +89,30 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
     if (pagina !== page) search.current?.scrollIntoView({ block: "nearest" });
   }
 
+  function clear() {
+    if (search.current) {
+      search.current.value = "";
+      search.current.focus();
+    }
+    update({ q: "", filtro: "todos", orden: "nombre" });
+  }
+
   return (
     <section id="directorio" aria-label="Directorio de clientes" className={styles.panel}>
       <div className={styles.directoryTools}>
-        <input
-          aria-label="Buscar cliente"
-          placeholder="Empresa, contacto, RUT, teléfono, dominio o correo"
-          type="search"
-          maxLength={160}
-          defaultValue={query}
-          name="q"
-          ref={search}
-          onChange={(event) => update({ q: event.target.value })}
-        />
+        <label className={styles.directorySearch}>
+          <ClientIcon name="search" />
+          <input
+            aria-label="Buscar cliente"
+            placeholder="Empresa, contacto, RUT, dominio o correo"
+            type="search"
+            maxLength={160}
+            defaultValue={query}
+            name="q"
+            ref={search}
+            onChange={(event) => update({ q: event.target.value })}
+          />
+        </label>
         <select aria-label="Filtrar clientes" value={filter} onChange={(event) => {
           const value = event.target.value;
           update({ filtro: value, orden: ["vencidos", "vencer"].includes(value) ? "vencimiento" : order });
@@ -105,18 +123,16 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
           <option value="nombre">Nombre A–Z</option>
           <option value="vencimiento">Próximo vencimiento</option>
         </select>
+        {(query || filter !== "todos" || order !== "nombre") && (
+          <button type="button" className={styles.clearFilters} onClick={clear}>Limpiar</button>
+        )}
         <span role="status">{matches.length} {matches.length === 1 ? "cliente" : "clientes"}</span>
       </div>
       {!matches.length ? (
         <div className={styles.emptyState}>
           <h3>{clients.length ? "Sin coincidencias" : "Todavía no hay clientes registrados"}</h3>
           {clients.length ? (
-            <button className={styles.secondaryButton} type="button" onClick={() => {
-              const input = search.current;
-              if (input) input.value = "";
-              update({ q: "", filtro: "todos", orden: "nombre" });
-              input?.focus();
-            }}>Limpiar búsqueda y filtros</button>
+            <button className={styles.secondaryButton} type="button" onClick={clear}>Limpiar búsqueda y filtros</button>
           ) : <Link className={styles.secondaryButton} href="/clientes/nuevo">Crear primer cliente</Link>}
         </div>
       ) : (
@@ -135,7 +151,8 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
             {matches.slice(start, start + pageSize).map((entry) => {
               const { id, renewal, openRequests, status } = entry;
               const name = entry.tradeName || entry.businessName;
-              const ficha = `/clientes/${id}`;
+              const ficha = `/clientes/${id}${directoryQuery(filtersForReturn)}`;
+              const requests = `/clientes/${id}${directoryQuery(filtersForReturn, "solicitudes")}`;
               const overdue = renewal && renewal.date < today;
               const secondary = [entry.businessName, ...entry.domains, entry.rut].find((item) =>
                 item && normalize(item) !== normalize(name));
@@ -161,8 +178,8 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
                     ) : <span className={styles.secondaryText}>Sin vencimiento</span>}
                   </td>
                   <td>
-                    <Link href={`${ficha}?vista=solicitudes`} prefetch={false} className={openRequests ? styles.textLink : styles.secondaryText}>
-                      {openRequests} {openRequests === 1 ? "abierta" : "abiertas"}
+                    <Link href={requests} prefetch={false} className={openRequests ? styles.textLink : styles.secondaryText}>
+                      {openRequests ? `${openRequests} ${openRequests === 1 ? "abierta" : "abiertas"}` : "Al día"}
                     </Link>
                   </td>
                   <td>
@@ -171,9 +188,11 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
                     </span>
                   </td>
                   <td>
-                    <div className={styles.rowActions}>
-                      <Link className={styles.textLink} href={`/hosting/correos?cliente=${id}`} prefetch={false}>Enviar correo</Link>
-                      <Link className={styles.viewButton} href={ficha} prefetch={false}>Ver ficha</Link>
+                    <div className={styles.directoryActions}>
+                      <Link href={`/hosting/correos?cliente=${id}`} prefetch={false} title={`Enviar correo a ${name}`}>
+                        <ClientIcon name="mail" /><span>Enviar correo</span>
+                      </Link>
+                      <Link href={ficha} prefetch={false}>Ver ficha<ClientIcon name="next" /></Link>
                     </div>
                   </td>
                 </tr>

@@ -1,0 +1,175 @@
+
+.page {
+  container-type: inline-size;
+  font-size: var(--portal-font-body);
+  color: var(--portal-text);
+}
+.header, .actions, .listHeader, .filters, .context {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.header, .listHeader { justify-content: space-between; gap: 12px; }
+.header { margin-bottom: 20px; }
+.context { color: var(--portal-muted); margin-top: 5px; }
+.context strong { font-weight: var(--portal-weight-label); }
+.primary, .secondary, .link, .toggle {
+  font-size: 13px;
+  font-weight: var(--portal-weight-label);
+  line-height: 1.25;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  cursor: pointer;
+}
+.primary, .secondary {
+  padding: 8px 12px;
+  border-radius: var(--portal-radius-md);
+  transition: background-color var(--portal-motion-fast);
+}
+.primary { background: var(--portal-action); color: var(--portal-on-action); }
+.primary:hover { background: var(--portal-action-hover); }
+.secondary {
+  border: 1px solid var(--portal-border-strong);
+  background: var(--portal-surface);
+  color: var(--portal-text-secondary);
+}
+.secondary:hover { background: var(--portal-surface-hover); }
+.link { color: var(--portal-accent); min-height: 26px; }
+.link:hover, .toggle:hover { text-decoration: underline; }
+.toggle { color: var(--portal-muted); }
+.notice, .success {
+  padding: 11px 15px;
+  margin-bottom: 16px;
+  border-radius: var(--portal-radius-md);
+}
+.notice { background: var(--portal-warning-soft); color: var(--portal-warning); }
+.success { background: var(--portal-success-soft); color: var(--portal-success); }
+.summary, .panel {
+  background: var(--portal-surface);
+  border-radius: var(--portal-radius-lg);
+  border: 1px solid var(--portal-border);
+  overflow: hidden;
+}
+.summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 16px;
+  gap: 1px;
+  background: var(--portal-border);
+}
+.summary > * {
+  display: grid;
+  gap: 5px;
+  padding: 16px 20px;
+  background: var(--portal-surface);
+  color: var(--portal-muted);
+  font-weight: 510;
+  line-height: 1.4;
+}
+.summary strong {
+  font-size: var(--portal-font-metric);
+  color: var(--portal-text);
+  font-weight: var(--portal-weight-value);
+  letter-spacing: -0.035em;
+}
+.summary a:hover { background: var(--portal-surface-soft); }
+.summary [aria-current] { box-shadow: inset 0 -2px var(--portal-action); }
+.listHeader { padding: 15px 18px; border-bottom: 1px solid var(--portal-border); }
+.listHeader h2 span { font-weight: 450; color: var(--portal-muted); font-size: 13px; padding-left: 5px; }
+.filters input, .filters select {
+  min-height: 36px;
+  padding: 6px 9px;
+  border-radius: var(--portal-radius-sm);
+  background: var(--portal-surface);
+  border: 1px solid var(--portal-border-strong);
+  min-width: 0;
+}
+.filters input { width: min(280px, 28vw); }
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  color: var(--portal-text-secondary);
+}
+.table th, .table td { padding: 13px 15px; vertical-align: middle; }
+.table th {
+  font-size: var(--portal-font-label);
+  font-weight: var(--portal-weight-label);
+  color: var(--portal-muted);
+  background: var(--portal-surface-soft);
+}
+.table td { border-top: 1px solid var(--portal-border); }
+.table td:first-child, .table th:first-child { padding-left: 18px; }
+.table td:last-child, .table th:last-child { padding-right: 18px; text-align: right; }
+.table tr:hover td { background: var(--portal-surface-soft); }
+.table strong { display: block; font-weight: var(--portal-weight-label); color: var(--portal-text); }
+.table small { display: block; color: var(--portal-muted); font-size: 12px; margin-top: 3px; }
+.table .name { overflow-wrap: anywhere; max-width: 245px; }
+.table .name > a:hover strong { color: var(--portal-accent); }
+.table .name details { margin-top: 4px; }
+.table .name summary { cursor: pointer; color: var(--portal-muted); font-size: 12px; }
+.table .amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.table .overdue { color: var(--portal-danger); }
+.table .actions { justify-content: end; gap: 6px 11px; }
+.table .actions > a, .toggle { min-height: 32px; font-size: 12px; }
+.table .actions .primary, .table .actions .secondary { padding: 6px 10px; }
+.state { font-size: var(--portal-font-label); font-weight: 550; color: var(--portal-muted); }
+.state[data-state="ACTIVE"] { color: var(--portal-success); }
+.state[data-state="PENDING"] { color: var(--portal-warning); }
+.empty { padding: 35px 20px; text-align: center; color: var(--portal-muted); }
+.note { font-size: 12px; color: var(--portal-muted); margin-top: 14px; }
+@container (max-width: 1040px) {
+  .table th, .table td { padding-inline: 10px; }
+  .table .actions { gap: 4px 8px; }
+}
+@container (max-width: 900px) {
+  .table, .table tbody { display: block; }
+  .table thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .table tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    padding: 16px 18px;
+  }
+  .table tr + tr { border-top: 1px solid var(--portal-border); }
+  .table td, .table td:first-child, .table td:last-child {
+    display: block;
+    padding: 0;
+    min-width: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    font-size: 12px;
+    color: var(--portal-muted);
+  }
+  .table .name { max-width: none; }
+  .table .name:first-child { grid-column: 1 / -1; grid-row: 1; padding-right: 112px; }
+  .table .stateCell { grid-column: 2; grid-row: 1; text-align: right; justify-self: end; max-width: 106px; }
+  .table tr:hover td { background: transparent; }
+  .table td:last-child { grid-column: 1 / -1; }
+  .table .actions { justify-content: start; gap: 14px; }
+  .table .actions > a, .toggle { min-height: 36px; }
+  .summary > * { padding: 12px 14px; font-size: 12px; }
+}
+@container (max-width: 670px) {
+  .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .summary strong { font-size: 20px; }
+  .filters { width: 100%; }
+  .filters input { width: 100%; }
+  .filters select { flex: 1; width: 0; }
+  .listHeader { padding: 13px; }
+  .table tr { padding: 15px 13px; }
+  .table .actions { gap: 10px; }
+  .table .actions > a, .toggle { font-size: 13px; }
+  .header .actions { flex: 1 0 100%; }
+  .header .actions a { flex: 1; }
+  .header { margin-bottom: 15px; }
+}

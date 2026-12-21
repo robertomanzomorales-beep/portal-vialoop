@@ -26,6 +26,23 @@ export function formatDate(value: Date | null) {
   return value ? dateFormat.format(value) : "Sin fecha";
 }
 
+export type DirectoryFilters = {
+  q?: string;
+  filtro?: string;
+  orden?: string;
+  pagina?: string;
+};
+
+export function directoryQuery(filters: DirectoryFilters, vista?: string) {
+  const params = new URLSearchParams();
+  if (vista) params.set("vista", vista);
+  for (const field of ["q", "filtro", "orden", "pagina"] as const) {
+    const value = filters[field];
+    if (value && typeof value === "string") params.set(field, value.slice(0, 160));
+  }
+  return params.size ? `?${params}` : "";
+}
+
 export function chileDateKey() {
   return new Intl.DateTimeFormat("en-CA", {
     year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Santiago",

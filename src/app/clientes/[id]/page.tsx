@@ -7,14 +7,16 @@ import { parseScheduledTaskMetadata } from "@/lib/scheduled-task";
 import ClientTasks from "../ClientTasks";
 import DeleteClientButton from "../DeleteClientButton";
 import WelcomeEmailComposer from "../WelcomeEmailComposer";
-import { clientLabels, closedRequests, formatDate } from "../client-view";
+import { clientLabels, closedRequests, directoryQuery, formatDate, type DirectoryFilters } from "../client-view";
 import styles from "../clientes.module.css";
+import ClientIcon from "../ClientIcon";
+import ClientActions from "./ClientActions";
 import ClientProfile from "./ClientProfile";
 import ClientSales from "./ClientSales";
 
 type ClientDetailPageProps = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ bienvenida?: string; resultado?: string; vista?: string }>;
+  searchParams: Promise<DirectoryFilters & { bienvenida?: string; resultado?: string; vista?: string }>;
 };
 
 function clientView(vista?: string) {
@@ -35,7 +37,7 @@ function clientView(vista?: string) {
 }
 
 export default async function ClientDetailPage({ params, searchParams }: ClientDetailPageProps) {
-  const [user, { id }, { bienvenida, resultado, vista }] = await Promise.all([
+  const [user, { id }, { bienvenida, resultado, vista, ...filters }] = await Promise.all([
     requireUser(), params, searchParams,
   ]);
   const view = bienvenida === "preparar" ? "correos" : clientView(vista);
@@ -58,13 +60,14 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
   const name = client.tradeName || client.businessName;
   const service = parseScheduledTaskMetadata(client.activityLogs[0]?.metadata)?.workflow?.serviceName;
   const ficha = `/clientes/${id}`;
+  const tab = (view?: string) => ficha + directoryQuery(filters, view);
   const requestCount = client._count.supportRequests;
 
   return (
     <main className={styles.page}>
       <header className={styles.clientWorkspaceHeader}>
         <div className={styles.clientIdentity}>
-          <Link className={styles.textLink} href="/clientes">← Clientes</Link>
+          <Link className={styles.directoryLink} href={`/clientes${directoryQuery(filters)}`}><ClientIcon name="back" />Clientes</Link>
           <div className={styles.clientTitleLine}>
             <h1>{name}</h1>
             <span className={`${styles.status} ${client.status === "ACTIVE" ? styles.statusActive : styles.statusInactive}`}>
@@ -73,39 +76,35 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
           </div>
         </div>
         <div className={styles.headerActions}>
-          <Link className={styles.secondaryButton} href={`${ficha}/editar`}>Editar ficha</Link>
-          <Link className={styles.primaryButton} href={`/hosting/correos?cliente=${id}`}>Enviar correo</Link>
+          <Link className={styles.primaryButton} href={`/hosting/correos?cliente=${id}`}>
+            <ClientIcon name="mail" />Enviar correo
+          </Link>
+          <Link className={styles.secondaryButton} href={`/cotizaciones?cliente=${id}`}>Nueva cotización</Link>
+          <ClientActions>
+            <Link href={`/ventas?cliente=${id}`}>Registrar venta</Link>
+            <Link href={`/solicitudes/nuevo?cliente=${id}`}>Crear solicitud</Link>
+            <Link href={`${tab("tareas")}#task-editor`}>Programar tarea</Link>
+            <Link href={`/suscripciones/nuevo?cliente=${id}`}>Asignar plan</Link>
+            {view !== "ficha" && <Link href={`${ficha}/editar`}>Editar ficha</Link>}
+            {user.role === "ADMIN" && (
+              <DeleteClientButton clientId={client.id} clientName={client.businessName} />
+            )}
+          </ClientActions>
         </div>
       </header>
-      <nav aria-label="Acciones del cliente" className={styles.clientCommandActions}>
-        <Link href={`/cotizaciones?cliente=${id}`}>Nueva cotización</Link>
-        <Link href={`/ventas?cliente=${id}`}>Registrar venta</Link>
-        <Link href={`/solicitudes/nuevo?cliente=${id}`}>Crear solicitud</Link>
-        <Link href={`${ficha}?vista=tareas#task-editor`}>Programar tarea</Link>
-        <Link href={`/suscripciones/nuevo?cliente=${id}`}>Asignar plan</Link>
-      </nav>
       <nav aria-label="Historial del cliente" className={styles.workspaceNav}>
-        <Link aria-current={view === "ficha" ? "page" : undefined} href={ficha}>Ficha</Link>
-        <Link aria-current={view === "correos" ? "page" : undefined} href={`${ficha}?vista=correos`}>Correos</Link>
-        <Link aria-current={view === "solicitudes" ? "page" : undefined} href={`${ficha}?vista=solicitudes`}>
+        <Link aria-current={view === "ficha" ? "page" : undefined} href={tab()}>Ficha</Link>
+        <Link aria-current={view === "correos" ? "page" : undefined} href={tab("correos")}>Correos</Link>
+        <Link aria-current={view === "solicitudes" ? "page" : undefined} href={tab("solicitudes")}>
           Solicitudes{requestCount ? ` (${requestCount})` : ""}
         </Link>
-        <Link aria-current={view === "tareas" ? "page" : undefined} href={`${ficha}?vista=tareas`}>Tareas</Link>
-        <Link aria-label="Ventas y cotizaciones" aria-current={view === "movimientos" ? "page" : undefined} href={`${ficha}?vista=movimientos`}>
+        <Link aria-current={view === "tareas" ? "page" : undefined} href={tab("tareas")}>Tareas</Link>
+        <Link aria-label="Ventas y cotizaciones" aria-current={view === "movimientos" ? "page" : undefined} href={tab("movimientos")}>
           Ventas<span className={styles.extraTabLabel}> y cotizaciones</span>
         </Link>
       </nav>
 
-      {view === "ficha" && (
-        <>
-          <ClientProfile client={client} service={service} result={resultado} />
-          {user.role === "ADMIN" && (
-            <div className={styles.deleteClient}>
-              <DeleteClientButton clientId={client.id} clientName={client.businessName} />
-            </div>
-          )}
-        </>
-      )}
+      {view === "ficha" && <ClientProfile client={client} service={service} result={resultado} />}
       {view === "correos" && (
         <div className={styles.clientPanels}>
           <ClientWelcome

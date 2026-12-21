@@ -12,6 +12,7 @@ import {
 } from "react";
 import { logout } from "@/app/login/actions";
 import type { PortalAlertSummary } from "@/lib/portal-alerts";
+import ClientFinder from "./ClientFinder";
 import styles from "./PortalLayout.module.css";
 
 type PortalUser = {
@@ -411,9 +412,9 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
   }, [alertsOpen]);
 
   const initials = getInitials(user.name);
-  const currentGroup = visibleNavigationGroups.find((group) =>
-    group.items.some((item) => isCurrentRoute(pathname, item.href)),
-  );
+  const inMail = pathname === "/hosting/correos";
+  // A local hash switch keeps the client, the draft and its send identifier.
+  const HistoryLink = inMail ? "a" : Link;
   const handleNavigation = () => {
     setMenuOpen(false);
     setAlertsOpen(false);
@@ -444,14 +445,13 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
           aria-hidden="true"
           className={styles.brandLogo}
           height={40}
-          priority
+          preload
           src={portalLogo}
           width={40}
         />
       </span>
       <span className={styles.brandText}>
         <strong>Vialoop</strong>
-        <small>Portal interno</small>
       </span>
     </>
   );
@@ -598,7 +598,7 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
         <nav aria-label="Navegación principal" className={styles.navigation}>
           {visibleNavigationGroups.map((group) => (
               <div className={styles.navigationGroup} key={group.label}>
-                <p className={styles.navigationLabel}>{group.label}</p>
+                {group.label !== "General" && <p className={styles.navigationLabel}>{group.label}</p>}
 
                 {group.items.map((item) => {
                   const isActive = isCurrentRoute(pathname, item.href);
@@ -629,38 +629,13 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
             <div className={styles.userDetails}>
               <strong>{user.name}</strong>
               <span>{getRoleLabel(user.role)}</span>
-              <small>{user.email}</small>
-            </div>
-          </div>
-
-          <div className={styles.themeArea}>
-            <span className={styles.themeLabel}>Apariencia</span>
-            <div aria-label="Seleccionar apariencia" className={styles.themeControl} role="group">
-              <button
-                aria-pressed={theme === "light"}
-                className={theme === "light" ? styles.themeActive : undefined}
-                onClick={() => setPortalTheme("light")}
-                type="button"
-              >
-                Claro
-              </button>
-              <button
-                aria-pressed={theme === "dark"}
-                className={theme === "dark" ? styles.themeActive : undefined}
-                onClick={() => setPortalTheme("dark")}
-                type="button"
-              >
-                Oscuro
-              </button>
+              <small title={user.email}>{user.email}</small>
             </div>
           </div>
 
           <form action={logout}>
-            <button className={styles.logoutButton} aria-label="Cerrar sesión" type="submit">
-              <span className={styles.logoutLabel}>Cerrar sesión</span>
-              <span className={styles.logoutIcon}>
-                <LogoutIcon />
-              </span>
+            <button className={styles.logoutButton} aria-label="Cerrar sesión" title="Cerrar sesión" type="submit">
+              <LogoutIcon />
             </button>
           </form>
         </div>
@@ -669,12 +644,38 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
       <div inert={menuOpen} className={`${styles.main} ${sidebarCollapsed ? styles.mainCollapsed : ""}`}>
         <header className={styles.topbar}>
           <div className={styles.topbarInner}>
-            <span className={styles.topbarArea}>{pathname === "/" ? "Vista general" : currentGroup?.label || "Portal Vialoop"}</span>
             <Link className={styles.mobileBrand} href="/" onNavigate={handleNavigation}>
               {brand}
               <NavigationProgress />
             </Link>
+            <ClientFinder />
             <div className={styles.topbarActions}>
+              <HistoryLink
+                className={styles.mailLink}
+                href={inMail ? "#historial" : "/hosting/correos#historial"}
+                onClick={handleNavigation}
+                aria-label="Historial de correos"
+                title="Historial de correos"
+              >
+                <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                  <rect x="2" y="3.75" width="16" height="12.5" rx="2.2" />
+                  <path d="m3 5 6.1 4.65a1.5 1.5 0 0 0 1.8 0L17 5" />
+                </svg>
+                <span>Correos</span>
+              </HistoryLink>
+              <button
+                type="button"
+                className={styles.themeButton}
+                aria-label={theme === "light" ? "Activar modo oscuro" : "Activar modo claro"}
+                title={theme === "light" ? "Activar modo oscuro" : "Activar modo claro"}
+                onClick={() => setPortalTheme(theme === "light" ? "dark" : "light")}
+              >
+                <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                  {theme === "light"
+                    ? <path d="M17 11A7.2 7.2 0 0 1 9 3a7.15 7.15 0 1 0 8 8Z" />
+                    : <><circle cx="10" cy="10" r="3.6" /><path d="M10 1.5v2m0 13v2m-8.5-8.5h2m13 0h2M4 4l1.4 1.4m9.2 9.2L16 16M4 16l1.4-1.4m9.2-9.2L16 4" /></>}
+                </svg>
+              </button>
               {notificationControl}
               <button
                 aria-controls="portal-navigation"

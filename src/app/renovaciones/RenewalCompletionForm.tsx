@@ -163,18 +163,9 @@ export default function RenewalCompletionForm({
             <header
               className={styles.modalHeader}
             >
-              <div>
-                <span
-                  className={styles.modalEyebrow}
-                >
-                  Cierre de ciclo
-                </span>
-                <h2
-                  id={`renewal-completion-${renewalId}`}
-                >
-                  {recordOnly ? "Pago de un ciclo cerrado" : "Confirmar renovación"}
-                </h2>
-              </div>
+              <h2 id={`renewal-completion-${renewalId}`}>
+                {recordOnly ? "Pago de un ciclo cerrado" : "Confirmar renovación"}
+              </h2>
 
               <button
                 aria-label="Cerrar"

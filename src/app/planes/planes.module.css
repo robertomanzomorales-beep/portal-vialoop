@@ -35,7 +35,6 @@
 }
 
 .header p,
-.panelHeader p,
 .sectionHeader p {
   max-width: 760px;
   margin: 0;
@@ -46,11 +45,7 @@
 
 .primaryButton,
 .secondaryButton,
-.editButton,
-.assignButton,
-.activateButton,
-.deactivateButton,
-.workflowAction {
+.assignButton {
   display: inline-flex;
   min-height: 42px;
   align-items: center;
@@ -79,17 +74,13 @@
   background: var(--portal-action-hover);
 }
 
-.secondaryButton,
-.editButton,
-.workflowAction {
+.secondaryButton {
   border: 1px solid var(--portal-border-strong);
   background: var(--portal-surface);
   color: var(--portal-text-secondary);
 }
 
-.secondaryButton:hover,
-.editButton:hover,
-.workflowAction:hover {
+.secondaryButton:hover {
   border-color: var(--portal-accent);
   background: var(--portal-accent-soft);
   color: var(--portal-accent);
@@ -114,75 +105,6 @@
   font-weight: 650;
 }
 
-.workflowPanel {
-  display: grid;
-  grid-template-columns: minmax(240px, 0.85fr) minmax(500px, 1.55fr) auto;
-  align-items: center;
-  gap: 24px;
-  margin-bottom: 13px;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
-  background: var(--portal-surface);
-  padding: 18px 20px;
-  box-shadow: var(--portal-shadow-sm);
-}
-
-.workflowIntro h2 {
-  margin: 5px 0 4px;
-  color: var(--portal-text);
-  font-size: 16px;
-  letter-spacing: -0.02em;
-}
-
-.workflowIntro p {
-  margin: 0;
-  color: var(--portal-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.workflowSteps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid var(--portal-border);
-  border-radius: 10px;
-  background: var(--portal-surface);
-}
-
-.workflowSteps > div {
-  min-width: 0;
-  border-left: 1px solid var(--portal-border);
-  padding: 11px 13px;
-}
-
-.workflowSteps > div:first-child {
-  border-left: 0;
-}
-
-.workflowSteps strong,
-.workflowSteps span {
-  display: block;
-}
-
-.workflowSteps strong {
-  color: var(--portal-text);
-  font-size: 11px;
-}
-
-.workflowSteps span {
-  margin-top: 4px;
-  color: var(--portal-text-tertiary);
-  font-size: 9px;
-  line-height: 1.45;
-}
-
-.workflowAction {
-  min-height: 38px;
-  padding: 0 13px;
-  font-size: 11px;
-}
-
 .successMessage {
   border: 1px solid var(--portal-success-border);
   background: var(--portal-success-soft);
@@ -195,166 +117,6 @@
   color: var(--portal-warning);
 }
 
-.summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 13px;
-  margin-bottom: 13px;
-}
-
-.summary article {
-  min-width: 0;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
-  background: var(--portal-surface);
-  padding: 18px 19px;
-  box-shadow: var(--portal-shadow-sm);
-}
-
-.summary span {
-  display: block;
-  color: var(--portal-muted);
-  font-size: 11px;
-  font-weight: 650;
-}
-
-.summary strong {
-  display: block;
-  margin: 10px 0 6px;
-  font-size: 28px;
-  letter-spacing: -0.04em;
-}
-
-.summary .amount {
-  color: var(--portal-accent);
-  font-size: 22px;
-}
-
-.summary p {
-  margin: 0;
-  color: var(--portal-text-tertiary);
-  font-size: 10px;
-  line-height: 1.5;
-}
-
-.controls {
-  margin-bottom: 13px;
-}
-
-.searchForm {
-  margin-bottom: 15px;
-}
-
-.searchField {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.searchField > span {
-  color: var(--portal-text-secondary);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.searchRow {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.searchRow input {
-  width: min(560px, 100%);
-  min-height: 42px;
-  border: 1px solid var(--portal-border-strong);
-  border-radius: 9px;
-  background: var(--portal-surface);
-  color: var(--portal-text);
-  padding: 0 13px;
-  font-family: inherit;
-  font-size: 13px;
-  outline: none;
-}
-
-.searchRow input:focus {
-  border-color: var(--portal-accent);
-  box-shadow: 0 0 0 3px var(--portal-focus);
-}
-
-.searchRow button,
-.searchRow a {
-  display: inline-flex;
-  min-height: 42px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  padding: 0 16px;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.searchRow button {
-  border: 1px solid var(--portal-accent);
-  background: var(--portal-accent);
-  color: var(--portal-on-accent);
-}
-
-.searchRow a {
-  border: 1px solid var(--portal-border-strong);
-  background: var(--portal-surface);
-  color: var(--portal-text-secondary);
-}
-
-.filters {
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 3px;
-}
-
-.filterButton {
-  display: inline-flex;
-  min-height: 39px;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid var(--portal-border-strong);
-  border-radius: 9px;
-  background: var(--portal-surface);
-  color: var(--portal-text-secondary);
-  padding: 0 14px;
-  font-size: 12px;
-  font-weight: 650;
-  text-decoration: none;
-}
-
-.filterButton span {
-  display: inline-grid;
-  min-width: 22px;
-  height: 22px;
-  place-items: center;
-  border-radius: 999px;
-  background: var(--portal-surface-hover);
-  color: var(--portal-muted);
-  padding: 0 6px;
-  font-size: 11px;
-}
-
-.activeFilter {
-  border-color: var(--portal-accent);
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-}
-
-.activeFilter span {
-  background: var(--portal-accent);
-  color: var(--portal-on-accent);
-}
-
-.panel,
 .formPanel {
   overflow: hidden;
   border: 1px solid var(--portal-border);
@@ -363,219 +125,9 @@
   box-shadow: var(--portal-shadow-sm);
 }
 
-.panelHeader {
-  padding: 24px;
-  border-bottom: 1px solid var(--portal-border);
-}
-
-.panelHeader h2,
 .sectionHeader h2 {
   margin: 0 0 6px;
   font-size: 20px;
-}
-
-.tableWrapper {
-  overflow-x: auto;
-}
-
-.table {
-  width: 100%;
-  min-width: 1160px;
-  border-collapse: collapse;
-}
-
-.table th,
-.table td {
-  padding: 16px 18px;
-  border-bottom: 1px solid var(--portal-border);
-  text-align: left;
-  vertical-align: middle;
-}
-
-.table th {
-  background: var(--portal-surface-soft);
-  color: var(--portal-muted);
-  font-size: 11px;
-  font-weight: 750;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.table td {
-  color: var(--portal-text-secondary);
-  font-size: 13px;
-}
-
-.table tbody tr {
-  transition: background-color 160ms ease;
-}
-
-.table tbody tr:hover {
-  background: var(--portal-surface-soft);
-}
-
-.table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.planCell {
-  max-width: 340px;
-}
-
-.planCell strong {
-  display: block;
-  color: var(--portal-text);
-  font-size: 13px;
-}
-
-.planCell span {
-  display: -webkit-box;
-  margin-top: 5px;
-  overflow: hidden;
-  color: var(--portal-text-tertiary);
-  font-size: 11px;
-  line-height: 1.5;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.typeBadge,
-.status {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  padding: 6px 10px;
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.typeEssential {
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-}
-
-.typeManagement {
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-}
-
-.typeActive {
-  background: var(--portal-success-soft);
-  color: var(--portal-success);
-}
-
-.typeCustom {
-  background: var(--portal-warning-soft);
-  color: var(--portal-warning);
-}
-
-.statusActive {
-  background: var(--portal-success-soft);
-  color: var(--portal-success);
-}
-
-.statusInactive {
-  background: var(--portal-surface-hover);
-  color: var(--portal-muted);
-}
-
-.price {
-  display: block;
-  color: var(--portal-accent);
-  font-size: 15px;
-  white-space: nowrap;
-}
-
-.priceTax {
-  display: block;
-  margin-top: 4px;
-  color: var(--portal-text-tertiary);
-  font-size: 10px;
-}
-
-.metricValue {
-  display: block;
-  color: var(--portal-text);
-  font-size: 14px;
-}
-
-.secondaryText {
-  display: block;
-  margin-top: 4px;
-  color: var(--portal-text-tertiary);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 7px;
-}
-
-.editButton,
-.assignButton,
-.activateButton,
-.deactivateButton {
-  min-height: 35px;
-  padding: 0 12px;
-}
-
-.activateButton {
-  border: 1px solid var(--portal-success-border);
-  background: var(--portal-success-soft);
-  color: var(--portal-success);
-}
-
-.activateButton:hover {
-  border-color: var(--portal-success);
-  background: var(--portal-success-soft);
-}
-
-.deactivateButton {
-  border: 1px solid var(--portal-danger-border);
-  background: var(--portal-surface);
-  color: var(--portal-danger);
-}
-
-.deactivateButton:hover {
-  background: var(--portal-danger-soft);
-}
-
-.emptyState {
-  display: flex;
-  min-height: 380px;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 40px;
-  text-align: center;
-}
-
-.emptyIcon {
-  display: grid;
-  width: 48px;
-  height: 48px;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-  font-size: 22px;
-  font-weight: 800;
-}
-
-.emptyState h3 {
-  margin: 16px 0 8px;
-}
-
-.emptyState p {
-  max-width: 490px;
-  margin: 0 0 20px;
-  color: var(--portal-muted);
-  line-height: 1.6;
 }
 
 .informationBox {
@@ -820,18 +372,6 @@
 }
 
 @media (max-width: 1100px) {
-  .workflowPanel {
-    grid-template-columns: 1fr;
-  }
-
-  .workflowAction {
-    width: fit-content;
-  }
-
-  .summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .detailBanner {
     grid-template-columns: 1fr;
   }
@@ -853,26 +393,10 @@
     width: 100%;
   }
 
-  .summary,
   .formGrid {
     grid-template-columns: 1fr;
   }
 
-  .workflowSteps {
-    grid-template-columns: 1fr;
-  }
-
-  .workflowSteps > div,
-  .workflowSteps > div:first-child {
-    border-top: 1px solid var(--portal-border);
-    border-left: 0;
-  }
-
-  .workflowSteps > div:first-child {
-    border-top: 0;
-  }
-
-  .workflowAction,
   .assignButton {
     width: 100%;
   }
@@ -884,21 +408,6 @@
 
   .fullWidth {
     grid-column: auto;
-  }
-
-  .searchRow {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .searchRow input,
-  .searchRow button,
-  .searchRow a {
-    width: 100%;
-  }
-
-  .filters {
-    margin-right: -18px;
   }
 
   .formSection {

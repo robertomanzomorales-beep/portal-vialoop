@@ -396,7 +396,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
       <header className={styles.pageHeader}>
         <div>
           <h1>Ventas</h1>
-          <p>{monthLabel} · {summary.saleCount} operaciones</p>
+          <p>{monthLabel} · {summary.saleCount} {summary.saleCount === 1 ? "operación" : "operaciones"}</p>
         </div>
         <nav className={styles.periodTools} aria-label="Mes de ventas">
           {parseFinancialPeriod(previousPeriod) && (
@@ -435,7 +435,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         <article className={styles.metricCard}>
           <span>IVA débito</span>
           <strong>{formatCurrency(monthlyVat)}</strong>
-          <small>IVA neto estimado {formatCurrency(summary.estimatedVatPayable)}</small>
+          <small>IVA crédito registrado {formatCurrency(summary.operatingExpenseVat)}</small>
         </article>
         <article className={styles.metricCard}>
           <span>Total con IVA</span>
@@ -481,32 +481,6 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         />
       </section>
 
-      <section className={styles.metrics} aria-label="Resultado del mes">
-        <article className={styles.metricCard}>
-          <span>Hosting · neto</span>
-          <strong>{formatCurrency(summary.hostingSalesNet)}</strong>
-          <small>Incluye ventas vinculadas a hosting</small>
-        </article>
-        <article className={styles.metricCard}>
-          <span>Planes · neto</span>
-          <strong>{formatCurrency(summary.subscriptionSalesNet)}</strong>
-          <small>Incluye ventas vinculadas a planes</small>
-        </article>
-        <article className={styles.metricCard}>
-          <span>IVA crédito registrado</span>
-          <strong>{formatCurrency(summary.operatingExpenseVat)}</strong>
-          <small>{summary.paidExpenseCount} gastos Vialoop pagados</small>
-        </article>
-
-        <article className={styles.metricCard}>
-          <span>Resultado operativo neto</span>
-          <strong>{formatCurrency(summary.operatingResult)}</strong>
-          <small>
-            Margen {summary.operatingMargin.toFixed(1).replace(".", ",")}% · gastos netos {formatCurrency(summary.operatingExpenseNet)}
-          </small>
-        </article>
-      </section>
-
       <MonthCloseControl
         canManage={user?.role === "ADMIN"}
         closed={monthClosed}
@@ -522,7 +496,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         summary={summary}
       />
 
-      <section className={styles.goalPanel}>
+      <section className={styles.chartPanel} aria-label="Meta y evolución de ventas">
         <div className={styles.goalTopline}>
           <div>
             <span>Progreso mensual</span>
@@ -548,14 +522,9 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
             style={{ width: `${Math.min(progress, 100)}%` }}
           />
         </div>
-      </section>
-
-      <section className={styles.chartPanel}>
         <div className={styles.chartHeader}>
           <div>
-            <span className={styles.eyebrow}>Últimos 12 meses</span>
-            <h2>Evolución de ventas</h2>
-            <p>Selecciona un mes para ver sus ventas.</p>
+            <h2>Evolución de ventas · 12 meses</h2>
           </div>
           <div className={styles.chartLegend}>
             <span>
@@ -586,7 +555,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
                   aria-current={item.key === period ? "page" : undefined}
                   aria-label={`${item.key} · ${formatCurrency(item.total)} netos`}
                   className={styles.chartColumn}
-                  href={`/ventas?periodo=${item.key}`}
+                  href={`/ventas?periodo=${item.key}${viewQuery}`}
                   key={item.key}
                   prefetch={false}
                 >

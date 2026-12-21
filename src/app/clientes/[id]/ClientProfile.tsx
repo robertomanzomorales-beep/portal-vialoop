@@ -5,8 +5,8 @@ import type { Client, RenewalReminderType } from "@/generated/prisma/client";
 import { hasHostingAccessData, parseHostingAccessMetadata } from "@/lib/hosting-access";
 import { getPendingRenewalIds, operationalRenewalSelect } from "@/lib/operational-renewals";
 import { prisma } from "@/lib/prisma";
-import { pendingPlanPayment, subscriptionTermEnded } from "@/lib/subscription-renewals";
-import { chileDateKey, formatDate, openRenewals, serviceLabels } from "../client-view";
+import { pendingPlanPayment, serviceDay, subscriptionTermEnded, subscriptionViewStatus } from "@/lib/subscription-renewals";
+import { chileDateKey, formatDate as formatCalendarDate, openRenewals, serviceLabels } from "../client-view";
 import styles from "../clientes.module.css";
 
 const projectLabels = {
@@ -15,7 +15,7 @@ const projectLabels = {
 };
 const planLabels = {
   ACTIVE: "Activo", PENDING: "Pendiente", SUSPENDED: "Suspendido",
-  CANCELLED: "Cancelado", EXPIRED: "Vencido",
+  CANCELLED: "Cancelado", EXPIRED: "Vencido", ENDED: "Plazo cumplido", PAUSED: "Cliente inactivo", SCHEDULED: "Programado",
 };
 const cycleLabels = { MONTHLY: "Mensual", SEMIANNUAL: "Semestral", ANNUAL: "Anual" };
 const renewalLabels = {
@@ -27,8 +27,12 @@ const noticeLabels = {
   OVERDUE_NOTICE: "Servicio vencido", MANUAL: "Aviso manual",
 };
 
+function formatDate(date: Date | null) {
+  return formatCalendarDate(date ? new Date(serviceDay(date)) : null);
+}
+
 function reminderType(dueDate: Date, today: string): RenewalReminderType {
-  const days = (Date.parse(dueDate.toISOString().slice(0, 10)) - Date.parse(today)) / 86_400_000;
+  const days = (Date.parse(serviceDay(dueDate)) - Date.parse(today)) / 86_400_000;
   if (days < 0) return "OVERDUE_NOTICE";
   if (days <= 7) return "FINAL_NOTICE";
   if (days <= 15) return "SECOND_NOTICE";
@@ -105,7 +109,7 @@ export default async function ClientProfile({
     !subscriptions.some(({ plan }) => plan.name === service);
 
   return (
-    <div className={styles.clientPanels}>
+    <div className={styles.profile}>
       {message && (
         <section className={`${styles.actionFeedback} ${styles[`actionFeedback${message[0]}`]}`} role="status">
           <strong>{message[1]}</strong>
@@ -115,7 +119,10 @@ export default async function ClientProfile({
       <section className={styles.detailPanel}>
         <div className={styles.infoColumns}>
           <div>
-            <h2>Empresa</h2>
+            <div className={styles.sectionHeading}>
+              <h2>Empresa</h2>
+              <Link className={styles.textLink} href={`${ficha}/editar`}>Editar ficha</Link>
+            </div>
             <dl className={styles.detailList}>
               <div><dt>Razón social</dt><dd>{client.businessName}</dd></div>
               <div><dt>RUT</dt><dd>{client.rut || "Sin registrar"}</dd></div>
@@ -169,7 +176,7 @@ export default async function ClientProfile({
                   <small>{[project.websiteType, project.technology, hostingInfo].filter(Boolean).join(" · ")}</small>
                 </div>
                 <div>
-                  <span>{projectLabels[project.status]}</span>
+                  <span className={styles.serviceState}>{projectLabels[project.status]}</span>
                   <small>{hosting || project.hostingRenewalDate ? `Hosting hasta ${formatDate(hosting?.dueDate || project.hostingRenewalDate)}` : null}</small>
                 </div>
                 <Link className={styles.textLink} href={`${edit}#servicio`}>Editar</Link>
@@ -205,7 +212,8 @@ export default async function ClientProfile({
           );
         })}
         {subscriptions.map((subscription) => {
-          const ended = subscription.status !== "CANCELLED" && subscriptionTermEnded(subscription.endsAt, today);
+          const state = subscriptionViewStatus(subscription, client.status === "ACTIVE", today);
+          const ended = state === "ENDED";
           const payment = subscription.payments[0];
           const cycle = open.find((item) => item.subscriptionId === subscription.id);
           return (
@@ -218,11 +226,12 @@ export default async function ClientProfile({
               </small>
             </div>
             <div>
-              <span>{ended ? "Plazo cumplido" : planLabels[subscription.status]}</span>
+              <span className={styles.serviceState}>{planLabels[state]}</span>
               {ended && <small>Finalizó el {formatDate(subscription.endsAt)}</small>}
-              {!ended && subscription.renewsAt && subscription.status === "ACTIVE" && <small>Renueva el {formatDate(subscription.renewsAt)}</small>}
+              {state === "SCHEDULED" && <small>Inicia el {formatDate(subscription.startsAt)}</small>}
+              {subscription.renewsAt && state === "ACTIVE" && <small>Renueva el {formatDate(subscription.renewsAt)}</small>}
               {ended && (cycle || payment) && (
-                <Link className={styles.textLink} href={cycle ? `#renewal-${cycle.id}` : `/pagos?filtro=todos#pago-${payment.id}`}>
+                <Link className={styles.textLink} href={cycle ? `#renewal-${cycle.id}` : `/pagos?cobro=${payment.id}#pago-${payment.id}`}>
                   Registrar pago
                 </Link>
               )}

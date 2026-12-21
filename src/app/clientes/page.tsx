@@ -5,6 +5,8 @@ import ClientTasks from "./ClientTasks";
 import { getPendingRenewalIds, operationalRenewalSelect, operationalRenewalWhere } from "@/lib/operational-renewals";
 import { chileDateKey, closedRequests } from "./client-view";
 import ClientDirectory from "./ClientDirectory";
+import ClientIcon from "./ClientIcon";
+import { serviceDay } from "@/lib/subscription-renewals";
 import styles from "./clientes.module.css";
 
 type ClientsPageProps = {
@@ -29,8 +31,8 @@ export default async function ClientsPage({ searchParams }: ClientsPageProps) {
       <header className={styles.clientWorkspaceHeader}>
         <h1>Clientes</h1>
         <div className={styles.headerActions}>
-          <Link className={styles.secondaryButton} href="/hosting/correos">Enviar correo</Link>
-          <Link className={styles.primaryButton} href="/clientes/nuevo">Nuevo cliente</Link>
+          <Link className={styles.secondaryButton} href="/hosting/correos"><ClientIcon name="mail" />Enviar correo</Link>
+          <Link className={styles.primaryButton} href="/clientes/nuevo"><ClientIcon name="plus" />Nuevo cliente</Link>
         </div>
       </header>
       <nav aria-label="Clientes" className={styles.workspaceNav}>
@@ -69,16 +71,15 @@ async function Directory() {
   });
   const pending = await getPendingRenewalIds(clients.flatMap((client) => client.renewals));
   const directory = clients.map(({ renewals, projects, _count, ...client }) => {
-    const next = renewals.find((renewal) => pending.has(renewal.id));
     return {
       ...client,
       domains: projects.flatMap(({ domain }) => domain ? [domain] : []),
       openRequests: _count.supportRequests,
-      renewal: next ? {
-        id: next.id,
-        date: next.dueDate.toISOString().slice(0, 10),
-        type: next.type,
-      } : null,
+      renewals: renewals.filter(row => pending.has(row.id)).map(row => ({
+        id: row.id,
+        date: serviceDay(row.dueDate),
+        type: row.type,
+      })),
     };
   });
   return <ClientDirectory clients={directory} today={chileDateKey()} />;

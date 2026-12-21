@@ -53,14 +53,10 @@ export default function MonthCloseControl({
   );
 
   return (
-    <section className={styles.closePanel}>
+    <section className={styles.closePanel} id="cierre" aria-label="Resultado del mes">
       <div className={styles.closeHeader}>
         <div>
-          <span className={styles.eyebrow}>Control de fin de mes</span>
           <h2>Cierre financiero · {monthLabel}</h2>
-          <p>
-            Las ventas corresponden al mes de registro. Cada abono suma a caja en la fecha de pago.
-          </p>
         </div>
         <span
           className={`${styles.closeStatus} ${
@@ -77,22 +73,26 @@ export default function MonthCloseControl({
 
       <div className={styles.closeMetrics}>
         <div>
-          <span>Venta neta</span>
-          <strong>{currency(summary.netSales)}</strong>
+          <span>Hosting · neto</span>
+          <strong>{currency(summary.hostingSalesNet)}</strong>
         </div>
         <div>
-          <span>IVA estimado por pagar</span>
-          <strong>{currency(summary.estimatedVatPayable)}</strong>
+          <span>Planes · neto</span>
+          <strong>{currency(summary.subscriptionSalesNet)}</strong>
         </div>
         <div>
-          <span>Caja cobrada</span>
-          <strong>{currency(summary.cashCollected)}</strong>
+          <span>{summary.estimatedVatPayable < 0 ? "IVA estimado a favor" : "IVA estimado por pagar"}</span>
+          <strong>{currency(Math.abs(summary.estimatedVatPayable))}</strong>
         </div>
         <div>
-          <span>Resultado operativo</span>
+          <span>Resultado operativo neto</span>
           <strong>{currency(summary.operatingResult)}</strong>
         </div>
       </div>
+      <p className={styles.closeDetail}>
+        {summary.paidExpenseCount} {summary.paidExpenseCount === 1 ? "gasto pagado" : "gastos pagados"} ·
+        Gastos netos {currency(summary.operatingExpenseNet)} · Margen {summary.operatingMargin.toFixed(1).replace(".", ",")}%
+      </p>
 
       {needsReview && (
         <table className={styles.closeChanges}>

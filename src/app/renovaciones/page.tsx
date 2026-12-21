@@ -1,9 +1,10 @@
 import Link from "next/link";
+import RenewalFilters from "./RenewalFilters";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isCurrentCycle, operationalRenewalSelect } from "@/lib/operational-renewals";
 import { serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
-import RecordSearch, { searchKey } from "@/app/pagos/RecordSearch";
+import { searchKey } from "@/app/pagos/RecordSearch";
 import { reconcileRenewalRecords } from "@/lib/renewal-lifecycle";
 import {
   generatePaymentFromRenewal,
@@ -135,35 +136,6 @@ function getRenewalTypeLabel(
   return labels[type] ?? type;
 }
 
-function getRenewalStatusLabel(
-  status: string,
-) {
-  const labels: Record<
-    string,
-    string
-  > = {
-    UPCOMING:
-      "Próxima",
-
-    NOTIFIED:
-      "Notificada",
-
-    PAID:
-      "Pagada",
-
-    RENEWED:
-      "Renovada",
-
-    EXPIRED:
-      "Vencida",
-
-    CANCELLED:
-      "Cancelada",
-  };
-
-  return labels[status] ?? status;
-}
-
 function getReminderTypeLabel(
   type: ReminderType,
 ) {
@@ -211,75 +183,16 @@ function getDaysLabel(days: number) {
   return `Faltan ${days} días`;
 }
 
-function getReminderInfo(days: number, monthly: boolean) {
-  if (monthly) {
-    if (days > 7) return { type: "MANUAL" as const, label: "Aviso 7 días antes", className: styles.reminderScheduled };
-    if (days > 0) return { type: "FIRST_NOTICE" as const, label: "Primer aviso", className: styles.reminderFirst };
-    return { type: "FINAL_NOTICE" as const, label: "Recordatorio final", className: styles.reminderFinal };
-  }
-
-  if (days < 0) {
-    return {
-      type:
-        "OVERDUE_NOTICE" as const,
-
-      label:
-        "Seguimiento inmediato",
-
-      className:
-        styles.reminderExpired,
-    };
-  }
-
-  if (days <= 7) {
-    return {
-      type:
-        "FINAL_NOTICE" as const,
-
-      label:
-        "Recordatorio final",
-
-      className:
-        styles.reminderFinal,
-    };
-  }
-
-  if (days <= 15) {
-    return {
-      type:
-        "SECOND_NOTICE" as const,
-
-      label:
-        "Segundo recordatorio",
-
-      className:
-        styles.reminderSecond,
-    };
-  }
-
-  if (days <= 30) {
-    return {
-      type:
-        "FIRST_NOTICE" as const,
-
-      label:
-        "Primer aviso",
-
-      className:
-        styles.reminderFirst,
-    };
-  }
-
-  return {
-    type:
-      "MANUAL" as const,
-
-    label:
-      "Programado",
-
-    className:
-      styles.reminderScheduled,
-  };
+function getReminderInfo(days: number, monthly: boolean): { type: ReminderType; label: string } {
+  if (monthly && days > 7) return { type: "MANUAL", label: "Aviso 7 días antes" };
+  if (monthly) return days > 0
+    ? { type: "FIRST_NOTICE", label: "Primer aviso" }
+    : { type: "FINAL_NOTICE", label: "Recordatorio final" };
+  if (days < 0) return { type: "OVERDUE_NOTICE", label: "Seguimiento inmediato" };
+  if (days <= 7) return { type: "FINAL_NOTICE", label: "Recordatorio final" };
+  if (days <= 15) return { type: "SECOND_NOTICE", label: "Segundo recordatorio" };
+  if (days <= 30) return { type: "FIRST_NOTICE", label: "Primer aviso" };
+  return { type: "MANUAL", label: "Programado" };
 }
 
 function isOpenRenewalStatus(
@@ -382,16 +295,17 @@ export default async function RenewalsPage({
     renovadas: row => row.status === "RENEWED",
     todas: () => true,
   };
-  const pending = renewals.filter(matches.pendientes);
-  const pendingCount = pending.length;
-  const expiredCount = pending.filter(matches.vencidas).length;
-  const nextThirtyDaysCount = pendingCount - expiredCount;
-  const pendingAmount = pending.reduce((total, row) => total + Number(row.amount), 0);
+  const quickFilters: RenewalFilter[] = ["pendientes", "vencidas", "30", "sin-aviso"];
   const filterOrder: RenewalFilter[] = [
     "pendientes", "sin-aviso", "vencidas", "7", "15", "30", "futuras", "notificadas", "pagadas", "renovadas", "todas",
   ];
-  const filters = filterOrder
-    .map(value => ({ value, label: filterLabels[value], count: renewals.filter(matches[value]).length }));
+  const filters = filterOrder.map(value => {
+    const rows = renewals.filter(matches[value]);
+    return {
+      value, label: filterLabels[value], count: rows.length,
+      total: rows.reduce((sum, row) => sum + Number(row.amount), 0),
+    };
+  });
   const filteredRenewals = selectedId
     ? renewals.filter(row => row.id === selectedId)
     : renewals.filter(matches[activeFilter]);
@@ -402,49 +316,20 @@ export default async function RenewalsPage({
   const returnTo = `/renovaciones?${params}`;
 
   return (
-    <main
-      className={
-        styles.page
-      }
-    >
-      <header
-        className={
-          styles.header
-        }
-      >
+    <main className={styles.page}>
+      <header className={styles.header}>
         <div>
           <h1>Renovaciones</h1>
-          <p>Por gestionar incluye las vencidas y las que vencen dentro de 30 días.</p>
+          <p>Por gestionar incluye los vencimientos atrasados y los próximos 30 días.</p>
         </div>
-        <div
-          className={
-            styles.headerActions
-          }
-        >
-          <Link
-            className={
-              styles.secondaryButton
-            }
-            href="/pagos"
-          >
-            Ver pagos
-          </Link>
-
-          <Link
-            className={
-              styles.secondaryButton
-            }
-            href="/"
-          >
-            Volver al dashboard
-          </Link>
+        <div className={styles.headerActions}>
+          <Link className={styles.textLink} href="/">Volver al dashboard</Link>
+          <Link className={styles.secondaryButton} href="/pagos">Ver pagos</Link>
         </div>
       </header>
 
       {selectedId && (
-        <div className={styles.noticeMessage}>
-          Mostrando la renovación seleccionada. <Link href="/renovaciones">Ver todas las pendientes</Link>
-        </div>
+        <Link className={styles.backLink} href="/renovaciones">← Ver todas las pendientes</Link>
       )}
 
       {resolvedSearchParams.resultado === "pago-vinculado" && (
@@ -561,579 +446,188 @@ export default async function RenewalsPage({
         </div>
       )}
 
-      <section
-        className={
-          styles.summary
-        }
-      >
-        <article>
-          <span>
-            Por gestionar
-          </span>
+      {!selectedId && (
+        <nav className={styles.summary} aria-label="Filtros rápidos de renovaciones">
+          {quickFilters.map(value => {
+            const filter = filters.find(item => item.value === value)!;
+            return (
+              <Link
+                key={value}
+                href={{ pathname: "/renovaciones", query: { filtro: value, ...(query && { buscar: query }) } }}
+                prefetch={false}
+                aria-current={activeFilter === value ? "page" : undefined}
+                className={value === "vencidas" && filter.count ? styles.overdue : undefined}
+              >
+                <span>{filter.label}</span>
+                <strong>{filter.count}</strong>
+                <small>{formatCurrency(filter.total)}</small>
+              </Link>
+            );
+          })}
+        </nav>
+      )}
 
-          <strong>
-            {pendingCount}
-          </strong>
-
-          <p>
-            Vencidas y próximas durante los siguientes 30 días
-          </p>
-        </article>
-
-        <article
-          className={
-            expiredCount > 0
-              ? styles.alertCard
-              : ""
-          }
-        >
-          <span>
-            Renovaciones vencidas
-          </span>
-
-          <strong>
-            {expiredCount}
-          </strong>
-
-          <p>
-            Requieren revisión o
-            regularización
-          </p>
-        </article>
-
-        <article>
-          <span>
-            Próximos 30 días
-          </span>
-
-          <strong>
-            {nextThirtyDaysCount}
-          </strong>
-
-          <p>
-            Servicios próximos a
-            vencer
-          </p>
-        </article>
-
-        <article>
-          <span>
-            Monto por gestionar
-          </span>
-
-          <strong
-            className={
-              styles.amount
-            }
-          >
-            {formatCurrency(
-              pendingAmount,
-            )}
-          </strong>
-
-          <p>
-            Vencidas y próximas dentro de 30 días
-          </p>
-        </article>
-      </section>
-
-      <nav
-        aria-label="Filtros de renovaciones"
-        className={
-          styles.filters
-        }
-      >
-        {filters.map(
-          (filter) => (
-            <Link
-              className={`${
-                styles.filterButton
-              } ${
-                !selectedId && activeFilter === filter.value
-                  ? styles.activeFilter
-                  : ""
-              }`}
-              aria-current={!selectedId && activeFilter === filter.value ? "page" : undefined}
-              prefetch={false}
-              href={{ pathname: "/renovaciones", query: { filtro: filter.value, ...(query && { buscar: query }) } }}
-              key={
-                filter.value
-              }
-            >
-              {filter.label}
-
-              <span>
-                {filter.count}
-              </span>
-            </Link>
-          ),
-        )}
-      </nav>
-
-      <section
-        className={
-          styles.panel
-        }
-      >
-        <div
-          className={
-            styles.panelHeader
-          }
-        >
-          <div>
-            <h2>Vencimientos</h2>
-            <p>{filteredRenewals.length} {filteredRenewals.length === 1 ? "registro" : "registros"}{query && ` para “${query}”`}</p>
-          </div>
-          <RecordSearch path="/renovaciones" filter={activeFilter} query={query} />
+      <section className={styles.panel} aria-labelledby="renewal-list">
+        <div className={styles.panelHeader}>
+          <h2 id="renewal-list">
+            {selectedId ? "Renovación seleccionada" : "Vencimientos"}
+            <span>{filteredRenewals.length}</span>
+          </h2>
+          <RenewalFilters filters={filters} activeFilter={activeFilter} query={query} />
         </div>
-
-        {filteredRenewals.length ===
-        0 ? (
-          <div
-            className={
-              styles.emptyState
-            }
-          >
-            <div
-              className={
-                styles.emptyIcon
-              }
-            >
-              ✓
-            </div>
-
-            <h3>
-              No existen renovaciones
-              para este filtro
-            </h3>
-
-            <Link className={styles.viewButton} href="/renovaciones?filtro=todas">Ver todas las renovaciones</Link>
+        {!filteredRenewals.length ? (
+          <div className={styles.emptyState}>
+            <h3>{selectedId
+              ? "La renovación seleccionada ya no está disponible"
+              : query ? "Sin coincidencias en este filtro" : "Sin renovaciones en este filtro"}</h3>
+            <Link className={styles.textLink} href="/renovaciones?filtro=todas">Ver todas las renovaciones</Link>
           </div>
         ) : (
-          <div
-            className={
-              styles.tableWrapper
-            }
-          >
-            <table
-              className={
-                styles.table
-              }
-            >
-              <thead>
-                <tr>
-                  <th>Cliente</th>
-                  <th>Servicio</th>
-                  <th>Vencimiento</th>
-                  <th>Avisos</th>
-                  <th>Monto</th>
-                  <th>Estado</th>
-                  <th aria-label="Acciones" />
-                </tr>
-              </thead>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th scope="col">Cliente</th>
+                <th scope="col">Servicio</th>
+                <th scope="col">Vencimiento</th>
+                <th scope="col">Último aviso</th>
+                <th scope="col">Total con IVA</th>
+                <th scope="col">Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredRenewals.map(renewal => {
+                const { operational, payment, days, client, subscription, project } = renewal;
+                const open = isOpenRenewalStatus(renewal.status) && !renewal.paid;
+                const canComplete = open && isCurrentCycle(renewal, todayChileKey, true);
+                const missingPayment = ["PAID", "RENEWED"].includes(renewal.status) && !renewal.paid;
+                const ended = subscriptionTermEnded(subscription?.endsAt, todayChileKey);
+                const reminderInfo = getReminderInfo(days, subscription?.billingCycle === "MONTHLY");
+                const domain = project?.domain || project?.name || client.tradeName || client.businessName;
+                const serviceName = subscription?.plan.name || getRenewalTypeLabel(renewal.type);
+                const service = [serviceName, renewal.type === "HOSTING" && project?.hostingCapacity].filter(Boolean).join(" · ");
+                const description = renewal.description.trim();
+                const showProject = project && !searchKey(description).includes(searchKey(domain));
+                const latest = renewal.notifications[0];
+                const lastNotice = latest?.sentAt ?? renewal.notifiedAt;
+                const sentToday = renewal.notifications.some(notice => notice.sentOn.toISOString().slice(0, 10) === todayChileKey);
+                const closedLabel = renewal.status === "CANCELLED" ? "Cancelada"
+                  : renewal.status === "RENEWED" ? (renewal.paid ? "Pagada y renovada" : "Renovada")
+                  : "Pagada";
+                const deadlineLabel = !open ? closedLabel : operational ? getDaysLabel(days)
+                  : ended ? "Plazo cumplido" : "Fuera de operación";
+                const deadlineStyle = operational && days < 0 ? styles.overdue
+                  : operational && days <= 7 ? styles.dueSoon
+                  : !open && renewal.status !== "CANCELLED" ? styles.completed : undefined;
+                const history = renewal.notifications.map(notice => ({
+                  id: notice.id,
+                  type: notice.type,
+                  label: getReminderTypeLabel(notice.type),
+                  recipient: notice.recipient,
+                  subject: notice.subject,
+                  sentAt: formatDateTime(notice.sentAt),
+                }));
+                const commonFields = {
+                  renewalId: renewal.id,
+                  returnTo,
+                  clientName: client.businessName,
+                  recipient: client.email ?? "",
+                  domain,
+                  description: renewal.description,
+                  amount: formatCurrency(renewal.amount),
+                };
 
-              <tbody>
-                {filteredRenewals.map(
-                  (renewal) => {
-                    const { operational, payment, days: daysDifference } = renewal;
-                    const open = isOpenRenewalStatus(renewal.status) && !renewal.paid;
-                    const reminderInfo = getReminderInfo(daysDifference, renewal.subscription?.billingCycle === "MONTHLY");
-                    const isOverdue =
-                      operational &&
-                      daysDifference <
-                        0 &&
-                      open;
-
-                    const isUpcoming =
-                      operational &&
-                      daysDifference >=
-                        0 &&
-                      daysDifference <=
-                        30 &&
-                      open;
-
-                    const canGeneratePayment = operational && Number(renewal.amount) > 0 && !payment;
-                    const ended = subscriptionTermEnded(renewal.subscription?.endsAt, todayChileKey);
-                    const canNotify = operational;
-                    const visualStatus = renewal.paid && renewal.status !== "RENEWED" ? "PAID"
-                      : isOverdue ? "EXPIRED" : renewal.status;
-                    const canComplete = open && isCurrentCycle(renewal, todayChileKey, true);
-                    const missingPayment = ["PAID", "RENEWED"].includes(renewal.status) && !renewal.paid;
-
-                    const generatePaymentWithId =
-                      generatePaymentFromRenewal.bind(
-                        null,
-                        renewal.id,
-                      );
-
-                    const serviceName = renewal.subscription?.plan.name || getRenewalTypeLabel(renewal.type);
-                    const domain = renewal.project?.domain || renewal.project?.name ||
-                      renewal.client.tradeName || renewal.client.businessName;
-                    const sentToday = renewal.notifications.some(notice =>
-                      notice.sentOn.toISOString().slice(0, 10) === todayChileKey);
-                    const latestNotification =
-                      renewal
-                        .notifications[0] ??
-                      null;
-
-                    const deadlineLabel = open
-                      ? operational
-                        ? getDaysLabel(daysDifference)
-                        : "Fuera de operación"
-                      : renewal.status === "RENEWED"
-                        ? renewal.renewedAt
-                          ? `Renovada ${formatDate(
-                              renewal.renewedAt,
-                            )}`
-                          : "Ciclo renovado"
-                        : renewal.status === "PAID" || renewal.paid
-                          ? "Pago confirmado"
-                          : "Ciclo cancelado";
-                    const deadlineClass = !open
-                      ? styles.deadlineComplete
-                      : isOverdue
-                        ? styles.deadlineExpired
-                        : isUpcoming
-                          ? styles.deadlineUpcoming
-                          : styles.deadlineNormal;
-                    const followUpLabel = !open
-                      ? renewal.status === "CANCELLED"
-                        ? "Sin seguimiento"
-                        : "Completada"
-                      : ended ? "Plazo cumplido" : operational
-                        ? reminderInfo.label
-                        : "Sin acciones";
-                    const followUpClass = !open
-                      ? styles.reminderComplete
-                      : operational
-                        ? reminderInfo.className
-                        : styles.reminderScheduled;
-
-                    const notificationHistory =
-                      renewal.notifications.map(
-                        (
-                          notification,
-                        ) => ({
-                          id:
-                            notification.id,
-
-                          type:
-                            notification.type,
-
-                          label:
-                            getReminderTypeLabel(
-                              notification.type,
-                            ),
-
-                          recipient:
-                            notification.recipient,
-
-                          subject:
-                            notification.subject,
-
-                          sentAt:
-                            formatDateTime(
-                              notification.sentAt,
-                            ),
-                        }),
-                      );
-
-                    return (
-                      <tr
-                        className={
-                          isOverdue
-                            ? styles.overdueRow
-                            : isUpcoming
-                              ? styles.upcomingRow
-                              : undefined
-                        }
-                        key={
-                          renewal.id
-                        }
-                        id={`renewal-${renewal.id}`}
-                      >
-                        <td data-label="Cliente">
-                          <Link
-                            className={
-                              styles.clientLink
-                            }
-                            href={`/clientes/${renewal.client.id}`}
-                          >
-                            <strong>
-                              {
-                                renewal.client
-                                  .businessName
-                              }
-                            </strong>
-
-                            <span>
-                              {renewal.client
-                                .email ??
-                                "Sin correo registrado"}
-                            </span>
-                            {open && !operational && (
-                              <span
-                                className={
-                                  styles.inactiveLabel
-                                }
-                              >
-                                Cliente o servicio fuera de operación
-                              </span>
-                            )}
+                return (
+                  <tr key={renewal.id} id={`renewal-${renewal.id}`}>
+                    <td className={styles.client}>
+                      <Link className={styles.clientLink} href={`/clientes/${client.id}`} prefetch={false}>
+                        {client.tradeName || client.businessName}
+                      </Link>
+                      <span className={styles.subtext}>{client.email || "Sin correo registrado"}</span>
+                    </td>
+                    <td className={styles.service}>
+                      <strong>{service}</strong>
+                      {description && description !== service && (
+                        <span className={styles.subtext}>{description}</span>
+                      )}
+                      {showProject && <span className={styles.subtext}>{domain}</span>}
+                    </td>
+                    <td className={styles.due} data-label="Vencimiento">
+                      <time dateTime={serviceDay(renewal.dueDate)}>{formatDate(renewal.dueDate)}</time>
+                      <span className={`${styles.subtext} ${deadlineStyle ?? ""}`}>{deadlineLabel}</span>
+                      {renewal.renewedAt && <span className={styles.subtext}>Renovada el {formatDate(renewal.renewedAt)}</span>}
+                    </td>
+                    <td className={styles.notice} data-label="Último aviso">
+                      {lastNotice ? (
+                        <Link
+                          className={styles.textLink}
+                          href={{
+                            pathname: "/hosting/correos",
+                            query: { cliente: client.id, clase: "renovacion", ...(latest && { buscar: latest.subject.slice(0, 150) }) },
+                            hash: latest ? `aviso-${latest.id}` : "historial",
+                          }}
+                          title={latest ? `${latest.subject} · ${latest.recipient}` : "Ver historial de correos"}
+                          prefetch={false}
+                        >
+                          {sentToday ? "Hoy" : formatDate(lastNotice)}
+                        </Link>
+                      ) : <span>{renewal.notified ? "Sin fecha" : "Sin aviso"}</span>}
+                      {latest && <span className={styles.subtext}>{getReminderTypeLabel(latest.type)} · {history.length}</span>}
+                    </td>
+                    <td className={styles.amount} data-label="Total con IVA">
+                      <strong>{commonFields.amount}</strong>
+                      {missingPayment && <span className={styles.subtext}>Falta vincular pago</span>}
+                    </td>
+                    <td className={styles.actionsCell}>
+                      <div className={styles.actions}>
+                        {(canComplete || missingPayment) && (
+                          <RenewalCompletionForm
+                            key={`pago-${renewal.updatedAt.toISOString()}`}
+                            {...commonFields}
+                            recordOnly={missingPayment}
+                            amountCLP={Number(renewal.amount)}
+                            contactName={client.mainContactName ?? ""}
+                          />
+                        )}
+                        {operational && (
+                          <RenewalEmailComposer
+                            key={`aviso-${renewal.updatedAt.toISOString()}`}
+                            {...commonFields}
+                            clientId={client.id}
+                            alreadyNotified={renewal.notified}
+                            dueDate={formatDate(renewal.dueDate)}
+                            mainContactName={client.mainContactName ?? ""}
+                            notificationHistory={history}
+                            reminderLabel={reminderInfo.label}
+                            reminderType={reminderInfo.type}
+                            sentToday={sentToday}
+                            serviceName={serviceName}
+                          />
+                        )}
+                      </div>
+                      <div className={styles.tools}>
+                        {operational && Number(renewal.amount) > 0 && !payment ? (
+                          <form action={generatePaymentFromRenewal.bind(null, renewal.id)}>
+                            <button className={styles.textLink} type="submit">Generar cobro</button>
+                          </form>
+                        ) : payment ? (
+                          <Link className={styles.textLink} prefetch={false} href={`/pagos?cobro=${payment.id}#pago-${payment.id}`}>
+                            {renewal.paid ? "Ver pago" : "Ver cobro"}
                           </Link>
-                        </td>
-
-                        <td data-label="Servicio">
-                          <strong
-                            className={
-                              styles.serviceName
-                            }
-                          >
-                            {serviceName}
-                          </strong>
-
-                          <span
-                            className={
-                              styles.secondaryText
-                            }
-                          >
-                            {
-                              renewal.description
-                            }
-                          </span>
-                          {renewal.project && (
-                            <span className={styles.secondaryText}>
-                              {[domain, renewal.project.hostingCapacity].filter(Boolean).join(" · ")}
-                            </span>
-                          )}
-                        </td>
-
-                        <td data-label="Vencimiento">
-                          <strong className={styles.domain}>{formatDate(renewal.dueDate)}</strong>
-                          <span
-                            className={`${
-                              styles.deadline
-                            } ${
-                              deadlineClass
-                            }`}
-                          >
-                            {deadlineLabel}
-                          </span>
-                        </td>
-
-                        <td data-label="Avisos">
-                          <span
-                            className={`${
-                              styles.reminder
-                            } ${
-                              followUpClass
-                            }`}
-                          >
-                            {followUpLabel}
-                          </span>
-
-                          <div
-                            className={
-                              styles.notificationMeta
-                            }
-                          >
-                            <span>
-                              {
-                                renewal
-                                  .notifications
-                                  .length
-                              }{" "}
-                              {renewal
-                                .notifications
-                                .length ===
-                              1
-                                ? "aviso"
-                                : "avisos"}
-                            </span>
-
-                            {latestNotification && (
-                              <small>
-                                Último:{" "}
-                                {formatDate(
-                                  latestNotification.sentAt,
-                                )}
-                              </small>
-                            )}
-                          </div>
-                        </td>
-
-                        <td data-label="Monto">
-                          <strong
-                            className={
-                              styles.price
-                            }
-                          >
-                            {formatCurrency(
-                              renewal.amount,
-                            )}
-                          </strong>
-                        </td>
-
-                        <td data-label="Estado">
-                          <span
-                            className={`${
-                              styles.status
-                            } ${
-                              styles[
-                                `status${visualStatus.charAt(0)}${visualStatus.slice(1).toLowerCase()}`
-                              ] ?? ""
-                            }`}
-                          >
-                            {renewal.paid
-                              ? renewal.status === "RENEWED" ? "Pagada y renovada" : "Pagada"
-                              : getRenewalStatusLabel(visualStatus)}
-                          </span>
-                        </td>
-
-                        <td>
-                          <div
-                            className={
-                              styles.actions
-                            }
-                          >
-                            {(canComplete || missingPayment) && (
-                              <RenewalCompletionForm
-                                key={`pago-${renewal.updatedAt.toISOString()}`}
-                                returnTo={returnTo}
-                                recordOnly={missingPayment}
-                                amountCLP={Number(renewal.amount)}
-                                amount={formatCurrency(
-                                  renewal.amount,
-                                )}
-                                clientName={
-                                  renewal.client
-                                    .businessName
-                                }
-                                contactName={
-                                  renewal.client
-                                    .mainContactName ?? ""
-                                }
-                                description={
-                                  renewal.description
-                                }
-                                domain={domain}
-                                recipient={
-                                  renewal.client
-                                    .email ?? ""
-                                }
-                                renewalId={
-                                  renewal.id
-                                }
-                              />
-                            )}
-
-                            {canNotify && (
-                              <RenewalEmailComposer
-                                key={`aviso-${renewal.updatedAt.toISOString()}`}
-                                returnTo={returnTo}
-                                alreadyNotified={renewal.notified}
-                                amount={formatCurrency(
-                                  renewal.amount,
-                                )}
-                                clientName={
-                                  renewal
-                                    .client
-                                    .businessName
-                                }
-                                description={
-                                  renewal.description
-                                }
-                                domain={
-                                  domain
-                                }
-                                dueDate={formatDate(
-                                  renewal.dueDate,
-                                )}
-                                mainContactName={
-                                  renewal
-                                    .client
-                                    .mainContactName ??
-                                  ""
-                                }
-                                notificationHistory={
-                                  notificationHistory
-                                }
-                                recipient={
-                                  renewal
-                                    .client
-                                    .email ??
-                                  ""
-                                }
-                                reminderLabel={
-                                  reminderInfo.label
-                                }
-                                reminderType={
-                                  reminderInfo.type
-                                }
-                                renewalId={
-                                  renewal.id
-                                }
-                                sentToday={
-                                  sentToday
-                                }
-                                serviceName={
-                                  serviceName
-                                }
-                              />
-                            )}
-
-                            {canGeneratePayment ? (
-                              <form
-                                action={
-                                  generatePaymentWithId
-                                }
-                              >
-                                <button
-                                  className={
-                                    styles.viewButton
-                                  }
-                                  type="submit"
-                                >
-                                  Generar cobro
-                                </button>
-                              </form>
-                            ) : payment ? (
-                              <Link
-                                className={styles.viewButton}
-                                href={`/pagos?filtro=todos#pago-${payment.id}`}
-                              >
-                                {payment.status === "PAID" ? "Ver pago" : "Ver cobro"}
-                              </Link>
-                            ) : canComplete && !Number(renewal.amount) ? (
-                              <Link
-                                className={
-                                  styles.viewButton
-                                }
-                                href={renewal.subscriptionId
-                                  ? `/suscripciones/${renewal.subscriptionId}/editar`
-                                  : `/clientes/${renewal.client.id}/editar?renovacion=${renewal.id}#renovacion`}
-                              >
-                                Completar monto
-                              </Link>
-                            ) : null}
-
-                            <Link
-                              className={
-                                styles.viewButton
-                              }
-                              href={`/clientes/${renewal.client.id}`}
-                            >
-                              Ver ficha
-                            </Link>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  },
-                )}
-              </tbody>
-            </table>
-          </div>
+                        ) : canComplete && !Number(renewal.amount) ? (
+                          <Link className={styles.textLink} href={renewal.subscriptionId
+                            ? `/suscripciones/${renewal.subscriptionId}/editar`
+                            : `/clientes/${client.id}/editar?renovacion=${renewal.id}#renovacion`}>
+                            Completar monto
+                          </Link>
+                        ) : null}
+                        <Link className={styles.textLink} prefetch={false} href={`/clientes/${client.id}`}>Ver ficha</Link>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         )}
       </section>
     </main>

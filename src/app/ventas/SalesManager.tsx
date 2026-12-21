@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useActionState, useEffect, useState } from "react";
 import { cancelSale, deleteSale, saveSale } from "./actions";
+import SalesDialog from "./SalesDialog";
 import SalePaymentManager, {
   type SaleFinancialItem,
   type SalePaymentItem,
@@ -98,24 +99,20 @@ function SaleEditor({
   }, [deleteState.ok, state.ok, onClose]);
 
   return (
-    <div
-      aria-modal="true"
-      className={styles.modalBackdrop}
-      role="dialog"
-    >
+    <SalesDialog titleId="sale-editor-title" onClose={() => {
+      if (!pending && !deletePending) onClose();
+    }}>
       <div className={styles.modal}>
         <div className={styles.modalHeader}>
           <div>
-            <span className={styles.eyebrow}>
-              {sale ? `Venta N.º ${sale.number}` : "Nueva operación"}
-            </span>
-            <h2>{sale ? "Editar venta" : "Registrar venta"}</h2>
-            <p>Todos los montos se registran netos, sin IVA.</p>
+            {sale && <span className={styles.eyebrow}>Venta N.º {sale.number}</span>}
+            <h2 id="sale-editor-title">{sale ? "Editar venta" : "Registrar venta"}</h2>
           </div>
 
           <button
             aria-label="Cerrar"
             className={styles.closeButton}
+            disabled={pending || deletePending}
             onClick={onClose}
             type="button"
           >
@@ -123,7 +120,7 @@ function SaleEditor({
           </button>
         </div>
 
-        <form action={formAction} className={styles.form}>
+        <form action={formAction} className={styles.form} onReset={(event) => event.preventDefault()}>
           <input name="saleId" type="hidden" value={sale?.id ?? ""} />
 
           <label className={styles.field}>
@@ -175,7 +172,7 @@ function SaleEditor({
             </label>
 
             <label className={styles.field}>
-              <span>Monto neto</span>
+              <span>Monto neto sin IVA</span>
               <input
                 defaultValue={sale?.netAmount ?? ""}
                 inputMode="numeric"
@@ -255,7 +252,7 @@ function SaleEditor({
           </div>
         </form>
       </div>
-    </div>
+    </SalesDialog>
   );
 }
 
@@ -338,7 +335,6 @@ export default function SalesManager({
       <div className={styles.listHeader}>
         <div>
           <h2>Historial de ventas · {monthLabel}</h2>
-          <p>Incluye los pagos de hosting y planes. Las ventas anuladas se excluyen de los totales.</p>
         </div>
         <button
           className={styles.primaryButton}
@@ -376,6 +372,14 @@ export default function SalesManager({
           <option value="cancelled">Anuladas</option>
         </select>
         <span aria-live="polite">{rows.length} {rows.length === 1 ? "resultado" : "resultados"}</span>
+        {(query || filter !== "all") && (
+          <button type="button" className={styles.textButton} onClick={() => {
+            setSearch("");
+            setFilter("all");
+            setLimit(20);
+          }}>Limpiar filtros</button>
+        )}
+        <a href="#cierre" className={styles.closeLink}>Ir al cierre</a>
       </div>
 
       {rows.length === 0 ? (
@@ -388,10 +392,11 @@ export default function SalesManager({
           <table className={styles.table}>
             <thead>
               <tr>
-                <th>Fecha</th>
-                <th>Cliente</th>
-                <th>Servicio</th>
-                <th>Neto / IVA / total</th>
+                <th>Venta</th>
+                <th>Cliente y servicio</th>
+                <th className={styles.amountCell}>Neto</th>
+                <th className={styles.amountCell}>IVA</th>
+                <th className={styles.amountCell}>Total</th>
                 <th>Estado actual</th>
                 <th>Acciones</th>
               </tr>
@@ -404,8 +409,8 @@ export default function SalesManager({
                   id={`venta-${sale.id}`}
                 >
                   <td>
-                    {sale.displayDate}
-                    <small>{"source" in sale ? sale.source : `Venta #${sale.number}`}</small>
+                    <strong>{"source" in sale ? sale.source : `Venta #${sale.number}`}</strong>
+                    <small>{sale.displayDate}</small>
                     {"linkedKind" in sale && sale.linkedKind && (
                       <small>{sale.linkedKind === "HOSTING" ? "Hosting" : "Plan"}</small>
                     )}
@@ -414,16 +419,17 @@ export default function SalesManager({
                     <Link href={`/clientes/${sale.clientId}`} prefetch={false}>
                       <strong>{sale.clientName}</strong>
                     </Link>
+                    <div className={styles.service}>{sale.service}</div>
+                    {"notes" in sale && sale.notes && (
+                      <details className={styles.saleNotes}>
+                        <summary>Observaciones</summary>
+                        <small>{sale.notes}</small>
+                      </details>
+                    )}
                   </td>
-                  <td>
-                    <strong>{sale.service}</strong>
-                    {"notes" in sale && sale.notes && <small>{sale.notes}</small>}
-                  </td>
-                  <td className={styles.amountCell}>
-                    <strong>Neto {sale.formattedAmount}</strong>
-                    <small>IVA {sale.formattedVatAmount}</small>
-                    <small>Total {sale.formattedGrossAmount}</small>
-                  </td>
+                  <td className={styles.amountCell} data-label="Neto">{sale.formattedAmount}</td>
+                  <td className={styles.amountCell} data-label="IVA">{sale.formattedVatAmount}</td>
+                  <td className={styles.amountCell} data-label="Total"><strong>{sale.formattedGrossAmount}</strong></td>
                   <td>
                     {"status" in sale && sale.status === "CANCELLED" ? (
                       <span className={`${styles.statusBadge} ${styles.statusCancelled}`}>Anulada</span>
@@ -451,7 +457,7 @@ export default function SalesManager({
                     {"source" in sale ? (
                       <Link
                         className={styles.manageButton}
-                        href={`/pagos?filtro=pagados#pago-${sale.id}`}
+                        href={`/pagos?filtro=pagados&cobro=${sale.id}#pago-${sale.id}`}
                         prefetch={false}
                       >
                         Ver pago

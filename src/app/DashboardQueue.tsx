@@ -45,16 +45,16 @@ export default function DashboardQueue({
           {filtered.slice(0, limit).map((item) => (
             <Link className={styles.priorityItem} href={item.href} key={item.id} prefetch={false}>
               <span className={styles.priorityMain}>
-                <span className={styles.priorityTopline}>
-                  <strong title={item.title}>{item.title}</strong>
-                  <small className={`${styles.urgencyBadge} ${item.tone === "critical"
-                    ? styles.urgencyExpired : item.tone === "warning" ? styles.urgencyFinal : styles.urgencyUpcoming}`}>
-                    {item.label}
-                  </small>
-                </span>
+                <strong title={item.title}>{item.title}</strong>
                 <span title={item.detail}>{item.detail}</span>
               </span>
-              <time dateTime={item.dateKey}>{item.dateLabel}</time>
+              <span className={styles.timing}>
+                <span className={item.tone === "critical" ? styles.urgent :
+                  item.tone === "warning" ? styles.warning : undefined}>
+                  {item.label}
+                </span>
+                <time dateTime={item.dateKey}>{item.dateLabel}</time>
+              </span>
             </Link>
           ))}
           {filtered.length > 5 && (

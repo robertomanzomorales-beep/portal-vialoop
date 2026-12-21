@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { useFormStatus } from "react-dom";
+import MailReader from "@/app/hosting/correos/MailReader";
 import { markRenewalAsNotified } from "./actions";
 import styles from "./renovaciones.module.css";
 
@@ -26,6 +27,7 @@ type NotificationHistoryItem = {
 };
 
 type RenewalEmailComposerProps = {
+  clientId?: string;
   renewalId: string;
   clientName: string;
   mainContactName: string;
@@ -43,31 +45,16 @@ type RenewalEmailComposerProps = {
   returnTo?: string;
 };
 
-function SubmitButton({
-  sentToday,
-  recipientIsValid,
-}: {
-  sentToday: boolean;
-  recipientIsValid: boolean;
-}) {
+function SubmitButton({ recipientIsValid }: { recipientIsValid: boolean }) {
   const { pending } = useFormStatus();
-
-  const disabled =
-    pending ||
-    sentToday ||
-    !recipientIsValid;
 
   return (
     <button
       className={styles.confirmSentButton}
-      disabled={disabled}
+      disabled={pending || !recipientIsValid}
       type="submit"
     >
-      {pending
-        ? "Enviando correo..."
-        : sentToday
-          ? "Aviso ya enviado hoy"
-          : "Enviar correo"}
+      {pending ? "Enviando correo…" : "Enviar correo"}
     </button>
   );
 }
@@ -227,6 +214,7 @@ function getEmailBody({
 }
 
 export default function RenewalEmailComposer({
+  clientId,
   renewalId,
   clientName,
   mainContactName,
@@ -364,7 +352,7 @@ export default function RenewalEmailComposer({
         type="button"
       >
         {sentToday
-          ? "Aviso enviado hoy"
+          ? "Ver avisos"
           : alreadyNotified
             ? "Enviar nuevo aviso"
             : "Enviar correo"}
@@ -396,19 +384,9 @@ export default function RenewalEmailComposer({
                 styles.modalHeader
               }
             >
-              <div>
-                <span
-                  className={
-                    styles.modalEyebrow
-                  }
-                >
-                  Recordatorio de renovación
-                </span>
-
-                <h2 id="renewal-email-title">
-                  Enviar correo de renovación
-                </h2>
-              </div>
+              <h2 id="renewal-email-title">
+                {sentToday ? "Avisos de renovación" : "Enviar aviso de renovación"}
+              </h2>
 
               <button
                 aria-label="Cerrar formulario"
@@ -422,21 +400,8 @@ export default function RenewalEmailComposer({
               </button>
             </header>
 
-            <p
-              className={
-                styles.modalIntro
-              }
-            >
-              Revisa cuidadosamente el
-              destinatario, el asunto y
-              el contenido. Al confirmar,
-              el mensaje se enviará
-              realmente desde{" "}
-              <strong>
-                hosting@vialoop.cl
-              </strong>{" "}
-              y quedará registrado en el
-              historial.
+            <p className={styles.modalIntro}>
+              Remitente <strong>hosting@vialoop.cl</strong>
             </p>
 
             <div
@@ -500,31 +465,14 @@ export default function RenewalEmailComposer({
               </div>
             </div>
 
-            <div
-              className={
-                styles.reminderNotice
-              }
-            >
-              <span>
-                Acción recomendada
-              </span>
-
-              <strong>
-                {reminderLabel}
-              </strong>
-            </div>
-
-            {sentToday && (
-              <div
-                className={
-                  styles.todayNotice
-                }
-              >
-                Un aviso de esta renovación ya fue
-                enviado hoy. El sistema
-                no permitirá enviarlo
-                nuevamente durante el
-                mismo día.
+            {sentToday ? (
+              <div className={styles.todayNotice}>
+                Ya se envió un aviso hoy. Podrás enviar otro a partir de mañana.
+              </div>
+            ) : (
+              <div className={styles.reminderNotice}>
+                <span>Acción recomendada</span>
+                <strong>{reminderLabel}</strong>
               </div>
             )}
 
@@ -537,162 +485,112 @@ export default function RenewalEmailComposer({
                 confirmRealEmailSend
               }
             >
-              <input
-                name="reminderType"
-                type="hidden"
-                value={reminderType}
-              />
+              {!sentToday && (
+                <>
+                  <input
+                    name="reminderType"
+                    type="hidden"
+                    value={reminderType}
+                  />
 
-              {returnTo ? (
-                <input name="returnTo" type="hidden" value={returnTo} />
-              ) : null}
+                  {returnTo ? (
+                    <input name="returnTo" type="hidden" value={returnTo} />
+                  ) : null}
 
-              <label
-                className={styles.field}
-              >
-                <span>
-                  Correo del destinatario
-                </span>
-
-                <input
-                  autoComplete="email"
-                  name="recipient"
-                  onChange={(event) => {
-                    setRecipient(
-                      event.target.value,
-                    );
-                  }}
-                  placeholder="contacto@empresa.cl"
-                  required
-                  type="email"
-                  value={recipient}
-                />
-
-                {recipient.length > 0 &&
-                  !recipientIsValid && (
-                    <small>
-                      Ingresa un correo
-                      electrónico válido.
-                    </small>
-                  )}
-              </label>
-
-              <label
-                className={styles.field}
-              >
-                <span>Asunto</span>
-
-                <input
-                  name="subject"
-                  maxLength={180}
-                  onChange={(event) => {
-                    setSubject(
-                      event.target.value,
-                    );
-                  }}
-                  required
-                  type="text"
-                  value={subject}
-                />
-              </label>
-
-              <label
-                className={styles.field}
-              >
-                <span>
-                  Contenido del correo
-                </span>
-
-                <textarea
-                  name="body"
-                  maxLength={10000}
-                  onChange={(event) => {
-                    setBody(
-                      event.target.value,
-                    );
-                  }}
-                  required
-                  rows={22}
-                  value={body}
-                />
-              </label>
-
-              {notificationHistory.length >
-                0 && (
-                <section
-                  className={
-                    styles.historyPanel
-                  }
-                >
-                  <div
-                    className={
-                      styles.historyHeader
-                    }
+                  <label
+                    className={styles.field}
                   >
-                    <div>
-                      <span>
-                        Historial
-                      </span>
+                    <span>
+                      Correo del destinatario
+                    </span>
 
-                      <h3>
-                        Avisos anteriores
-                      </h3>
-                    </div>
+                    <input
+                      autoComplete="email"
+                      name="recipient"
+                      onChange={(event) => {
+                        setRecipient(
+                          event.target.value,
+                        );
+                      }}
+                      placeholder="contacto@empresa.cl"
+                      required
+                      type="email"
+                      value={recipient}
+                    />
 
-                    <strong>
-                      {
-                        notificationHistory.length
-                      }
-                    </strong>
-                  </div>
+                    {recipient.length > 0 &&
+                      !recipientIsValid && (
+                        <small>
+                          Ingresa un correo
+                          electrónico válido.
+                        </small>
+                      )}
+                  </label>
 
-                  <div
-                    className={
-                      styles.historyList
-                    }
+                  <label
+                    className={styles.field}
                   >
-                    {notificationHistory.map(
-                      (notification) => (
-                        <article
-                          className={
-                            styles.historyItem
-                          }
-                          key={
-                            notification.id
-                          }
-                        >
-                          <div>
-                            <strong>
-                              {
-                                notification.label
-                              }
-                            </strong>
+                    <span>Asunto</span>
 
-                            <span>
-                              {
-                                notification.sentAt
-                              }
-                            </span>
-                          </div>
+                    <input
+                      name="subject"
+                      maxLength={180}
+                      onChange={(event) => {
+                        setSubject(
+                          event.target.value,
+                        );
+                      }}
+                      required
+                      type="text"
+                      value={subject}
+                    />
+                  </label>
 
-                          <div>
-                            <span>
-                              {
-                                notification.recipient
-                              }
-                            </span>
+                  <label
+                    className={styles.field}
+                  >
+                    <span>
+                      Contenido del correo
+                    </span>
 
-                            <small>
-                              {
-                                notification.subject
-                              }
-                            </small>
-                          </div>
-                        </article>
-                      ),
-                    )}
-                  </div>
-                </section>
+                    <textarea
+                      name="body"
+                      maxLength={10000}
+                      onChange={(event) => {
+                        setBody(
+                          event.target.value,
+                        );
+                      }}
+                      required
+                      rows={9}
+                      value={body}
+                    />
+                  </label>
+                </>
+              )}
+
+              {notificationHistory.length > 0 && (
+                <details className={styles.historyPanel} open={sentToday}>
+                  <summary className={styles.historyHeader}>Avisos anteriores ({notificationHistory.length})</summary>
+                  {notificationHistory.map(notification => (
+                    <article key={notification.id} className={styles.historyItem}>
+                      <div>
+                        <strong>{notification.label}</strong>
+                        <span>{notification.sentAt}</span>
+                      </div>
+                      <div>
+                        <span>{notification.recipient}</span>
+                        <small>{notification.subject}</small>
+                      </div>
+                      {clientId && (
+                        <MailReader
+                          subject={notification.subject}
+                          query={new URLSearchParams({ id: notification.id, tipo: "aviso", cliente: clientId }).toString()}
+                        />
+                      )}
+                    </article>
+                  ))}
+                </details>
               )}
 
               {failure && !pending && <p role="alert" className={styles.noticeMessage}>{failure}</p>}
@@ -708,15 +606,9 @@ export default function RenewalEmailComposer({
                   onClick={closeModal}
                   type="button"
                 >
-                  Cancelar
+                  {sentToday ? "Cerrar" : "Cancelar"}
                 </button>
-
-                <SubmitButton
-                  recipientIsValid={
-                    recipientIsValid
-                  }
-                  sentToday={sentToday}
-                />
+                {!sentToday && <SubmitButton recipientIsValid={recipientIsValid} />}
               </footer>
             </form>
           </section>
