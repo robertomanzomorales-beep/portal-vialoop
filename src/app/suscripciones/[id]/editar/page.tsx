@@ -513,6 +513,7 @@ export default async function EditSubscriptionPage({
       </section>
 
       <form
+        key={subscription.updatedAt.toISOString()}
         action={action}
         className={styles.formPanel}
       >
