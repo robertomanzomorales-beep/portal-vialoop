@@ -369,6 +369,7 @@ export default function SalesManager({
                 <tr
                   className={"status" in sale && sale.status === "CANCELLED" ? styles.cancelledRow : undefined}
                   key={sale.id}
+                  id={`venta-${sale.id}`}
                 >
                   <td>
                     {sale.displayDate}

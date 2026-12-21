@@ -1030,3 +1030,59 @@
     width: 100%;
   }
 }
+
+.planHistory {
+  margin-bottom: 18px;
+  border: 1px solid var(--portal-border);
+  border-radius: var(--portal-radius-lg);
+  background: var(--portal-surface);
+  padding: clamp(16px, 2vw, 24px);
+  scroll-margin-top: 70px;
+}
+
+.planHistory h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.planHistory h3 {
+  margin: 18px 0 4px;
+  font-size: 15px;
+}
+
+.planHistory p,
+.planPaymentRow small {
+  display: block;
+  margin: 6px 0;
+  font-size: 13px;
+  color: var(--portal-text-secondary);
+}
+
+.planPaymentRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--portal-border);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+label.planPaymentRow {
+  cursor: pointer;
+}
+
+.planPaymentRow span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.planPaymentRow a {
+  color: var(--portal-accent);
+  font-weight: 600;
+}
+
+.planHistory button {
+  margin-top: 16px;
+}

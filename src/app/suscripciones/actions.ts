@@ -3,7 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { requireAdmin, requireUser } from "@/lib/auth";
+import { reconcilePlanSales } from "@/lib/subscription-sales";
+import { InvalidRenewalPayment } from "@/lib/renewal-lifecycle";
 import type { Prisma } from "@/generated/prisma/client";
 import { CycleConflict, syncSubscriptionCycle } from "@/lib/subscription-renewals";
 
@@ -850,4 +852,29 @@ export async function createRenewalFromSubscription(
   revalidatePath(path);
   revalidatePath(`/clientes/${renewal.clientId}`);
   redirect(`${path}?resultado=renovacion-creada&renovacion=${renewal.id}`);
+}
+
+export async function linkPreviousSales(id: string, form: FormData) {
+  const user = await requireAdmin();
+  const path = `/suscripciones/${id}/editar`;
+  const selected = form.getAll("paidSale").map(String);
+  const close = form.get("closeContract") === "yes";
+  const version = String(form.get("version") ?? "");
+  if (!selected.length && !close) redirect(`${path}?error=seleccion#pagos`);
+
+  let clientId: string;
+  try {
+    clientId = await prisma.$transaction(tx =>
+      reconcilePlanSales(tx, id, user.id, version, selected, close),
+    );
+  } catch (error) {
+    if (!(error instanceof InvalidRenewalPayment)) {
+      console.error("Error de conciliación de ventas del plan", { id, type: error instanceof Error ? error.name : "unknown" });
+    }
+    redirect(`${path}?error=conciliacion#pagos`);
+  }
+  for (const url of ["/", "/ventas", "/pagos", "/suscripciones", "/clientes", `/clientes/${clientId}`, path]) {
+    revalidatePath(url);
+  }
+  redirect(`${path}?resultado=${close ? "finalizado" : "vinculadas"}#pagos`);
 }

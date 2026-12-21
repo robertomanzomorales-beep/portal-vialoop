@@ -1265,10 +1265,10 @@ export default async function RenewalsPage({
                       open &&
                       !paymentStatus;
 
-                    const canNotify =
-                      operational && open;
+                    const ended = renewal.subscription?.endsAt && getChileDateKey(renewal.subscription.endsAt) < todayChileKey;
+                    const canNotify = operational && open && !ended;
 
-                    const canComplete = operational && open;
+                    const canComplete = open && (operational || (ended && renewal.subscription?.status === "EXPIRED"));
                     const missingPayment = ["PAID", "RENEWED"].includes(renewal.status) && paymentStatus !== "PAID";
 
                     const generatePaymentWithId =
@@ -1337,7 +1337,7 @@ export default async function RenewalsPage({
                       ? renewal.status === "CANCELLED"
                         ? "Sin seguimiento"
                         : "Completada"
-                      : operational
+                      : ended ? "Plazo cumplido" : operational
                         ? reminderInfo.label
                         : "Sin acciones";
                     const followUpClass = !open

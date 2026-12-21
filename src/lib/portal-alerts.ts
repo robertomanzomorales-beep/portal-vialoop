@@ -212,6 +212,7 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
         description: true,
         amount: true,
         dueDate: true,
+        subscription: { select: { endsAt: true } },
         client: { select: { businessName: true, tradeName: true } },
       },
     }),
@@ -251,7 +252,8 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
       : renewal.type === "DOMAIN" ? renewal.project?.domainRenewalDate : renewal.subscription?.renewsAt;
     const due = renewal.dueDate.toISOString().slice(0, 10);
     if (currentDate && currentDate.toISOString().slice(0, 10) > due) return false;
-    return !renewal.subscription?.endsAt || renewal.subscription.endsAt.toISOString().slice(0, 10) >= due;
+    const end = renewal.subscription?.endsAt && chileDateKey(renewal.subscription.endsAt);
+    return !end || (end >= today && end >= due);
   }).map((renewal) => {
     const dateKey = renewal.dueDate.toISOString().slice(0, 10);
     const timing = deadline(dateKey, today);
@@ -306,7 +308,7 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
   );
 
   const paymentAlerts: PortalAlert[] = payments.flatMap((payment) => {
-    if (!payment.dueDate) return [];
+    if (!payment.dueDate || (payment.subscription?.endsAt && chileDateKey(payment.subscription.endsAt) < today)) return [];
 
     const dateKey = payment.dueDate.toISOString().slice(0, 10);
     const timing = deadline(dateKey, today);

@@ -4,6 +4,7 @@ import RenewalEmailComposer from "@/app/renovaciones/RenewalEmailComposer";
 import type { Client, RenewalReminderType } from "@/generated/prisma/client";
 import { hasHostingAccessData, parseHostingAccessMetadata } from "@/lib/hosting-access";
 import { prisma } from "@/lib/prisma";
+import { pendingPlanPayment, subscriptionTermEnded } from "@/lib/subscription-renewals";
 import { chileDateKey, formatDate, openRenewals, serviceLabels } from "../client-view";
 import styles from "../clientes.module.css";
 
@@ -77,7 +78,7 @@ export default async function ClientProfile({
     prisma.subscription.findMany({
       where: { clientId },
       orderBy: { createdAt: "desc" },
-      include: { plan: { select: { name: true, includedRequests: true } } },
+      include: { plan: { select: { name: true, includedRequests: true } }, payments: pendingPlanPayment },
     }),
     prisma.renewal.findMany({
       where: { clientId },
@@ -201,7 +202,11 @@ export default async function ClientProfile({
             </article>
           );
         })}
-        {subscriptions.map((subscription) => (
+        {subscriptions.map((subscription) => {
+          const ended = subscription.status !== "CANCELLED" && subscriptionTermEnded(subscription.endsAt, today);
+          const payment = subscription.payments[0];
+          const cycle = open.find((item) => item.subscriptionId === subscription.id);
+          return (
           <article className={styles.serviceRow} key={subscription.id}>
             <div>
               <strong>{subscription.plan.name}</strong>
@@ -211,12 +216,21 @@ export default async function ClientProfile({
               </small>
             </div>
             <div>
-              <span>{planLabels[subscription.status]}</span>
-              {subscription.renewsAt && subscription.status === "ACTIVE" && <small>Renueva el {formatDate(subscription.renewsAt)}</small>}
+              <span>{ended ? "Plazo cumplido" : planLabels[subscription.status]}</span>
+              {ended && <small>Finalizó el {formatDate(subscription.endsAt)}</small>}
+              {!ended && subscription.renewsAt && subscription.status === "ACTIVE" && <small>Renueva el {formatDate(subscription.renewsAt)}</small>}
+              {ended && (cycle || payment) && (
+                <Link className={styles.textLink} href={cycle ? `#renewal-${cycle.id}` : `/pagos?filtro=todos#pago-${payment.id}`}>
+                  Registrar pago
+                </Link>
+              )}
             </div>
-            <Link className={styles.textLink} href={`/suscripciones/${subscription.id}/editar`}>Editar</Link>
+            <Link className={styles.textLink} href={`/suscripciones/${subscription.id}/editar`}>
+              {ended ? "Revisar plan" : "Editar"}
+            </Link>
           </article>
-        ))}
+          );
+        })}
       </section>
       <section className={styles.detailPanel} id="renovaciones">
         <div className={styles.sectionHeading}>
@@ -248,7 +262,7 @@ export default async function ClientProfile({
               </div>
               <div className={styles.renewalActions}>
                 <Link className={styles.textLink} href={edit}>Editar</Link>
-                <RenewalEmailComposer
+                {!subscriptionTermEnded(subscription?.endsAt, today) && <RenewalEmailComposer
                   alreadyNotified={renewal.notifications.length > 0}
                   amount={amount}
                   clientName={name}
@@ -267,7 +281,7 @@ export default async function ClientProfile({
                   returnTo={ficha}
                   sentToday={sentToday}
                   serviceName={subscription?.plan.name || serviceLabels[renewal.type]}
-                />
+                />}
                 <RenewalCompletionForm
                   amount={amount}
                   amountCLP={Number(renewal.amount)}

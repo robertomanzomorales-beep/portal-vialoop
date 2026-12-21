@@ -1289,8 +1289,15 @@ export default async function PaymentsPage({
                               </>
                             )}
 
+                            {payment.reference?.startsWith("sale:") && payment.dueDate && (
+                              <Link className={styles.viewButton}
+                                href={`/ventas?periodo=${payment.dueDate.toISOString().slice(0, 7)}#venta-${payment.reference.slice(5)}`}>
+                                Documentos en Ventas
+                              </Link>
+                            )}
                             {payment.status ===
                               "PAID" &&
+                              !payment.reference?.startsWith("sale:") &&
                               !isTest && (
                               <PaymentEmailManager
                                 amount={Number(

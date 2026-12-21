@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { openSubscriptionCycle, serviceDay } from "@/lib/subscription-renewals";
+import { openSubscriptionCycle, pendingPlanPayment, serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
 import styles from "./suscripciones.module.css";
 
 type SubscriptionsPageProps = {
@@ -163,13 +163,15 @@ export default async function SubscriptionsPage({
   );
 
   const live = process.env.AUTO_RENEWAL_MODE?.trim().toLowerCase() === "live";
-  const subscriptions =
+  const todayKey = serviceDay(new Date());
+  const records =
     await prisma.subscription.findMany({
       orderBy: [{ renewsAt: "asc" }, { createdAt: "desc" }],
       include: {
         client: true,
         project: true,
         plan: true,
+        payments: pendingPlanPayment,
         renewals: {
           where: openSubscriptionCycle,
           orderBy: { dueDate: "asc" },
@@ -179,6 +181,10 @@ export default async function SubscriptionsPage({
       },
     });
 
+  const subscriptions = records.map((record) => {
+    const ended = record.status !== "CANCELLED" && subscriptionTermEnded(record.endsAt, todayKey);
+    return { ...record, ended, status: ended ? "EXPIRED" as const : record.status };
+  });
   const filteredSubscriptions =
     subscriptions.filter(
       (subscription) => {
@@ -196,6 +202,7 @@ export default async function SubscriptionsPage({
           subscription.project?.name,
           subscription.project?.domain,
           subscription.plan.name,
+          subscription.ended ? "Plazo cumplido" : "",
           getCycleLabel(
             subscription.billingCycle,
           ),
@@ -219,7 +226,6 @@ export default async function SubscriptionsPage({
       },
     );
 
-  const todayKey = serviceDay(new Date());
   const today = new Date(todayKey);
 
   const nextThirtyDays =
@@ -520,12 +526,7 @@ export default async function SubscriptionsPage({
             </h2>
 
             <p>
-              Se muestran{" "}
-              {
-                filteredSubscriptions.length
-              }{" "}
-              suscripciones según los
-              filtros seleccionados.
+              {filteredSubscriptions.length} {filteredSubscriptions.length === 1 ? "suscripción" : "suscripciones"}
             </p>
           </div>
         </div>
@@ -588,10 +589,12 @@ export default async function SubscriptionsPage({
                 {filteredSubscriptions.map((subscription) => {
                   const cycle = subscription.renewals[0];
                   const active = subscription.status === "ACTIVE" && subscription.client.status === "ACTIVE";
-                  const dueDate = cycle?.dueDate ?? subscription.renewsAt;
-                  const overdue = active && dueDate && serviceDay(dueDate) < todayKey;
+                  const payment = subscription.payments[0];
+                  const outstanding = cycle ?? payment;
+                  const dueDate = outstanding?.dueDate ?? (subscription.ended ? subscription.endsAt : subscription.renewsAt);
+                  const overdue = (active || outstanding) && dueDate && serviceDay(dueDate) < todayKey;
                   const net = Number(subscription.agreedPrice);
-                  const total = cycle?.amount ?? (net + Math.round(net * 0.19));
+                  const total = outstanding?.amount ?? (net + Math.round(net * 0.19));
                   const editPath = `/suscripciones/${subscription.id}/editar`;
                   return (
                     <tr key={subscription.id}>
@@ -622,27 +625,31 @@ export default async function SubscriptionsPage({
                           {formatDate(dueDate)}
                         </strong>
                         <span className={styles.secondaryText}>
-                          {!active ? "Avisos en pausa" : cycle?.notifiedAt
+                          {subscription.ended ? (outstanding ? "Cobro pendiente" : "Fin de contrato")
+                            : !active ? "Avisos en pausa" : cycle?.notifiedAt
                             ? `Aviso enviado el ${formatDate(cycle.notifiedAt)}`
                             : cycle ? "Sin avisos enviados" : "Sin cuota programada"}
                         </span>
                       </td>
                       <td>
                         <span className={`${styles.status} ${getStatusClass(subscription.status)}`}>
-                          {getStatusLabel(subscription.status)}
+                          {subscription.ended ? "Plazo cumplido" : getStatusLabel(subscription.status)}
                         </span>
                       </td>
                       <td>
                         <div className={styles.rowActions}>
-                          {active && (
+                          {(active || (subscription.ended && outstanding)) && (
                             <Link
                               className={styles.paymentLink}
-                              href={cycle ? `/renovaciones?renovacion=${cycle.id}#renewal-${cycle.id}` : `${editPath}#vencimiento`}
+                              href={cycle ? `/renovaciones?renovacion=${cycle.id}#renewal-${cycle.id}`
+                                : payment ? `/pagos?filtro=todos#pago-${payment.id}` : `${editPath}#vencimiento`}
                             >
-                              {cycle ? "Registrar pago" : "Programar cuota"}
+                              {outstanding ? "Registrar pago" : "Programar cuota"}
                             </Link>
                           )}
-                          <Link className={styles.editButton} href={editPath}>Editar</Link>
+                          <Link className={styles.editButton} href={editPath}>
+                            {subscription.ended ? "Revisar plan" : "Editar"}
+                          </Link>
                         </div>
                       </td>
                     </tr>

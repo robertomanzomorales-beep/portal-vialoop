@@ -1,6 +1,6 @@
 import "server-only";
 
-import { Prisma } from "@/generated/prisma/client";
+import { Prisma, type SalePayment } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { queueRenewalConfirmation, type ConfirmationOptions } from "@/lib/renewal-confirmation-email";
 
@@ -491,6 +491,59 @@ export async function settleRenewal(
 
 export class InvalidRenewalPayment extends Error {}
 
+// SalePayment uses a SQL DATE at UTC midnight. Store the same business day
+// at noon in Payment so formatting it in Santiago does not shift it back.
+export function salePaymentDate(salePayment: Pick<SalePayment, "paidAt">) {
+  const paidAt = new Date(salePayment.paidAt);
+  paidAt.setUTCHours(12, 0, 0, 0);
+  return paidAt;
+}
+
+export async function linkSalePayment(
+  tx: Prisma.TransactionClient,
+  salePayment: SalePayment,
+  paymentId: string,
+  clientId: string,
+  amount: number,
+) {
+  if (!Number.isSafeInteger(amount) || amount <= 0 || Number(salePayment.amount) !== amount) {
+    throw new InvalidRenewalPayment();
+  }
+
+  // Serialize competing links to the same payment. The conditional write
+  // below also prevents two different payments from taking the same sale.
+  const [payment] = await tx.$queryRaw<{ reference: string | null }[]>`
+    SELECT reference FROM "Payment"
+    WHERE id = ${paymentId} AND "clientId" = ${clientId} AND amount = ${amount}
+      AND status = 'PAID' AND "paidAt" IS NOT NULL
+      AND (notes IS NULL OR notes NOT LIKE '%[PRUEBA]%')
+    FOR UPDATE
+  `;
+  if (!payment || payment.reference?.startsWith("quotation:")) throw new InvalidRenewalPayment();
+  const reference = `payment:${paymentId}`;
+  const duplicate = await tx.salePayment.findFirst({ where: { reference }, select: { id: true } });
+  if (duplicate) throw new InvalidRenewalPayment();
+
+  const reason = payment.reference?.startsWith("renewal:")
+    ? `Vinculado a renovación ${payment.reference.slice("renewal:".length)}.`
+    : `Vinculado al pago ${paymentId}.`;
+  const linked = await tx.salePayment.updateMany({
+    where: {
+      id: salePayment.id,
+      ...salePaymentForRenewalWhere(clientId, amount),
+      updatedAt: salePayment.updatedAt,
+    },
+    data: {
+      reference,
+      notes: appendNote(
+        salePayment.notes,
+        reason + (salePayment.reference ? ` Referencia previa: ${salePayment.reference}` : ""),
+      ),
+    },
+  });
+  if (!linked.count) throw new InvalidRenewalPayment();
+}
+
 export async function confirmRenewalPayment(input: {
   renewalId: string;
   paidAt: Date;
@@ -546,9 +599,7 @@ export async function confirmRenewalPayment(input: {
     if (input.salePaymentId && (!salePayment || existing?.status === "PAID")) {
       throw new InvalidRenewalPayment();
     }
-    const paidAt = salePayment
-      ? new Date(`${salePayment.paidAt.toISOString().slice(0, 10)}T12:00:00Z`)
-      : input.paidAt;
+    const paidAt = salePayment ? salePaymentDate(salePayment) : input.paidAt;
     const paid = {
       status: "PAID" as const,
       amount,
@@ -579,22 +630,7 @@ export async function confirmRenewalPayment(input: {
     }
 
     if (salePayment) {
-      const linked = await tx.salePayment.updateMany({
-        where: {
-          id: salePayment.id,
-          ...salePaymentForRenewalWhere(renewal.clientId, amount),
-          updatedAt: salePayment.updatedAt,
-        },
-        data: {
-          reference: `payment:${payment.id}`,
-          notes: appendNote(
-            salePayment.notes,
-            `Vinculado a renovación ${renewal.id}.` +
-              (salePayment.reference ? ` Referencia previa: ${salePayment.reference}` : ""),
-          ),
-        },
-      });
-      if (!linked.count) throw new InvalidRenewalPayment();
+      await linkSalePayment(tx, salePayment, payment.id, renewal.clientId, amount);
     }
 
     if (input.recordOnly) {

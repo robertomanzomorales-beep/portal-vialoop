@@ -1,8 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { openSubscriptionCycle, possibleManualPayment } from "@/lib/subscription-renewals";
-import { updateSubscription } from "../../actions";
+import { requireUser } from "@/lib/auth";
+import { salePaymentDate } from "@/lib/renewal-lifecycle";
+import { subscriptionSales } from "@/lib/subscription-sales";
+import { openSubscriptionCycle, possibleManualPayment, serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
+import { linkPreviousSales, updateSubscription } from "../../actions";
 import CreateRenewalModal from "../../CreateRenewalModal";
 import SubscriptionForm from "../../SubscriptionForm";
 import styles from "../../suscripciones.module.css";
@@ -147,7 +150,7 @@ export default async function EditSubscriptionPage({
     notFound();
   }
 
-  const [clients, plans] =
+  const [clients, plans, history, user] =
     await Promise.all([
       prisma.client.findMany({
         where: {
@@ -192,6 +195,8 @@ export default async function EditSubscriptionPage({
           monthlyPrice: "asc",
         },
       }),
+      subscriptionSales(prisma, subscription),
+      requireUser(),
     ]);
 
   const serializedClients =
@@ -226,7 +231,10 @@ export default async function EditSubscriptionPage({
     );
 
   const openRenewal = subscription.renewals[0];
-  const active = subscription.status === "ACTIVE" && subscription.client.status === "ACTIVE";
+  const ended = subscriptionTermEnded(subscription.endsAt, serviceDay(new Date()));
+  const active = subscription.status === "ACTIVE" && subscription.client.status === "ACTIVE" && !ended;
+  const canClose = !openRenewal && history.canClose;
+  const canReconcile = user.role === "ADMIN" && (canClose || history.candidates.length > 0);
   const possiblePayment = openRenewal && active
     ? await possibleManualPayment(prisma, openRenewal)
     : null;
@@ -390,9 +398,7 @@ export default async function EditSubscriptionPage({
           <span>Estado actual</span>
 
           <strong>
-            {getStatusLabel(
-              subscription.status,
-            )}
+            {ended && subscription.status === "ACTIVE" ? "Plazo cumplido" : getStatusLabel(subscription.status)}
           </strong>
         </div>
       </section>
@@ -412,9 +418,10 @@ export default async function EditSubscriptionPage({
             </>
           ) : (
             <>
-              <h2>{active ? "Programar vencimiento" : "Avisos en pausa"}</h2>
+              <h2>{active ? "Programar vencimiento" : ended ? "Plazo cumplido" : "Avisos en pausa"}</h2>
               <p>{active
                 ? "Elige la próxima cuota pendiente. Si ya la ingresaste en Ventas, podrás vincular el pago."
+                : ended ? `El contrato terminó el ${formatDate(subscription.endsAt)}. Los avisos están detenidos.`
                 : "Los avisos requieren un cliente y una suscripción activos."}</p>
             </>
           )}
@@ -450,6 +457,57 @@ export default async function EditSubscriptionPage({
             subscription.id
           }
         />
+        )}
+      </section>
+
+      <section className={styles.planHistory} id="pagos">
+        <h2>Pagos del plan</h2>
+        {resolvedSearchParams.resultado === "finalizado" && (
+          <p role="status" className={styles.successMessage}>Plan finalizado. Los pagos seleccionados quedaron vinculados.</p>
+        )}
+        {resolvedSearchParams.resultado === "vinculadas" && (
+          <p role="status" className={styles.successMessage}>Ventas vinculadas al plan.</p>
+        )}
+        {resolvedSearchParams.error === "seleccion" && (
+          <p role="alert" className={styles.warningMessage}>Selecciona las ventas que corresponden al plan.</p>
+        )}
+        {resolvedSearchParams.error === "conciliacion" && (
+          <p role="alert" className={styles.warningMessage}>No se aplicó la conciliación. Revisa los pagos disponibles y elige una venta por mes.</p>
+        )}
+        {history.paid.length === 0 && <p>Sin pagos vinculados.</p>}
+        {history.paid.map(payment => (
+          <div key={payment.id} className={styles.planPaymentRow}>
+            <span>{formatDate(payment.paidAt)} · {payment.description}</span>
+            <strong>{formatCurrency(payment.amount)}</strong>
+            <Link href={`/pagos#pago-${payment.id}`}>Ver pago</Link>
+          </div>
+        ))}
+        {canReconcile && (
+          <form action={linkPreviousSales.bind(null, subscription.id)}>
+            <input type="hidden" name="version" value={subscription.updatedAt.toISOString()} />
+            {history.candidates.length > 0 && (
+              <>
+                <h3>Ventas pagadas por el mismo importe</h3>
+                <p>Selecciona las del plan, una por mes. Se conserva el ingreso original y se omite el envío de correos.</p>
+                {history.candidates.map(row => (
+                  <label key={row.id} className={styles.planPaymentRow}>
+                    <input type="checkbox" name="paidSale" value={row.version} />
+                    <span>Venta #{row.sale.number} · {row.sale.service}
+                      <small>Venta del {formatDate(salePaymentDate({ paidAt: row.sale.saleDate }))} · Pagada el {formatDate(salePaymentDate(row))}</small>
+                    </span>
+                    <strong>{formatCurrency(row.amount)}</strong>
+                  </label>
+                ))}
+              </>
+            )}
+            {canClose && (
+              <label className={styles.planPaymentRow}>
+                <input type="checkbox" name="closeContract" value="yes" />
+                <span>Finalizar el plan al {formatDate(subscription.endsAt)} y quitar el vencimiento pendiente.</span>
+              </label>
+            )}
+            <button type="submit" className={styles.secondaryButton}>Guardar conciliación</button>
+          </form>
         )}
       </section>
 

@@ -15,6 +15,20 @@ export function serviceDay(value: Date) {
   return chileDate.format(value);
 }
 
+export function subscriptionTermEnded(endsAt: Date | null | undefined, today: string) {
+  return Boolean(endsAt && serviceDay(endsAt) < today);
+}
+
+export const pendingPlanPayment = {
+  where: {
+    status: { in: ["PENDING", "OVERDUE"] },
+    OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
+  },
+  orderBy: { dueDate: "asc" },
+  take: 1,
+  select: { id: true, dueDate: true, amount: true },
+} satisfies Prisma.PaymentFindManyArgs;
+
 export const openSubscriptionCycle = {
   type: "SUBSCRIPTION",
   status: { in: ["UPCOMING", "NOTIFIED", "EXPIRED"] },

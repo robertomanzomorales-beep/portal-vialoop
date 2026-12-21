@@ -107,7 +107,7 @@ export default async function Home() {
     { summary },
     monthlySalesTarget,
     trend,
-    activeSubscriptions,
+    assignedSubscriptions,
   ] = await Promise.all([
     prisma.client.count({ where: { status: "ACTIVE" } }),
     prisma.supportRequest.count({
@@ -138,6 +138,7 @@ export default async function Home() {
         client: { status: "ACTIVE" },
       },
       select: {
+        endsAt: true,
         agreedPrice: true,
         billingCycle: true,
         plan: {
@@ -150,6 +151,9 @@ export default async function Home() {
     }),
   ]);
 
+  const activeSubscriptions = assignedSubscriptions.filter(
+    ({ endsAt }) => !endsAt || getChileDateKey(endsAt) >= todayKey,
+  );
   const renewals = alerts?.items.filter((item) => item.kind === "renewal") ?? [];
   const overdueRenewals = renewals.filter((item) => item.dateKey < todayKey).length;
   const otherAlerts = alerts?.items.filter((item) => item.kind !== "renewal") ?? [];
