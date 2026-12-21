@@ -18,6 +18,7 @@ import {
   DORIS_EMAIL,
 } from "@/lib/client-welcome-email";
 import { hasHostingAccessData } from "@/lib/hosting-access";
+import { HostingInputError, hostingInput, persistHostingAccess } from "./hosting-store";
 import { sendClientMail } from "@/lib/client-mail";
 import { prisma } from "@/lib/prisma";
 import {
@@ -51,6 +52,7 @@ async function checkClientRut(tx: Prisma.TransactionClient, rut: string | null, 
 }
 
 function clientIssue(error: unknown): ClientIssue {
+  if (error instanceof HostingInputError) return { message: error.message };
   if (error instanceof ClientInputError) return { message: error.message, clientId: error.clientId };
   if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
     return { message: "Ya existe una ficha con estos datos. Revisa el RUT ingresado." };
@@ -674,34 +676,8 @@ async function editClient(
   const domainRenewalDate = type === "DOMAIN" && scheduledDate
     ? scheduledDate
     : formData.has("domainRenewalDate") ? getOptionalDate(formData, "domainRenewalDate") : undefined;
-  const hostingAccess = {
-    panelUrl: getOptionalString(formData, "hostingPanelUrl") ?? "",
-    username: getOptionalString(formData, "hostingUsername") ?? "",
-    accountReference:
-      getOptionalString(formData, "hostingAccountReference") ?? "",
-    recoveryEmail:
-      getOptionalString(formData, "hostingRecoveryEmail") ?? "",
-    credentialReference:
-      getOptionalString(formData, "hostingCredentialReference") ?? "",
-    notes: getOptionalString(formData, "hostingAccessNotes") ?? "",
-  };
-  const hasExistingHostingAccess =
-    getOptionalString(formData, "hostingAccessRecord") === "1";
-  const hasHostingAccessInformation = hasHostingAccessData(hostingAccess);
-
-  validateEmail(hostingAccess.recoveryEmail || null);
-
-  if (hostingAccess.panelUrl) {
-    try {
-      const panelUrl = new URL(hostingAccess.panelUrl);
-
-      if (!["http:", "https:"].includes(panelUrl.protocol)) {
-        throw new Error();
-      }
-    } catch {
-      throw new ClientInputError("La URL del panel de hosting no es válida.");
-    }
-  }
+  const hostingAccess = formData.has("hostingAccessVersion") ? hostingInput(formData) : null;
+  const hasHostingAccessInformation = hostingAccess && hasHostingAccessData(hostingAccess);
 
   const projectData = {
     name: projectName,
@@ -840,28 +816,8 @@ async function editClient(
       }
     }
 
-    if (
-      savedProjectId &&
-      (hasHostingAccessInformation || hasExistingHostingAccess)
-    ) {
-      await transaction.activityLog.create({
-        data: {
-          userId: user.id,
-          clientId,
-          projectId: savedProjectId,
-          action: "HOSTING_ACCESS_UPDATED",
-          entityType: "HostingAccess",
-          entityId: savedProjectId,
-          description: hasHostingAccessInformation
-            ? "Datos de acceso técnico del hosting actualizados."
-            : "Datos de acceso técnico del hosting limpiados.",
-          metadata: json({
-            ...hostingAccess,
-            updatedAt: new Date().toISOString(),
-            updatedBy: user.name,
-          }),
-        },
-      });
+    if (hostingAccess && savedProjectId) {
+      await persistHostingAccess(transaction, user, clientId, savedProjectId, hostingAccess, formData);
     }
 
     if (renewalDueDate) {
@@ -937,6 +893,8 @@ export async function deleteClient(
        * Restrict. Sus dependencias financieras usan Cascade,
        * por lo que se eliminan primero de forma explícita.
        */
+      await transaction.$queryRaw`SELECT id FROM "Client" WHERE id = ${clientId} FOR UPDATE`;
+      await transaction.activityLog.deleteMany({ where: { clientId, entityType: "HostingCredential" } });
       await transaction.sale.deleteMany({
         where: {
           clientId,

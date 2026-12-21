@@ -192,6 +192,7 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
                       <Link href={`/hosting/correos?cliente=${id}`} prefetch={false} title={`Enviar correo a ${name}`}>
                         <ClientIcon name="mail" /><span>Enviar correo</span>
                       </Link>
+                      <Link href={`${ficha}#acceso`} prefetch={false} aria-label={`Acceso a hosting de ${name}`}>Hosting</Link>
                       <Link href={ficha} prefetch={false}>Ver ficha<ClientIcon name="next" /></Link>
                     </div>
                   </td>

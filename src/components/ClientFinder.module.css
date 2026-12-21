@@ -99,3 +99,9 @@
   .finder { margin-top: 5dvh; }
   .results a:not(:first-child) { padding-inline: 6px; }
 }
+
+@media (max-width: 480px) {
+  .results li { flex-wrap: wrap; justify-content: space-between; padding-inline: 12px; }
+  .results a:first-child { flex-basis: 100%; padding-bottom: 0; }
+  .results a:not(:first-child) { padding-inline: 0; }
+}

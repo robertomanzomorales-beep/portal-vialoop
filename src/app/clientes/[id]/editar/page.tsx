@@ -3,7 +3,8 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import ClientIcon from "../../ClientIcon";
 import { directoryQuery, type DirectoryFilters, openRenewals, serviceLabels } from "../../client-view";
-import { parseHostingAccessMetadata } from "@/lib/hosting-access";
+import { accessForDisplay, hostingRecord } from "../../hosting-store";
+import HostingFields from "../HostingFields";
 import { prisma } from "@/lib/prisma";
 import ClientEditor from "../../ClientEditor";
 import styles from "../../clientes.module.css";
@@ -30,7 +31,7 @@ function formatAmountForInput(value: unknown) {
 export default async function EditClientPage({
   params, searchParams,
 }: EditClientPageProps) {
-  await requireUser();
+  const admin = (await requireUser()).role === "ADMIN";
   const [{ id }, { proyecto, renovacion, ...filters }] = await Promise.all([params, searchParams]);
   const client = await prisma.client.findUnique({
     where: { id },
@@ -57,17 +58,9 @@ export default async function EditClientPage({
   const mainRenewal = renovacion === "nueva" ? null : requested ?? hosting;
   const defaultHosting = mainRenewal?.type === "HOSTING" || (!mainRenewal && !hosting);
   const hostingAccessLog = mainProject
-    ? await prisma.activityLog.findFirst({
-        where: {
-          clientId: client.id,
-          projectId: mainProject.id,
-          entityType: "HostingAccess",
-        },
-        orderBy: { createdAt: "desc" },
-        select: { id: true, metadata: true },
-      })
+    ? await prisma.activityLog.findFirst(hostingRecord(id, mainProject.id))
     : null;
-  const hostingAccess = parseHostingAccessMetadata(hostingAccessLog?.metadata);
+  const hostingAccess = accessForDisplay(hostingAccessLog?.metadata, admin);
 
   const query = directoryQuery(filters);
   const back = `/clientes/${client.id}${query}`;
@@ -106,12 +99,6 @@ export default async function EditClientPage({
         />
 
         <input type="hidden" name="renewalVersion" value={mainRenewal?.updatedAt.toISOString() ?? ""} />
-
-        <input
-          type="hidden"
-          name="hostingAccessRecord"
-          value={hostingAccessLog ? "1" : ""}
-        />
 
         <section className={styles.formSection} id="empresa">
           <div className={styles.sectionHeader}>
@@ -371,85 +358,17 @@ export default async function EditClientPage({
           <div className={styles.accessBlock} id="acceso">
             <div className={styles.accessHeader}>
               <div>
-                <h3>Cuenta de hosting</h3>
-                <p>
-                  Acceso técnico para el equipo de Vialoop.
-                </p>
+                <h3>Acceso a hosting</h3>
+                <p>{mainProject?.domain || mainProject?.name || "Servicio del cliente"}</p>
               </div>
-              <div className={styles.securityNote}>
-                <strong>Referencia de acceso</strong>
-                <span>
-                  Indica dónde encontrar la clave en la bóveda. Evita escribir la contraseña en la ficha.
-                </span>
-              </div>
+              <Link className={styles.textLink} href={`${back}#acceso${mainProject ? "-" + mainProject.id : ""}`}>
+                {admin ? "Gestionar acceso y contraseña" : "Consultar acceso"}
+              </Link>
             </div>
-
-            <div className={styles.formGrid}>
-              <label className={`${styles.field} ${styles.fullWidth}`}>
-                <span>URL del panel de hosting</span>
-                <input
-                  autoComplete="off"
-                  defaultValue={hostingAccess?.panelUrl ?? ""}
-                  name="hostingPanelUrl"
-                  placeholder="https://panel.proveedor.cl"
-                  type="url"
-                />
-              </label>
-
-              <label className={styles.field}>
-                <span>Usuario de acceso</span>
-                <input
-                  autoComplete="off"
-                  defaultValue={hostingAccess?.username ?? ""}
-                  name="hostingUsername"
-                  placeholder="usuario o correo de acceso"
-                  type="text"
-                />
-              </label>
-
-              <label className={styles.field}>
-                <span>N.º de cuenta o referencia</span>
-                <input
-                  autoComplete="off"
-                  defaultValue={hostingAccess?.accountReference ?? ""}
-                  name="hostingAccountReference"
-                  placeholder="ID del cliente en el proveedor"
-                  type="text"
-                />
-              </label>
-
-              <label className={styles.field}>
-                <span>Correo de recuperación</span>
-                <input
-                  autoComplete="off"
-                  defaultValue={hostingAccess?.recoveryEmail ?? ""}
-                  name="hostingRecoveryEmail"
-                  placeholder="soporte@vialoop.cl"
-                  type="email"
-                />
-              </label>
-
-              <label className={styles.field}>
-                <span>Referencia de credencial segura</span>
-                <input
-                  autoComplete="off"
-                  defaultValue={hostingAccess?.credentialReference ?? ""}
-                  name="hostingCredentialReference"
-                  placeholder="Ej. Bitwarden: Vialoop / empresa.cl"
-                  type="text"
-                />
-              </label>
-
-              <label className={`${styles.field} ${styles.fullWidth}`}>
-                <span>Notas de acceso</span>
-                <textarea
-                  defaultValue={hostingAccess?.notes ?? ""}
-                  name="hostingAccessNotes"
-                  placeholder="Ruta del panel, verificación en dos pasos, contacto del proveedor u observaciones operativas."
-                  rows={3}
-                />
-              </label>
-            </div>
+            {(mainProject || proyecto === "nuevo") && (admin || !hostingAccess?.hasPassword) && (
+              <HostingFields admin={admin} access={hostingAccess} version={hostingAccessLog?.id ?? ""}
+                domain={mainProject?.domain} />
+            )}
           </div>
         </section>
 

@@ -108,6 +108,7 @@ function FinderContents({ close }: { close: () => void }) {
                 <small>{client.status !== "ACTIVE" && `${clientLabels[client.status]} · `}{detail}</small>
               </Link>
               <Link href={`/hosting/correos?cliente=${id}`} aria-label={`Enviar correo a ${name}`} onNavigate={close} prefetch={false}>Correo</Link>
+              <Link href={`/clientes/${id}#acceso`} aria-label={`Acceso a hosting de ${name}`} onNavigate={close} prefetch={false}>Hosting</Link>
               <Link href={`/clientes/${id}?vista=movimientos`} aria-label={`Ventas de ${name}`} onNavigate={close} prefetch={false}>Ventas</Link>
             </li>
           );

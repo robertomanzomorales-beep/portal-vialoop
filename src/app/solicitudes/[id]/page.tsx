@@ -383,6 +383,17 @@ export default async function SupportRequestDetailPage({
                       ? request.project.name
                       : "Solicitud general del cliente"}
                   </small>
+                  {request.clientId && (
+                    <Link
+                      className={styles.textLink}
+                      href={`/clientes/${request.clientId}#acceso${request.projectId ? "-" + request.projectId : ""}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      prefetch={false}
+                    >
+                      Acceso a hosting <span aria-hidden="true">↗</span>
+                    </Link>
+                  )}
                 </div>
 
                 <div className={styles.infoBlock}>

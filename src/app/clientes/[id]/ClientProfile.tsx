@@ -2,7 +2,8 @@ import Link from "next/link";
 import RenewalCompletionForm from "@/app/renovaciones/RenewalCompletionForm";
 import RenewalEmailComposer from "@/app/renovaciones/RenewalEmailComposer";
 import type { Client, RenewalReminderType } from "@/generated/prisma/client";
-import { hasHostingAccessData, parseHostingAccessMetadata } from "@/lib/hosting-access";
+import { accessForDisplay, hostingRecord, latestHostingAccess } from "../hosting-store";
+import HostingAccess from "./HostingAccess";
 import { getPendingRenewalIds, operationalRenewalSelect } from "@/lib/operational-renewals";
 import { prisma } from "@/lib/prisma";
 import { pendingPlanPayment, serviceDay, subscriptionTermEnded, subscriptionViewStatus } from "@/lib/subscription-renewals";
@@ -60,24 +61,23 @@ const renewalResults: Record<string, [string, string]> = {
 const currency = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
 
 export default async function ClientProfile({
-  client, service, result, directory,
+  client, service, result, directory, admin,
 }: {
   directory: string;
+  admin: boolean;
   client: Client;
   service?: string;
   result?: string;
 }) {
   const clientId = client.id;
-  const [projects, subscriptions, renewals] = await Promise.all([
+  const [projects, subscriptions, renewals, generalAccess] = await Promise.all([
     prisma.project.findMany({
       where: { clientId },
       orderBy: { createdAt: "desc" },
       include: {
         activityLogs: {
           where: { clientId, entityType: "HostingAccess" },
-          orderBy: { createdAt: "desc" },
-          take: 1,
-          select: { metadata: true },
+          ...latestHostingAccess,
         },
       },
     }),
@@ -98,6 +98,7 @@ export default async function ClientProfile({
         },
       },
     }),
+    prisma.activityLog.findFirst(hostingRecord(clientId, null)),
   ]);
   const today = chileDateKey();
   const name = client.tradeName || client.businessName;
@@ -157,6 +158,21 @@ export default async function ClientProfile({
           </details>
         )}
       </section>
+      <section id="acceso" className={styles.detailPanel} aria-label="Acceso a hosting">
+        <h2>Acceso a hosting</h2>
+        {(!projects.length || generalAccess) && (
+          <HostingAccess clientId={clientId} projectId={null} label={name} admin={admin}
+            version={generalAccess?.id ?? ""} access={accessForDisplay(generalAccess?.metadata, admin)} />
+        )}
+        {projects.map(project => {
+          const log = project.activityLogs[0];
+          return (
+            <HostingAccess key={project.id} clientId={clientId} projectId={project.id} admin={admin}
+              label={project.domain || project.name} domain={project.domain} provider={project.hostingProvider}
+              version={log?.id ?? ""} access={accessForDisplay(log?.metadata, admin)} />
+          );
+        })}
+      </section>
       <section className={styles.detailPanel}>
         <div className={styles.sectionHeading}>
           <h2>Servicios contratados</h2>
@@ -167,7 +183,6 @@ export default async function ClientProfile({
           <p className={styles.inlineEmpty}>Sin servicios registrados.</p>
         )}
         {projects.map((project) => {
-          const access = parseHostingAccessMetadata(project.activityLogs[0]?.metadata);
           const edit = `${editWith}proyecto=${project.id}`;
           const hosting = open.find((item) => item.projectId === project.id && item.type === "HOSTING");
           const hostingInfo = [project.hostingProvider, project.hostingCapacity].filter(Boolean).join(" · ");
@@ -188,7 +203,7 @@ export default async function ClientProfile({
                 <Link className={styles.textLink} href={`${edit}&renovacion=nueva#renovacion`}>Configurar cobro de hosting</Link>
               )}
               <details className={styles.compactDetails}>
-                <summary>Datos del servicio y acceso al hosting</summary>
+                <summary>Datos del servicio</summary>
                 <dl className={styles.detailList}>
                   <div><dt>Servicio</dt><dd>{project.name}</dd></div>
                   {project.websiteUrl && (
@@ -197,18 +212,6 @@ export default async function ClientProfile({
                   {project.domainRenewalDate && <div><dt>Renovación de dominio</dt><dd>{formatDate(project.domainRenewalDate)}</dd></div>}
                   {project.formRecipientEmail && <div><dt>Correo de formularios</dt><dd>{project.formRecipientEmail}</dd></div>}
                   {project.notes && <div><dt>Observaciones</dt><dd>{project.notes}</dd></div>}
-                  {access && hasHostingAccessData(access) ? (
-                    <>
-                      {access.panelUrl && <div><dt>Panel</dt><dd><a href={access.panelUrl} rel="noreferrer" target="_blank">Abrir panel ↗</a></dd></div>}
-                      {access.username && <div><dt>Usuario</dt><dd>{access.username}</dd></div>}
-                      {access.accountReference && <div><dt>Cuenta</dt><dd>{access.accountReference}</dd></div>}
-                      {access.recoveryEmail && <div><dt>Recuperación</dt><dd>{access.recoveryEmail}</dd></div>}
-                      {access.credentialReference && <div><dt>Referencia de bóveda</dt><dd>{access.credentialReference}</dd></div>}
-                      {access.notes && <div><dt>Notas de acceso</dt><dd>{access.notes}</dd></div>}
-                    </>
-                  ) : (
-                    <div><dt>Acceso</dt><dd><Link className={styles.textLink} href={`${edit}#acceso`}>Agregar datos de hosting</Link></dd></div>
-                  )}
                 </dl>
               </details>
             </article>
