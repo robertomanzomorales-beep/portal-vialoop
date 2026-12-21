@@ -6,7 +6,7 @@ import { DORIS_EMAIL } from "@/lib/client-welcome-email";
 import { buildHostingEmail, HOSTING_EMAIL_ADDRESS, HOSTING_EMAIL_SENDER } from "@/lib/hosting-email";
 import { deliverVialoopMail, sendEmail } from "@/lib/mail";
 import { buildQuotationEmail } from "@/lib/quotation-email";
-import { createQuotationPdf, type QuotationMetadata } from "@/lib/quotation";
+import { chileDateKey, createQuotationPdf, type QuotationMetadata } from "@/lib/quotation";
 import { getSupportSmtpConnection, supportFromAddress } from "@/lib/support-email";
 import { buildVialoopEmailLayout, plainTextEmailContent } from "@/lib/vialoop-email";
 
@@ -37,13 +37,13 @@ async function sendSample(sender: TestSender, to: string, reference: string) {
   const subject = `Prueba de envío · ${sender.label} · ${reference}`;
   const text = `El Portal Vialoop envió esta prueba desde ${sender.label}.\n\nReferencia ${reference}. Puedes archivar este correo.`;
   if (sender.key === "quotation") {
-    const now = new Date().toISOString();
+    const issuedAt = chileDateKey();
     const sample: QuotationMetadata = {
       number: "PRUEBA", clientId: "", clientName: "Prueba interna de Vialoop", contactName: "equipo",
       recipientEmail: to, referenceName: reference, projectName: "Prueba de envío con PDF",
       senderName: "Doris Loayza G.", senderRole: "Ventas y Gestión Web & Hosting", senderEmail: DORIS_EMAIL,
       items: [{ description: "Prueba de cotización", detail: "Verificación de formato y recepción del archivo adjunto.", quantity: 1, unitPrice: 0 }],
-      netAmount: 0, taxAmount: 0, totalAmount: 0, issuedAt: now, validUntil: now,
+      netAmount: 0, taxAmount: 0, totalAmount: 0, issuedAt, validUntil: issuedAt,
       notes: "Muestra interna sin valor comercial. El total es cero y no requiere pago.",
       commercialStatus: "DRAFT", paymentStatus: "NOT_CREATED", paymentOption: "TRANSFER", emailStatus: "PENDING",
     };

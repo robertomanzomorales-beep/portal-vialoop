@@ -10,6 +10,7 @@ import { deliveryInProgress, recipientAddress } from "./delivery";
 import { sendEmail } from "@/lib/mail";
 import { prisma } from "@/lib/prisma";
 import {
+  chileDateKey,
   createQuotationPdf,
   parseQuotationMetadata,
   type QuotationItem,
@@ -108,15 +109,6 @@ function addDays(
 
 function dateKey(date: Date) {
   return date.toISOString().slice(0, 10);
-}
-
-function chileDateKey(date = new Date()) {
-  return new Intl.DateTimeFormat("en-CA", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    timeZone: "America/Santiago",
-  }).format(date);
 }
 
 function getSender(value: string) {

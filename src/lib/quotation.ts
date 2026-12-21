@@ -11,6 +11,15 @@ import {
 import { vialoopReferenceLogoPng } from "@/lib/vialoop-reference-logo";
 import { VIALOOP_PAYMENT_DETAILS } from "@/lib/vialoop-payment-details";
 
+export function chileDateKey(date = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone: "America/Santiago",
+  }).format(date);
+}
+
 export type QuotationItem = {
   description: string;
   detail: string;
