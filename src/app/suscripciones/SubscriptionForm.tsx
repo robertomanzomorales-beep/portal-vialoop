@@ -101,6 +101,10 @@ export default function SubscriptionForm({
     initialValues.agreedPrice,
   );
 
+  const [startDate, setStartDate] = useState(initialValues.startsAt);
+  const [dueDate, setDueDate] = useState(initialValues.renewsAt);
+  const [endDate, setEndDate] = useState(initialValues.endsAt);
+
   const selectedClient = useMemo(
     () =>
       clients.find(
@@ -362,9 +366,14 @@ export default function SubscriptionForm({
         <span>Fecha de inicio *</span>
 
         <input
-          defaultValue={
-            initialValues.startsAt
-          }
+          value={startDate}
+          max={endDate || undefined}
+          onChange={(event) => {
+            if (mode === "create" && (!dueDate || dueDate === startDate)) {
+              setDueDate(event.target.value);
+            }
+            setStartDate(event.target.value);
+          }}
           name="startsAt"
           required
           type="date"
@@ -372,19 +381,22 @@ export default function SubscriptionForm({
       </label>
 
       <label className={styles.field}>
-        <span>Próxima renovación</span>
+        <span>{mode === "create" ? "Primer vencimiento *" : "Próximo vencimiento"}</span>
 
         <input
-          defaultValue={
-            initialValues.renewsAt
-          }
+          value={dueDate}
+          min={startDate}
+          max={endDate || undefined}
+          required={mode === "create"}
+          onChange={(event) => setDueDate(event.target.value)}
           name="renewsAt"
           type="date"
         />
 
         <small>
-          Esta fecha aún no genera un
-          cobro ni una renovación.
+          {mode === "create"
+            ? "Si ya recibiste el primer pago, elige la fecha de la siguiente cuota."
+            : "Los avisos y el registro del pago corresponden a esta fecha."}
         </small>
       </label>
 
@@ -392,9 +404,9 @@ export default function SubscriptionForm({
         <span>Fecha de término</span>
 
         <input
-          defaultValue={
-            initialValues.endsAt
-          }
+          value={endDate}
+          min={dueDate || startDate}
+          onChange={(event) => setEndDate(event.target.value)}
           name="endsAt"
           type="date"
         />

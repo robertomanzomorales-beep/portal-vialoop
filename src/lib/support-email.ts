@@ -39,7 +39,7 @@ function formatRequestNumber(number: number) {
   return `#${number.toString().padStart(4, "0")}`;
 }
 
-function getSupportSmtpConnection() {
+export function getSupportSmtpConnection() {
   const host = getEnvironmentVariable(
     "SUPPORT_SMTP_HOST",
     "SMTP_HOST",

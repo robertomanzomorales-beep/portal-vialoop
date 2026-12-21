@@ -26,7 +26,7 @@ export default function DeleteQuotationButton({
 
   function handleDelete() {
     const confirmed = window.confirm(
-      `¿Eliminar ${quotationNumber}? Se quitará también su plazo del calendario de seguimiento.`,
+      `¿Eliminar ${quotationNumber}? Se cancelará también su aviso de vencimiento.`,
     );
 
     if (!confirmed) {

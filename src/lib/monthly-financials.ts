@@ -7,6 +7,7 @@ export type MonthlyFinancialSummary = {
   period: string;
   manualSalesNet: number;
   hostingSalesNet: number;
+  subscriptionSalesNet: number;
   netSales: number;
   outputVat: number;
   grossSales: number;
@@ -23,18 +24,6 @@ export type MonthlyFinancialSummary = {
   saleCount: number;
   averageTicket: number;
   paidExpenseCount: number;
-};
-
-type HostingPaymentCandidate = {
-  description: string;
-  notes: string | null;
-  reference: string | null;
-  subscription: {
-    plan: {
-      name: string;
-      description: string | null;
-    };
-  } | null;
 };
 
 export function parseFinancialPeriod(value: string) {
@@ -75,31 +64,132 @@ export function netFromGross(grossAmount: number) {
   return Math.round(grossAmount / 1.19);
 }
 
-export function isHostingPayment(
-  payment: HostingPaymentCandidate,
-  hostingRenewalIds: Set<string>,
+const chileCalendar = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Santiago",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function recurringKind(
+  payment: { description: string; notes: string | null; reference: string | null; subscriptionId: string | null },
+  renewalTypes: Map<string, string>,
 ) {
-  const renewalMatch = /^renewal:(.+)$/i.exec(
-    payment.reference?.trim() ?? "",
-  );
+  const reference = payment.reference?.trim() ?? "";
+  if (/^quotation:/i.test(reference)) return null;
 
-  if (renewalMatch) {
-    return hostingRenewalIds.has(renewalMatch[1]);
+  const renewalId = /^renewal:(.+)$/i.exec(reference)?.[1];
+  const type = renewalId && renewalTypes.get(renewalId);
+  if (type === "HOSTING" || type === "SUBSCRIPTION") return type;
+  if (payment.subscriptionId) return "SUBSCRIPTION";
+  if (type) return null;
+
+  // Older hosting charges were recorded without a renewal or subscription.
+  const text = [payment.description, payment.notes].join(" ");
+  return /\b(hosting|alojamiento web|servidor web)\b/i.test(text) ? "HOSTING" : null;
+}
+
+type ServiceKind = "HOSTING" | "SUBSCRIPTION";
+
+async function getRecurringSales(start: Date, end: Date, linkedPaymentIds: string[] = []) {
+  const startKey = start.toISOString().slice(0, 10);
+  const endKey = end.toISOString().slice(0, 10);
+  // Payment uses timestamps. Unlike Sale and SalePayment dates, a late Chilean
+  // payment can land on the next UTC day. Filter the padded boundary in local time.
+  const payments = await prisma.payment.findMany({
+    where: {
+      status: "PAID",
+      OR: [
+        { paidAt: { gte: start, lt: new Date(end.getTime() + 86_400_000) } },
+        { id: { in: linkedPaymentIds } },
+      ],
+    },
+    orderBy: { paidAt: "desc" },
+    select: {
+      id: true,
+      clientId: true,
+      description: true,
+      notes: true,
+      amount: true,
+      paidAt: true,
+      method: true,
+      reference: true,
+      subscriptionId: true,
+      client: { select: { businessName: true, tradeName: true } },
+    },
+  });
+  const linkedKinds = new Map<string, ServiceKind>();
+  if (!payments.length) return { recurringSales: [], linkedKinds };
+
+  // A linked sale may be from a different accounting period.
+  const [links, renewals] = await Promise.all([
+    prisma.salePayment.findMany({
+      where: {
+        sale: { status: "ACTIVE" },
+        reference: { in: payments.map(({ id }) => `payment:${id}`) },
+      },
+      select: { reference: true },
+    }),
+    prisma.renewal.findMany({
+      where: {
+        id: {
+          in: payments.flatMap(({ reference }) => {
+            const id = /^renewal:(.+)$/i.exec(reference?.trim() ?? "")?.[1];
+            return id ? [id] : [];
+          }),
+        },
+      },
+      select: { id: true, type: true },
+    }),
+  ]);
+  const linked = new Set(links.map(({ reference }) => reference));
+  const renewalTypes = new Map(renewals.map(({ id, type }) => [id, type]));
+  const recurringSales = payments.flatMap((payment) => {
+    if (!payment.paidAt || payment.notes?.includes("[PRUEBA]")) return [];
+    const kind = recurringKind(payment, renewalTypes);
+    if (!kind) return [];
+    if (linked.has(`payment:${payment.id}`)) {
+      linkedKinds.set(payment.id, kind);
+      return [];
+    }
+    const date = chileCalendar.format(payment.paidAt);
+    if (date < startKey || date >= endKey) return [];
+
+    const gross = Number(payment.amount);
+    const net = netFromGross(gross);
+    return [{
+      id: payment.id,
+      clientId: payment.clientId,
+      clientName: payment.client.tradeName || payment.client.businessName,
+      description: payment.description,
+      method: payment.method,
+      date,
+      kind,
+      gross,
+      net,
+    }];
+  });
+  return { recurringSales, linkedKinds };
+}
+
+export async function getSalesTrend(start: Date, end: Date) {
+  const [sales, { recurringSales }] = await Promise.all([
+    prisma.sale.findMany({
+      where: { status: "ACTIVE", saleDate: { gte: start, lt: end } },
+      select: { saleDate: true, netAmount: true },
+    }),
+    getRecurringSales(start, end),
+  ]);
+  const totals = new Map<string, number>();
+  for (const sale of sales) {
+    const key = sale.saleDate.toISOString().slice(0, 7);
+    totals.set(key, (totals.get(key) ?? 0) + Number(sale.netAmount));
   }
-
-  const searchableText = [
-    payment.description,
-    payment.notes,
-    payment.subscription?.plan.name,
-    payment.subscription?.plan.description,
-  ]
-    .filter((value): value is string => Boolean(value))
-    .join(" ")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
-
-  return /\b(hosting|alojamiento web|servidor web)\b/.test(searchableText);
+  for (const sale of recurringSales) {
+    const key = sale.date.slice(0, 7);
+    totals.set(key, (totals.get(key) ?? 0) + sale.net);
+  }
+  return totals;
 }
 
 export async function getMonthlyFinancials(year: number, month: number) {
@@ -111,8 +201,6 @@ export async function getMonthlyFinancials(year: number, month: number) {
   const [
     manualSales,
     cashSalePayments,
-    paidServicePayments,
-    hostingRenewals,
     expenseLogs,
   ] = await Promise.all([
     prisma.sale.findMany({
@@ -123,7 +211,7 @@ export async function getMonthlyFinancials(year: number, month: number) {
       select: {
         id: true,
         netAmount: true,
-        payments: { select: { amount: true } },
+        payments: { select: { amount: true, reference: true } },
       },
     }),
     prisma.salePayment.findMany({
@@ -133,79 +221,53 @@ export async function getMonthlyFinancials(year: number, month: number) {
       },
       select: {
         amount: true,
-        reference: true,
       },
-    }),
-    prisma.payment.findMany({
-      where: {
-        status: "PAID",
-        paidAt: { gte: range.start, lt: range.end },
-      },
-      orderBy: { paidAt: "desc" },
-      select: {
-        id: true,
-        description: true,
-        notes: true,
-        amount: true,
-        paidAt: true,
-        method: true,
-        reference: true,
-        client: {
-          select: {
-            businessName: true,
-            tradeName: true,
-          },
-        },
-        subscription: {
-          select: {
-            plan: {
-              select: {
-                name: true,
-                description: true,
-              },
-            },
-          },
-        },
-      },
-    }),
-    prisma.renewal.findMany({
-      where: { type: "HOSTING" },
-      select: { id: true },
     }),
     prisma.activityLog.findMany({
       where: { entityType: "Expense" },
       select: { metadata: true },
-      take: 1000,
     }),
   ]);
 
-  const hostingRenewalIds = new Set(hostingRenewals.map(({ id }) => id));
-  const synchronizedPaymentIds = new Set(
-    cashSalePayments
-      .map((payment) =>
-        /^payment:(.+)$/.exec(
-          payment.reference?.trim() ?? "",
-        )?.[1],
-      )
-      .filter((id): id is string => Boolean(id)),
+  // A sale explicitly matched to a single full service payment keeps its
+  // original date and documents. Only its revenue category changes.
+  const fullPaymentIds = new Map<string, string>();
+  for (const sale of manualSales) {
+    const payment = sale.payments[0];
+    if (sale.payments.length === 1 && payment.reference?.startsWith("payment:") &&
+        Number(payment.amount) === grossFromNet(Number(sale.netAmount))) {
+      fullPaymentIds.set(sale.id, payment.reference.slice("payment:".length));
+    }
+  }
+  const { recurringSales, linkedKinds } = await getRecurringSales(
+    range.start,
+    range.end,
+    [...fullPaymentIds.values()],
   );
-  const hostingPayments = paidServicePayments.filter(
-    (payment) =>
-      !synchronizedPaymentIds.has(payment.id) &&
-      isHostingPayment(payment, hostingRenewalIds),
+  const linkedSales = new Map<string, ServiceKind>();
+  let manualSalesNet = 0;
+  let hostingSalesNet = 0;
+  let subscriptionSalesNet = 0;
+  for (const sale of manualSales) {
+    const kind = linkedKinds.get(fullPaymentIds.get(sale.id) ?? "");
+    if (kind) linkedSales.set(sale.id, kind);
+    if (kind === "HOSTING") hostingSalesNet += Number(sale.netAmount);
+    else if (kind === "SUBSCRIPTION") subscriptionSalesNet += Number(sale.netAmount);
+    else manualSalesNet += Number(sale.netAmount);
+  }
+  let recurringGross = 0;
+  for (const sale of recurringSales) {
+    if (sale.kind === "HOSTING") hostingSalesNet += sale.net;
+    else subscriptionSalesNet += sale.net;
+    recurringGross += sale.gross;
+  }
+  const netSales = manualSalesNet + hostingSalesNet + subscriptionSalesNet;
+  // Round per transaction and preserve the exact gross amount that was paid.
+  const grossSales = manualSales.reduce(
+    (sum, sale) => sum + grossFromNet(Number(sale.netAmount)),
+    recurringGross,
   );
-
-  const manualSalesNet = manualSales.reduce(
-    (total, sale) => total + Number(sale.netAmount),
-    0,
-  );
-  const hostingSalesNet = hostingPayments.reduce(
-    (total, payment) => total + netFromGross(Number(payment.amount)),
-    0,
-  );
-  const netSales = manualSalesNet + hostingSalesNet;
-  const outputVat = Math.round(netSales * 0.19);
-  const grossSales = netSales + outputVat;
+  const outputVat = grossSales - netSales;
   const accountsReceivable = manualSales.reduce((total, sale) => {
     const paid = sale.payments.reduce(
       (sum, payment) => sum + Number(payment.amount),
@@ -215,7 +277,7 @@ export async function getMonthlyFinancials(year: number, month: number) {
   }, 0);
   const cashCollected =
     cashSalePayments.reduce((total, payment) => total + Number(payment.amount), 0) +
-    hostingPayments.reduce((total, payment) => total + Number(payment.amount), 0);
+    recurringGross;
 
   let operatingExpenseNet = 0;
   let operatingExpenseVat = 0;
@@ -242,11 +304,12 @@ export async function getMonthlyFinancials(year: number, month: number) {
   }
 
   const operatingResult = netSales - operatingExpenseNet;
-  const saleCount = manualSales.length + hostingPayments.length;
+  const saleCount = manualSales.length + recurringSales.length;
   const summary: MonthlyFinancialSummary = {
     period,
     manualSalesNet,
     hostingSalesNet,
+    subscriptionSalesNet,
     netSales,
     outputVat,
     grossSales,
@@ -268,8 +331,8 @@ export async function getMonthlyFinancials(year: number, month: number) {
   return {
     summary,
     manualSales,
-    hostingPayments,
-    hostingRenewalIds: [...hostingRenewalIds],
+    linkedSales,
+    recurringSales,
   };
 }
 
@@ -296,11 +359,12 @@ export function parseClosedFinancialSummary(value: unknown) {
     return null;
   }
 
-  const candidate = summary as Record<string, unknown>;
+  const candidate: Record<string, unknown> = { subscriptionSalesNet: 0, ...summary };
   const period = typeof candidate.period === "string" ? candidate.period : "";
   const numericKeys: Array<keyof Omit<MonthlyFinancialSummary, "period">> = [
     "manualSalesNet",
     "hostingSalesNet",
+    "subscriptionSalesNet",
     "netSales",
     "outputVat",
     "grossSales",

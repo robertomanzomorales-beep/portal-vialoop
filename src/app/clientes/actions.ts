@@ -3,7 +3,8 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { Prisma } from "@/generated/prisma/client";
+import { Prisma, type RenewalType } from "@/generated/prisma/client";
+import { openRenewals, serviceLabels } from "./client-view";
 import {
   requireAdmin,
   requireUser,
@@ -17,7 +18,7 @@ import {
   DORIS_EMAIL,
 } from "@/lib/client-welcome-email";
 import { hasHostingAccessData } from "@/lib/hosting-access";
-import { sendEmail } from "@/lib/mail";
+import { sendClientMail } from "@/lib/client-mail";
 import { prisma } from "@/lib/prisma";
 import {
   clientOperationServiceTypes,
@@ -26,7 +27,7 @@ import {
 } from "@/lib/scheduled-task";
 
 export type WelcomeEmailActionState = {
-  status: "idle" | "success" | "error";
+  status: "idle" | "success" | "error" | "pending";
   message: string;
 };
 
@@ -454,7 +455,7 @@ function getWelcomeEmailRequirements(formData: FormData) {
 }
 
 function actionError(error: unknown) {
-  return error instanceof Error
+  return error instanceof Error && error.name === "Error"
     ? error.message
     : "No fue posible enviar el correo de bienvenida.";
 }
@@ -498,10 +499,17 @@ export async function sendClientWelcomeEmail(
 
     validateEmail(recipient);
 
-    if (subject.length > 180) {
+    const attemptId = getOptionalString(formData, "attemptId") ?? randomUUID();
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(attemptId)) {
+      return { status: "error", message: "No se pudo preparar el envío. Vuelve a intentarlo." };
+    }
+    if (recipient.length > 254 || /[<>,;:"\\]/.test(recipient)) {
+      return { status: "error", message: "Ingresa una única dirección de correo válida." };
+    }
+    if (subject.length > 180 || /[\r\n]/.test(subject)) {
       return {
         status: "error",
-        message: "El asunto no puede superar los 180 caracteres.",
+        message: "Usa un asunto de una línea con hasta 180 caracteres.",
       };
     }
 
@@ -531,52 +539,36 @@ export async function sendClientWelcomeEmail(
       additionalNotes,
     });
 
-    const mailResult = await sendEmail({
-      to: recipient,
-      subject: email.subject,
-      text: email.text,
-      html: email.html,
-      fromEmail: DORIS_EMAIL,
-      fromName: "Doris Loayza G. · Vialoop",
-      replyTo: DORIS_EMAIL,
-    });
-
-    await prisma.activityLog.create({
-      data: {
-        userId: user.id,
-        clientId: client.id,
-        action: "CLIENT_WELCOME_EMAIL_SENT",
-        entityType: "ClientWelcomeEmail",
-        entityId: client.id,
-        description: `Correo de bienvenida enviado por Doris a ${recipient}.`,
-        metadata: {
-          recipient,
-          subject,
-          productName,
-          photoCount,
-          fileCount,
-          smtpMessageId: mailResult.messageId,
-          accepted: mailResult.accepted,
-          rejected: mailResult.rejected,
-        },
+    const result = await sendClientMail({
+      id: `welcome-${attemptId}`,
+      userId: user.id,
+      clientId: client.id,
+      entityType: "ClientWelcomeEmail",
+      metadata: { productName, photoCount, fileCount },
+      mail: {
+        ...email,
+        to: recipient,
+        fromEmail: DORIS_EMAIL,
+        fromName: "Doris Loayza G. · Vialoop",
+        replyTo: DORIS_EMAIL,
       },
     });
 
-    await completeClientOperationStep(
-      client.id,
-      "WELCOME_EMAIL",
-      user.id,
-    );
+    if (result.status !== "sent") {
+      return {
+        status: result.status === "pending" ? "pending" : "error",
+        message: result.message,
+      };
+    }
 
-    revalidatePath(`/clientes/${client.id}`);
+    try {
+      await completeClientOperationStep(client.id, "WELCOME_EMAIL", user.id);
+    } catch {
+      return { status: "success", message: "Bienvenida enviada. La tarea de bienvenida sigue pendiente de actualizar." };
+    }
     revalidatePath("/");
-    revalidatePath("/planificacion");
-    revalidatePath("/seguimiento");
 
-    return {
-      status: "success",
-      message: `Bienvenida enviada correctamente a ${recipient}.`,
-    };
+    return { status: "success", message: result.message };
   } catch (error) {
     return {
       status: "error",
@@ -613,25 +605,26 @@ export async function updateClient(
     getOptionalString(formData, "websiteUrl") ??
     (domain ? `https://${domain}` : null);
 
-  const hostingRenewalDate = getOptionalDate(
-    formData,
-    "hostingRenewalDate",
-  );
-
-  const domainRenewalDate = getOptionalDate(
-    formData,
-    "domainRenewalDate",
-  );
-
-  const renewalDueDate = getOptionalDate(
-    formData,
-    "renewalDueDate",
-  );
-
-  const renewalAmount = getOptionalAmount(
-    formData,
-    "renewalAmount",
-  );
+  const renewalDueDate = getOptionalDate(formData, "renewalDueDate");
+  const renewalAmount = getOptionalAmount(formData, "renewalAmount");
+  const renewalType = getOptionalString(formData, "renewalType") || "HOSTING";
+  const renewalStatus = getOptionalString(formData, "renewalStatus") || "UPCOMING";
+  const conflictPath = `/clientes/${clientId}?resultado=ciclo-modificado`;
+  if (
+    !Object.hasOwn(serviceLabels, renewalType) ||
+    (renewalType === "SUBSCRIPTION" && !renewalId) ||
+    (renewalStatus !== "UPCOMING" && renewalStatus !== "EXPIRED" &&
+      renewalStatus !== "NOTIFIED" && renewalStatus !== "CANCELLED") ||
+    ((renewalId || renewalAmount !== null) && !renewalDueDate)
+  ) {
+    redirect(conflictPath);
+  }
+  const type = renewalType as RenewalType;
+  const scheduledDate = renewalStatus === "CANCELLED" ? undefined : renewalDueDate ?? undefined;
+  const hostingRenewalDate = type === "HOSTING" ? scheduledDate : undefined;
+  const domainRenewalDate = type === "DOMAIN" && scheduledDate
+    ? scheduledDate
+    : formData.has("domainRenewalDate") ? getOptionalDate(formData, "domainRenewalDate") : undefined;
   const hostingAccess = {
     panelUrl: getOptionalString(formData, "hostingPanelUrl") ?? "",
     username: getOptionalString(formData, "hostingUsername") ?? "",
@@ -714,13 +707,44 @@ export async function updateClient(
       },
     });
 
+    // Lock the same cycle as the payment action before editing its service date.
+    if (renewalId) {
+      await transaction.$queryRaw`SELECT id FROM "Renewal" WHERE id = ${renewalId} FOR UPDATE`;
+      const previous = await transaction.renewal.findFirst({
+        where: { id: renewalId, clientId, projectId, type, subscriptionId: null, status: { in: openRenewals } },
+        select: { amount: true, dueDate: true, updatedAt: true },
+      });
+      if (!previous || previous.updatedAt.toISOString() !== getOptionalString(formData, "renewalVersion")) {
+        redirect(conflictPath);
+      }
+      const billingChanged =
+        Number(previous.amount) !== Number(renewalAmount) ||
+        previous.dueDate.toISOString().slice(0, 10) !== renewalDueDate?.toISOString().slice(0, 10) ||
+        renewalStatus === "CANCELLED";
+      if (billingChanged) {
+        const payment = await transaction.payment.findFirst({
+          where: {
+            clientId, reference: `renewal:${renewalId}`,
+            status: { in: ["PAID", "PENDING", "OVERDUE"] },
+            OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
+          },
+          select: { id: true },
+        });
+        if (payment) redirect(`/clientes/${clientId}?resultado=cobro-vigente`);
+      }
+    }
+
     let savedProjectId = projectId;
 
     const hasProjectInformation =
       Boolean(projectId) ||
       Boolean(domain) ||
       Boolean(websiteUrl) ||
-      Boolean(hostingRenewalDate) ||
+      Boolean(getOptionalString(formData, "projectName")) ||
+      Boolean(projectData.websiteType) ||
+      Boolean(projectData.technology) ||
+      Boolean(projectData.formRecipientEmail) ||
+      Boolean(projectData.notes) ||
       Boolean(domainRenewalDate) ||
       hasHostingAccessInformation ||
       Boolean(getOptionalString(formData, "hostingCapacity")) ||
@@ -729,9 +753,7 @@ export async function updateClient(
     if (hasProjectInformation) {
       if (projectId) {
         await transaction.project.update({
-          where: {
-            id: projectId,
-          },
+          where: { id: projectId, clientId },
           data: {
             ...projectData,
             status: projectData.status as
@@ -784,52 +806,37 @@ export async function updateClient(
       });
     }
 
-    const hasRenewalInformation =
-      Boolean(renewalId) ||
-      Boolean(renewalDueDate) ||
-      renewalAmount !== null;
-
-    if (hasRenewalInformation && renewalDueDate) {
+    if (renewalDueDate) {
       const renewalData = {
         clientId,
         projectId: savedProjectId,
-        type:
-          (getOptionalString(formData, "renewalType") ??
-            "HOSTING") as
-            | "DOMAIN"
-            | "HOSTING"
-            | "EMAIL"
-            | "SSL"
-            | "SUBSCRIPTION"
-            | "ADDITIONAL_SERVICE",
+        type,
         description:
           getOptionalString(formData, "renewalDescription") ??
-          "Renovación de hosting",
+          `Renovación de ${serviceLabels[type].toLowerCase()}`,
         dueDate: renewalDueDate,
         amount: renewalAmount,
-        status:
-          (getOptionalString(formData, "renewalStatus") ??
-            "UPCOMING") as
-            | "UPCOMING"
-            | "NOTIFIED"
-            | "PAID"
-            | "RENEWED"
-            | "EXPIRED"
-            | "CANCELLED",
+        status: renewalStatus,
         notes: getOptionalString(formData, "renewalNotes"),
-      };
+      } satisfies Prisma.RenewalUncheckedCreateInput;
 
       if (renewalId) {
         await transaction.renewal.update({
-          where: {
-            id: renewalId,
-          },
+          where: { id: renewalId, clientId },
           data: renewalData,
         });
       } else {
-        await transaction.renewal.create({
-          data: renewalData,
+        const sameService = savedProjectId && (type === "HOSTING" || type === "DOMAIN");
+        const duplicate = await transaction.renewal.findFirst({
+          where: {
+            clientId, projectId: savedProjectId, type, subscriptionId: null,
+            status: { in: openRenewals },
+            ...(sameService ? {} : { dueDate: renewalDueDate, description: renewalData.description }),
+          },
+          select: { id: true },
         });
+        if (duplicate) redirect(conflictPath);
+        await transaction.renewal.create({ data: renewalData });
       }
     }
   });

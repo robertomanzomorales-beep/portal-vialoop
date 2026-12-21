@@ -1,6 +1,7 @@
 "use client";
 
-import { useDeferredValue, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import {
   buildHostingEmail,
   hasUnfilledHostingFields,
@@ -12,31 +13,65 @@ import {
   isHostingEmailTemplate,
   type HostingEmailTemplate,
 } from "@/lib/hosting-email";
-import { sendHostingEmail, type HostingSendResult } from "./actions";
+import type { ClientSendResult } from "@/lib/client-mail";
+import { resolveHostingRetry, sendHostingEmail } from "./actions";
 import styles from "./correos.module.css";
 
 type ClientOption = { id: string; name: string; email: string; contactName: string };
 
+const uncertain: ClientSendResult = {
+  status: "pending",
+  message: "Falta confirmar el envío. Tu mensaje sigue aquí. Evita repetirlo hasta verificar el resultado.",
+};
+
+async function waitForSend(id: string, signal: AbortSignal) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(35_000)]);
+  while (!deadline.aborted) {
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    if (deadline.aborted) break;
+    try {
+      const response = await fetch(`/hosting/correos/historial?tipo=estado&id=${id}`, {
+        cache: "no-store",
+        signal: AbortSignal.any([deadline, AbortSignal.timeout(5_000)]),
+      });
+      if (response.redirected || response.status === 401) break;
+      if (!response.ok) continue;
+      const result: ClientSendResult = await response.json();
+      if (!result.queued) return result;
+    } catch {
+      // A temporary failure reading the status must never trigger another delivery.
+    }
+  }
+  if (signal.aborted) return uncertain;
+  const latest = await resolveHostingRetry(id).catch(() => null);
+  return latest && !latest.queued ? latest : uncertain;
+}
+
 export default function HostingEmailComposer({
   clients,
   initialClient,
+  draft,
 }: {
   clients: ClientOption[];
   initialClient?: ClientOption;
+  draft?: { recipient: string; template: HostingEmailTemplate; subject: string; message: string } | null;
 }) {
   const [clientId, setClientId] = useState(initialClient?.id ?? "");
-  const [recipient, setRecipient] = useState(initialClient?.email ?? "");
-  const [template, setTemplate] = useState<HostingEmailTemplate>("libre");
-  const [subject, setSubject] = useState("");
-  const [message, setMessage] = useState("");
-  const [feedback, setFeedback] = useState<HostingSendResult | null>(null);
+  const [recipient, setRecipient] = useState(draft?.recipient ?? initialClient?.email ?? "");
+  const [template, setTemplate] = useState<HostingEmailTemplate>(draft?.template ?? "libre");
+  const [subject, setSubject] = useState(draft?.subject ?? "");
+  const [message, setMessage] = useState(draft?.message ?? "");
+  const [feedback, setFeedback] = useState<ClientSendResult | null>(null);
   const [sending, startSending] = useTransition();
+  const router = useRouter();
+  const polling = useRef<AbortController | null>(null);
+  useEffect(() => () => polling.current?.abort(), []);
   const sendId = useRef<string | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const previewSubject = useDeferredValue(subject);
   const previewMessage = useDeferredValue(message);
-  const hasUnfilledFields = hasUnfilledHostingFields(message);
+  const hasUnfilledFields = hasUnfilledHostingFields(message) || hasUnfilledHostingFields(subject);
   const previewHtml = useMemo(() => buildHostingEmail({
     subject: previewSubject.trim() || "Asunto del correo",
     message: previewMessage.trim() || "El mensaje aparecerá aquí mientras escribes.",
@@ -55,7 +90,7 @@ export default function HostingEmailComposer({
 
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (hasUnfilledFields || sending) return;
+    if (hasUnfilledFields || sending || feedback?.status === "pending") return;
     dialog.current?.showModal();
   }
 
@@ -63,22 +98,38 @@ export default function HostingEmailComposer({
     if (!form.current || sending) return;
     const data = new FormData(form.current);
     sendId.current ??= window.crypto.randomUUID();
-    data.set("sendId", sendId.current);
+    const id = sendId.current;
+    data.set("sendId", id);
+    const controller = new AbortController();
+    polling.current = controller;
 
     startSending(async () => {
       try {
-        const result = await sendHostingEmail(data);
+        let result = await sendHostingEmail(data).catch(() => ({ ...uncertain, queued: true }));
+        if (controller.signal.aborted) return;
+        if (result.queued) {
+          setFeedback(result);
+          dialog.current?.close();
+          result = await waitForSend(id, controller.signal);
+          if (controller.signal.aborted) return;
+          router.refresh();
+        }
         setFeedback(result);
         if (result.status === "sent") {
+          if (draft) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete("recuperar");
+            window.history.replaceState(null, "", url);
+          }
           sendId.current = null;
           setSubject("");
           setMessage("");
           setTemplate("libre");
-        } else if (result.retryable) {
+        } else if (result.status === "failed") {
           sendId.current = null;
         }
       } catch {
-        setFeedback({ status: "pending", message: "El estado del envío está por confirmar. Revisa el historial antes de repetirlo." });
+        setFeedback(uncertain);
       } finally {
         dialog.current?.close();
       }
@@ -93,7 +144,12 @@ export default function HostingEmailComposer({
         ) : null}
       </div>
       <div className={styles.workspace}>
-        <form className={styles.composer} onSubmit={review} ref={form}>
+        <form className={styles.composer} onSubmit={review} ref={form} onChange={() => {
+          if (!sending && feedback) {
+            sendId.current = null;
+            setFeedback(null);
+          }
+        }}>
           <div className={styles.panelHeader}>
             <div>
               <h2>Redactar correo</h2>
@@ -101,18 +157,25 @@ export default function HostingEmailComposer({
             </div>
           </div>
 
-          <div className={styles.fields}>
+          <fieldset className={styles.fields} disabled={sending}>
             <div className={styles.pairedFields}>
               <label>
-                <span>Cliente <small>Opcional</small></span>
-                <select name="clientId" value={clientId} onChange={(event) => {
-                  const id = event.target.value;
-                  setClientId(id);
-                  setRecipient(clients.find((client) => client.id === id)?.email ?? "");
-                }}>
-                  <option value="">Sin vincular a una ficha</option>
-                  {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
-                </select>
+                <span>Cliente {!initialClient && <small>Opcional</small>}</span>
+                {initialClient ? (
+                  <>
+                    <input type="hidden" name="clientId" value={clientId} />
+                    <input value={initialClient.name} readOnly />
+                  </>
+                ) : (
+                  <select name="clientId" value={clientId} onChange={(event) => {
+                    const id = event.target.value;
+                    setClientId(id);
+                    setRecipient(clients.find((client) => client.id === id)?.email ?? "");
+                  }}>
+                    <option value="">Sin vincular a una ficha</option>
+                    {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+                  </select>
+                )}
               </label>
               <label>
                 <span>Para</span>
@@ -136,12 +199,14 @@ export default function HostingEmailComposer({
               <textarea aria-describedby="hosting-message-hint" aria-labelledby="hosting-message-label" maxLength={HOSTING_EMAIL_BODY_LIMIT} name="message" onChange={(event) => setMessage(event.target.value)} placeholder="Escribe el mensaje para el destinatario…" required rows={8} value={message} />
             </label>
             <small id="hosting-message-hint" className={hasUnfilledFields ? styles.incomplete : styles.fieldHint}>
-              {hasUnfilledFields ? "Reemplaza los campos entre corchetes para enviar." : "La firma de Hosting Vialoop se agrega automáticamente."}
+              {hasUnfilledFields ? "Completa los campos entre corchetes, incluidos los datos de acceso ocultos, para enviar." : "La firma de Hosting Vialoop se agrega automáticamente."}
             </small>
-          </div>
+          </fieldset>
 
           <div className={styles.formFooter}>
-            <button className={styles.primaryButton} disabled={hasUnfilledFields || sending} type="submit">Revisar envío</button>
+            <button className={styles.primaryButton} disabled={hasUnfilledFields || sending || feedback?.status === "pending"} type="submit">
+              {sending ? "Enviando…" : feedback?.status === "pending" ? "Envío por confirmar" : "Revisar envío"}
+            </button>
           </div>
         </form>
 

@@ -88,7 +88,7 @@ export async function saveTask(
     id
       ? prisma.activityLog.findFirst({
           where: { id, entityType: "ScheduledTask" },
-          select: { id: true, metadata: true },
+          select: { id: true, clientId: true, metadata: true },
         })
       : Promise.resolve(null),
   ]);
@@ -156,8 +156,10 @@ export async function saveTask(
       });
 
   revalidatePath("/");
-  revalidatePath("/planificacion");
-  revalidatePath("/seguimiento");
+  revalidatePath("/clientes");
+  if (existing?.clientId && existing.clientId !== linkedClient?.id) {
+    revalidatePath(`/clientes/${existing.clientId}`);
+  }
   if (linkedClient?.id) {
     revalidatePath(`/clientes/${linkedClient.id}`);
   }
@@ -345,8 +347,8 @@ export async function importTasks(
     );
 
     revalidatePath("/");
-    revalidatePath("/planificacion");
-    revalidatePath("/seguimiento");
+    revalidatePath("/clientes/[id]", "page");
+    revalidatePath("/clientes");
     return {
       ok: true,
       message: `${parsed.length} trabajo${parsed.length === 1 ? "" : "s"} importado${parsed.length === 1 ? "" : "s"} correctamente.`,
@@ -441,8 +443,7 @@ export async function setTaskStatus(
   }
 
   revalidatePath("/");
-  revalidatePath("/planificacion");
-  revalidatePath("/seguimiento");
+  revalidatePath("/clientes");
   if (existing.clientId) {
     revalidatePath(`/clientes/${existing.clientId}`);
   }
@@ -466,7 +467,7 @@ export async function deleteTask(id: string): Promise<TaskActionState> {
   if (deleted.count !== 1) return { ok: false, message: "El trabajo ya no existe." };
 
   revalidatePath("/");
-  revalidatePath("/planificacion");
-  revalidatePath("/seguimiento");
+  revalidatePath("/clientes");
+  revalidatePath("/clientes/[id]", "page");
   return { ok: true, message: "Trabajo eliminado correctamente.", deletedId: id };
 }

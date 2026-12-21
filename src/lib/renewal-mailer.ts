@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { createFlowPayment } from "@/lib/flow";
-import { sendEmail } from "@/lib/mail";
+import { connectionFailedBeforeSending, sendEmail } from "@/lib/mail";
+import { lockRenewal } from "@/lib/renewal-lifecycle";
+import { possibleManualPayment, serviceDay } from "@/lib/subscription-renewals";
 import { prisma } from "@/lib/prisma";
 import { buildVialoopEmailLayout } from "@/lib/vialoop-email";
 
@@ -16,18 +18,17 @@ type AutomaticEmailMode =
   | "test"
   | "live";
 
-type RenewalCandidate =
-  Prisma.RenewalGetPayload<{
-    include: {
-      client: true;
-      project: true;
-      notifications: {
-        select: {
-          type: true;
-        };
-      };
-    };
-  }>;
+const renewalInclude = {
+  client: { select: { status: true, businessName: true, mainContactName: true, email: true } },
+  project: { select: { domain: true, name: true, status: true } },
+  subscription: { select: {
+    clientId: true, status: true, renewsAt: true, startsAt: true,
+    endsAt: true, billingCycle: true, plan: { select: { name: true } },
+  } },
+  notifications: { select: { type: true, sentOn: true } },
+} satisfies Prisma.RenewalInclude;
+
+type RenewalCandidate = Prisma.RenewalGetPayload<{ include: typeof renewalInclude }>;
 
 type AutomaticPayment = {
   id: string;
@@ -155,49 +156,8 @@ function isValidEmail(
   );
 }
 
-function getChileDateKey(
-  date: Date,
-) {
-  return new Intl.DateTimeFormat(
-    "en-CA",
-    {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      timeZone:
-        "America/Santiago",
-    },
-  ).format(date);
-}
-
-function getDaysDifference(
-  dueDate: Date,
-  currentDate =
-    new Date(),
-) {
-  const due =
-    new Date(
-      `${getChileDateKey(
-        dueDate,
-      )}T00:00:00.000Z`,
-    ).getTime();
-
-  const current =
-    new Date(
-      `${getChileDateKey(
-        currentDate,
-      )}T00:00:00.000Z`,
-    ).getTime();
-
-  return Math.round(
-    (due - current) /
-      (
-        1000 *
-        60 *
-        60 *
-        24
-      ),
-  );
+function getDaysDifference(dueDate: Date, today: Date) {
+  return (Date.parse(serviceDay(dueDate)) - Date.parse(serviceDay(today))) / 86_400_000;
 }
 
 function formatDate(
@@ -406,31 +366,37 @@ function getSubject(
   return subjects[type];
 }
 
-function hasReminderAlreadyBeenSent(
-  renewal:
-    RenewalCandidate,
-  reminderType:
-    ReminderType,
-) {
-  return renewal
-    .notifications
-    .some(
-      ({
-        type,
-      }) =>
-        type ===
-        reminderType,
-    );
+function scheduledReminder(renewal: RenewalCandidate, today: Date): ReminderType | null {
+  if (renewal.client.status !== "ACTIVE" ||
+      renewal.project?.status === "FINISHED" ||
+      renewal.project?.status === "SUSPENDED" ||
+      !["UPCOMING", "NOTIFIED", "EXPIRED"].includes(renewal.status)) return null;
+
+  const days = getDaysDifference(renewal.dueDate, today);
+  if (days > 30) return null;
+  const subscription = renewal.subscription;
+  if (renewal.type === "SUBSCRIPTION" && !subscription) return null;
+  if (subscription) {
+    const due = serviceDay(renewal.dueDate);
+    if (subscription.clientId !== renewal.clientId ||
+        subscription.status !== "ACTIVE" ||
+        !subscription.renewsAt || serviceDay(subscription.renewsAt) !== due ||
+        due < serviceDay(subscription.startsAt) ||
+        (subscription.endsAt && (due > serviceDay(subscription.endsAt) ||
+          serviceDay(today) > serviceDay(subscription.endsAt)))) return null;
+    // Do not chase legacy or stale debt automatically.
+    if (days < 0 && (!renewal.notifiedAt || days < -2)) return null;
+    if (subscription.billingCycle === "MONTHLY") {
+      if (days > 7) return null;
+      return days > 0 ? "FIRST_NOTICE" : "FINAL_NOTICE";
+    }
+  }
+  return getReminderType(days);
 }
 
-function getSentOnDate(
-  date =
-    new Date(),
-) {
-  return new Date(
-    `${getChileDateKey(
-      date,
-    )}T12:00:00.000Z`,
+function alreadyNotified(renewal: RenewalCandidate, type: ReminderType, today: Date) {
+  return renewal.notifications.some((notice) =>
+    notice.type === type || notice.sentOn.toISOString().slice(0, 10) === serviceDay(today),
   );
 }
 
@@ -463,178 +429,117 @@ function normalizeFlowSubject(
       )}...`;
 }
 
-async function ensurePaymentForRenewal(
-  renewal:
-    RenewalCandidate,
-  daysUntilDueDate:
-    number,
-): Promise<AutomaticPayment> {
-  if (
-    renewal.amount === null
-  ) {
-    throw new Error(
-      "La renovación no tiene un monto registrado.",
-    );
-  }
+const preparing = "AUTOMATIC_RENEWAL_EMAIL_PREPARING";
+const sending = "AUTOMATIC_RENEWAL_EMAIL_SENDING";
+const failed = "AUTOMATIC_RENEWAL_EMAIL_FAILED";
 
-  const reference =
-    `renewal:${renewal.id}`;
-
-  const desiredStatus =
-    daysUntilDueDate < 0
-      ? "OVERDUE"
-      : "PENDING";
-
-  const existingPayment =
-    await prisma.payment
-      .findFirst({
-        where: {
-          clientId:
-            renewal.clientId,
-
-          reference,
-
-          status: {
-            in: [
-              "PENDING",
-              "OVERDUE",
-              "PAID",
-            ],
-          },
-        },
-
-        orderBy: {
-          createdAt:
-            "desc",
-        },
-
-        include: {
-          flowOrders: {
-            orderBy: {
-              createdAt:
-                "desc",
-            },
-          },
-        },
-      });
-
-  if (
-    !existingPayment
-  ) {
-    return prisma.payment
-      .create({
-        data: {
-          clientId:
-            renewal.clientId,
-
-          subscriptionId:
-            renewal.subscriptionId,
-
-          description:
-            renewal.description,
-
-          amount:
-            renewal.amount,
-
-          dueDate:
-            renewal.dueDate,
-
-          status:
-            desiredStatus,
-
-          reference,
-
-          notes: [
-            `Cobro creado automáticamente para la renovación ${renewal.id}.`,
-
-            renewal.project
-              ?.domain
-              ? `Dominio: ${renewal.project.domain}.`
-              : null,
-          ]
-            .filter(Boolean)
-            .join("\n"),
-        },
-
-        include: {
-          flowOrders:
-            true,
-        },
-      });
-  }
-
-  if (
-    existingPayment
-      .status === "PAID"
-  ) {
-    return existingPayment;
-  }
-
-  const hasOpenFlowLink =
-    existingPayment
-      .flowOrders
-      .some(
-        ({
-          status,
-          paymentUrl,
-        }) =>
-          status ===
-            "PENDING" &&
-          Boolean(
-            paymentUrl,
-          ),
-      );
-
-  const amountChanged =
-    Math.round(
-      Number(
-        existingPayment
-          .amount,
-      ),
-    ) !==
-    Math.round(
-      Number(
-        renewal.amount,
-      ),
-    );
-
-  return prisma.payment
-    .update({
-      where: {
-        id:
-          existingPayment.id,
-      },
-
-      data: {
-        description:
-          renewal.description,
-
-        dueDate:
-          renewal.dueDate,
-
-        status:
-          desiredStatus,
-
-        ...(
-          !hasOpenFlowLink &&
-          amountChanged
-            ? {
-                amount:
-                  renewal.amount,
-              }
-            : {}
-        ),
-      },
-
-      include: {
-        flowOrders: {
-          orderBy: {
-            createdAt:
-              "desc",
-          },
-        },
-      },
+// Claim a reminder and prepare its charge together. No SMTP or Flow request
+// runs inside the transaction. A lost SMTP response must not trigger a resend.
+async function prepareReminder(
+  renewal: RenewalCandidate,
+  reminderType: ReminderType,
+  today: Date,
+  recipient: string,
+  subject: string,
+  attemptId: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    await lockRenewal(tx, renewal.id);
+    const current = await tx.renewal.findUnique({
+      where: { id: renewal.id },
+      include: renewalInclude,
     });
+    if (!current || !current.amount || current.updatedAt.getTime() !== renewal.updatedAt.getTime() ||
+        current.client.email?.trim() !== recipient ||
+        scheduledReminder(current, today) !== reminderType ||
+        alreadyNotified(current, reminderType, today)) return null;
+
+    const claim = await tx.activityLog.findUnique({
+      where: { id: attemptId },
+      select: { action: true, createdAt: true },
+    });
+    const stale = claim?.action === preparing && claim.createdAt.getTime() < Date.now() - 120_000;
+    if (claim && claim.action !== failed && !stale) return null;
+
+    const reference = `renewal:${renewal.id}`;
+    const payments = await tx.payment.findMany({
+      where: {
+        clientId: renewal.clientId,
+        reference,
+        OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
+      },
+      include: { flowOrders: { orderBy: { createdAt: "desc" } } },
+    });
+    if (payments.some((row) => ["PAID", "REFUNDED"].includes(row.status) ||
+        row.flowOrders.some((order) => order.status === "PAID"))) return null;
+    const open = payments.filter((row) => row.status !== "CANCELLED");
+    if (open.length > 1 || (payments.length && !open.length)) return null;
+    if ((current.subscription || current.type === "HOSTING") && await possibleManualPayment(tx, current)) return null;
+
+    const existing = open[0];
+    if (existing && Number(existing.amount) !== Number(current.amount) &&
+        existing.flowOrders.some((order) => order.status === "PENDING")) return null;
+    const data = {
+      subscriptionId: current.subscriptionId,
+      description: current.description,
+      dueDate: current.dueDate,
+      amount: current.amount,
+      status: getDaysDifference(current.dueDate, today) < 0 ? "OVERDUE" : "PENDING",
+    } as const;
+    const payment = existing
+      ? await tx.payment.update({
+          where: { id: existing.id, status: { in: ["PENDING", "OVERDUE"] } },
+          data, include: { flowOrders: { orderBy: { createdAt: "desc" } } },
+        })
+      : await tx.payment.create({
+          data: { ...data, clientId: current.clientId, reference, notes: "Cobro automático por renovación." },
+          include: { flowOrders: true },
+        });
+
+    const attempt = {
+      action: preparing,
+      description: subject,
+      createdAt: new Date(),
+      metadata: { recipient, subject, reminderType, paymentId: payment.id },
+    };
+    await tx.activityLog.upsert({
+      where: { id: attemptId },
+      create: {
+        ...attempt, id: attemptId, clientId: current.clientId, projectId: current.projectId,
+        entityType: "Renewal", entityId: current.id,
+      },
+      update: attempt,
+    });
+    return payment;
+  });
+}
+
+async function readyToSend(renewal: RenewalCandidate, paymentId: string, attemptId: string, reminderType: ReminderType) {
+  return prisma.$transaction(async (tx) => {
+    await lockRenewal(tx, renewal.id);
+    const current = await tx.renewal.findUnique({ where: { id: renewal.id }, include: renewalInclude });
+    const today = new Date();
+    if (!current || current.updatedAt.getTime() !== renewal.updatedAt.getTime() ||
+        current.client.email !== renewal.client.email ||
+        scheduledReminder(current, today) !== reminderType ||
+        alreadyNotified(current, reminderType, today) ||
+        ((current.subscription || current.type === "HOSTING") && await possibleManualPayment(tx, current))) return false;
+
+    const payment = await tx.payment.findFirst({
+      where: {
+        id: paymentId, clientId: current.clientId, reference: `renewal:${current.id}`,
+        amount: current.amount ?? 0, status: { in: ["PENDING", "OVERDUE"] },
+        flowOrders: { none: { status: "PAID" } },
+      },
+      select: { id: true },
+    });
+    if (!payment) return false;
+    const moved = await tx.activityLog.updateMany({
+      where: { id: attemptId, action: preparing },
+      data: { action: sending },
+    });
+    return moved.count === 1;
+  });
 }
 
 async function ensureFlowOrderForPayment(
@@ -758,6 +663,7 @@ async function ensureFlowOrderForPayment(
   const flowResult =
     await createFlowPayment({
       commerceOrder,
+      signal: AbortSignal.timeout(7_000),
 
       subject,
 
@@ -968,7 +874,7 @@ function buildEmailText(
         : []
     ),
 
-    "También puedes realizar una transferencia a:",
+    "Datos para transferencia bancaria",
 
     "",
 
@@ -1110,598 +1016,190 @@ function buildEmailHtml(
       "Vialoop Studio SpA · vialoop.cl<br />Control de hosting, dominios y servicios recurrentes.",
   });
 }
-export async function processAutomaticRenewalEmails():
-  Promise<AutomaticRenewalResult> {
-  const mode =
-    getAutomaticEmailMode();
+function safelyRetryable(error: unknown) {
+  if (connectionFailedBeforeSending(error)) return true;
+  const smtp = error as { code?: string; responseCode?: number } | null;
+  const response = smtp?.responseCode ?? 0;
+  return (response >= 400 && response < 600) ||
+    ["EAUTH", "EDNS", "EENVELOPE", "ETLS"].includes(smtp?.code ?? "");
+}
 
-  const result:
-    AutomaticRenewalResult = {
-      mode,
-      reviewed: 0,
-      eligible: 0,
-      sent: 0,
-      skipped: 0,
-      errors: 0,
-      details: [],
-    };
-
-  if (
-    mode === "off"
-  ) {
+export async function processAutomaticRenewalEmails(
+  deadline = Date.now() + 52_000,
+): Promise<AutomaticRenewalResult> {
+  const mode = getAutomaticEmailMode();
+  const result: AutomaticRenewalResult = {
+    mode, reviewed: 0, eligible: 0, sent: 0, skipped: 0, errors: 0, details: [],
+  };
+  if (mode === "off") {
     result.details.push({
-      renewalId:
-        "system",
-
-      client:
-        "Sistema",
-
-      recipient:
-        null,
-
-      reminderType:
-        null,
-
-      status:
-        "skipped",
-
-      message:
-        "La automatización se encuentra desactivada.",
+      renewalId: "system", client: "Sistema", recipient: null, reminderType: null,
+      status: "skipped", message: "La automatización se encuentra desactivada.",
     });
-
     return result;
   }
 
-  const testRecipient =
-    mode === "test"
-      ? getRequiredTestRecipient()
-      : null;
-
-  if (
-    testRecipient &&
-    !isValidEmail(
-      testRecipient,
-    )
-  ) {
-    throw new Error(
-      "AUTO_RENEWAL_TEST_RECIPIENT no contiene un correo válido.",
-    );
+  const testRecipient = mode === "test" ? getRequiredTestRecipient() : null;
+  if (testRecipient && !isValidEmail(testRecipient)) {
+    throw new Error("AUTO_RENEWAL_TEST_RECIPIENT no contiene un correo válido.");
   }
 
-  const renewals:
-    RenewalCandidate[] =
-    await prisma.renewal
-      .findMany({
-        where: {
-          status: {
-            in: [
-              "UPCOMING",
-              "NOTIFIED",
-              "EXPIRED",
-            ],
-          },
-        },
+  const today = new Date();
+  const renewals = await prisma.renewal.findMany({
+    where: {
+      status: { in: ["UPCOMING", "NOTIFIED", "EXPIRED"] },
+      dueDate: { lt: new Date(today.getTime() + 32 * 86_400_000) },
+      client: { status: "ACTIVE" },
+    },
+    include: renewalInclude,
+  });
+  // Give today's invoices and upcoming renewals priority over old debt.
+  const start = Date.parse(serviceDay(today));
+  renewals.sort((left, right) => {
+    const leftPast = left.dueDate.getTime() < start;
+    const rightPast = right.dueDate.getTime() < start;
+    if (leftPast !== rightPast) return leftPast ? 1 : -1;
+    return (left.dueDate.getTime() - right.dueDate.getTime()) * (leftPast ? -1 : 1);
+  });
+  result.reviewed = renewals.length;
+  const maximumEmails = getMaximumEmails();
+  let attempts = 0;
 
-        orderBy: {
-          dueDate:
-            "asc",
-        },
-
-        include: {
-          client:
-            true,
-
-          project:
-            true,
-
-          notifications: {
-            select: {
-              type:
-                true,
-            },
-          },
-        },
-      });
-
-  result.reviewed =
-    renewals.length;
-
-  const maximumEmails =
-    getMaximumEmails();
-
-  let processedEmails =
-    0;
-
-  for (
-    const renewal
-    of renewals
-  ) {
-    const daysUntilDueDate =
-      getDaysDifference(
-        renewal.dueDate,
-      );
-
-    if (
-      daysUntilDueDate > 30
-    ) {
-      continue;
-    }
+  for (const renewal of renewals) {
+    const reminderType = scheduledReminder(renewal, today);
+    if (!reminderType) continue;
 
     result.eligible += 1;
-
-    const reminderType =
-      getReminderType(
-        daysUntilDueDate,
-      );
-
-    const realRecipient =
-      renewal.client.email
-        ?.trim() ??
-      "";
-
-    const skip = (
-      message: string,
-    ) => {
+    const realRecipient = renewal.client.email?.trim() ?? "";
+    const recipient = testRecipient ?? realRecipient;
+    const detail = {
+      renewalId: renewal.id, client: renewal.client.businessName, recipient, reminderType,
+    };
+    const skip = (message: string) => {
       result.skipped += 1;
-
-      result.details.push({
-        renewalId:
-          renewal.id,
-
-        client:
-          renewal.client
-            .businessName,
-
-        recipient:
-          realRecipient ||
-          null,
-
-        reminderType,
-
-        status:
-          "skipped",
-
-        message,
-      });
+      result.details.push({ ...detail, status: "skipped", message });
     };
 
-    if (
-      hasReminderAlreadyBeenSent(
-        renewal,
-        reminderType,
-      )
-    ) {
-      skip(
-        `${getReminderLabel(
-          reminderType,
-        )} ya registrado anteriormente.`,
-      );
-
+    if (alreadyNotified(renewal, reminderType, today)) {
+      skip("Aviso ya registrado.");
+      continue;
+    }
+    if (!isValidEmail(realRecipient) || !renewal.amount || Number(renewal.amount) <= 0) {
+      skip("Falta un correo o monto válido.");
+      continue;
+    }
+    if (attempts >= maximumEmails || deadline - Date.now() < 14_000) {
+      skip("Se alcanzó el límite de esta ejecución.");
       continue;
     }
 
-    if (
-      processedEmails >=
-      maximumEmails
-    ) {
-      skip(
-        "Se alcanzó el límite máximo de correos de esta ejecución.",
-      );
-
-      continue;
-    }
-
-    if (
-      !isValidEmail(
-        realRecipient,
-      )
-    ) {
-      skip(
-        "El cliente no tiene un correo válido registrado.",
-      );
-
-      continue;
-    }
-
-    if (
-      renewal.amount === null
-    ) {
-      skip(
-        "La renovación no tiene un monto registrado.",
-      );
-
-      continue;
-    }
-
-    const domain =
-      renewal.project
-        ?.domain ??
-      renewal.project
-        ?.name ??
-      "Servicio Vialoop";
-
-    const serviceName =
-      getRenewalTypeLabel(
-        renewal.type,
-      );
-
-    const originalSubject =
-      getSubject(
-        reminderType,
-        serviceName,
-        domain,
-      );
+    const domain = renewal.project?.domain || renewal.project?.name || renewal.client.businessName;
+    const serviceName = renewal.subscription?.plan.name ?? getRenewalTypeLabel(renewal.type);
+    const title = getSubject(reminderType, serviceName, domain);
+    const subject = mode === "test" ? `[PRUEBA AUTOMÁTICA] ${title}` : title;
+    const attemptId = `automatic-renewal:${renewal.id}:${reminderType}`;
+    let paymentId: string | null = null;
+    let paymentUrl: string | null = null;
+    let flowOrder: number | null = null;
+    let startedSending = false;
+    let accepted = false;
 
     try {
-      let paymentUrl:
-        | string
-        | null = null;
-
-      let amount:
-        unknown =
-        renewal.amount;
-
-      let paymentId:
-        | string
-        | null = null;
-
-      let flowOrderNumber:
-        | number
-        | null = null;
-
-      if (
-        mode === "live"
-      ) {
-        const payment =
-          await ensurePaymentForRenewal(
-            renewal,
-            daysUntilDueDate,
-          );
-
-        if (
-          payment.status ===
-          "PAID"
-        ) {
-          skip(
-            "El cobro asociado ya se encuentra pagado.",
-          );
-
+      if (mode === "live") {
+        const payment = await prepareReminder(renewal, reminderType, today, recipient, subject, attemptId);
+        if (!payment) {
+          skip("Aviso reservado, cobro conciliado o pago por revisar.");
           continue;
         }
-
-        const flowOrder =
-          await ensureFlowOrderForPayment(
-            payment,
-            renewal,
-          );
-
-        if (
-          flowOrder.state ===
-          "paid"
-        ) {
-          skip(
-            "La orden Flow asociada ya aparece pagada.",
-          );
-
+        paymentId = payment.id;
+        try {
+          const order = await ensureFlowOrderForPayment(payment, renewal);
+          if (order.state === "paid") {
+            skip("La orden Flow ya se pagó.");
+            continue;
+          }
+          paymentUrl = order.paymentUrl;
+          flowOrder = order.flowOrder;
+        } catch {
+          // A transfer remains available when Flow cannot create a checkout.
+          console.warn("Renovación con transferencia, sin enlace Flow", { renewalId: renewal.id });
+        }
+        if (!(await readyToSend(renewal, payment.id, attemptId, reminderType))) {
+          skip("El cobro cambió antes del envío.");
           continue;
         }
-
-        paymentUrl =
-          flowOrder.paymentUrl;
-
-        amount =
-          payment.amount;
-
-        paymentId =
-          payment.id;
-
-        flowOrderNumber =
-          flowOrder.flowOrder;
       }
 
-      const subject =
-        mode === "test"
-          ? `[PRUEBA AUTOMÁTICA] ${originalSubject}`
-          : originalSubject;
-
-      const text =
-        buildEmailText(
-          renewal,
-          reminderType,
-          domain,
-          amount,
-          paymentUrl,
-          mode === "test",
-          realRecipient,
-        );
-
-      const html =
-        buildEmailHtml(
-          renewal,
-          reminderType,
-          domain,
-          amount,
-          paymentUrl,
-          mode === "test",
-          realRecipient,
-        );
-
-      const recipient =
-        mode === "test"
-          ? testRecipient!
-          : realRecipient;
-
-      const mailResult =
-        await sendEmail({
-          to:
-            recipient,
-
-          subject,
-
-          text,
-
-          html,
-        });
-
-      processedEmails += 1;
-
+      const text = buildEmailText(renewal, reminderType, domain, renewal.amount, paymentUrl, mode === "test", realRecipient);
+      const html = buildEmailHtml(renewal, reminderType, domain, renewal.amount, paymentUrl, mode === "test", realRecipient);
+      attempts += 1;
+      const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      startedSending = true;
+      const mail = await sendEmail({ to: recipient, subject, text, html, signal });
+      if (!mail.accepted.length) throw new Error("El destinatario no fue aceptado.");
+      accepted = true;
       result.sent += 1;
 
-      if (
-        mode === "test"
-      ) {
-        await prisma.activityLog
-          .create({
-            data: {
-              clientId:
-                renewal.clientId,
-
-              projectId:
-                renewal.projectId,
-
-              action:
-                "AUTOMATIC_RENEWAL_EMAIL_TEST",
-
-              entityType:
-                "Renewal",
-
-              entityId:
-                renewal.id,
-
-              description:
-                `Prueba automática enviada a ${recipient}. El destinatario real habría sido ${realRecipient}.`,
-
-              metadata: {
-                mode,
-
-                realRecipient,
-
-                testRecipient:
-                  recipient,
-
-                reminderType,
-
-                subject,
-
-                smtpMessageId:
-                  mailResult.messageId,
-              },
-            },
-          });
-
-        result.details.push({
-          renewalId:
-            renewal.id,
-
-          client:
-            renewal.client
-              .businessName,
-
-          recipient,
-
-          reminderType,
-
-          status:
-            "test-sent",
-
-          message:
-            "Prueba enviada. El cliente real no recibió el correo.",
+      if (mode === "test") {
+        await prisma.activityLog.create({
+          data: {
+            clientId: renewal.clientId, projectId: renewal.projectId,
+            action: "AUTOMATIC_RENEWAL_EMAIL_TEST", entityType: "Renewal", entityId: renewal.id,
+            description: "Prueba de aviso de renovación.",
+            metadata: { mode, realRecipient, testRecipient: recipient, reminderType, subject, smtpMessageId: mail.messageId },
+          },
         });
-
+        result.details.push({ ...detail, status: "test-sent", message: "Prueba enviada al correo de prueba." });
         continue;
       }
 
-      const sentAt =
-        new Date();
-
-      const sentOn =
-        getSentOnDate(
-          sentAt,
-        );
-
-      await prisma.$transaction(
-        async (
-          transaction,
-        ) => {
-          await transaction
-            .renewalNotification
-            .create({
-              data: {
-                renewalId:
-                  renewal.id,
-
-                type:
-                  reminderType,
-
-                recipient:
-                  realRecipient,
-
-                subject:
-                  originalSubject,
-
-                body:
-                  text,
-
-                sentOn,
-
-                sentAt,
-              },
-            });
-
-          await transaction
-            .renewal
-            .update({
-              where: {
-                id:
-                  renewal.id,
-              },
-
-              data: {
-                status:
-                  "NOTIFIED",
-
-                notifiedAt:
-                  sentAt,
-
-                notes:
-                  appendNote(
-                    renewal.notes,
-                    [
-                      `${getReminderLabel(
-                        reminderType,
-                      )} automático enviado el ${formatDate(
-                        sentAt,
-                      )}.`,
-
-                      `Destinatario: ${realRecipient}.`,
-
-                      paymentId
-                        ? `Cobro: ${paymentId}.`
-                        : null,
-
-                      flowOrderNumber
-                        ? `Orden Flow: ${flowOrderNumber}.`
-                        : null,
-
-                      `SMTP ID: ${mailResult.messageId}.`,
-                    ]
-                      .filter(Boolean)
-                      .join("\n"),
-                  ),
-              },
-            });
-
-          await transaction
-            .activityLog
-            .create({
-              data: {
-                clientId:
-                  renewal.clientId,
-
-                projectId:
-                  renewal.projectId,
-
-                action:
-                  "AUTOMATIC_RENEWAL_EMAIL_SENT",
-
-                entityType:
-                  "Renewal",
-
-                entityId:
-                  renewal.id,
-
-                description:
-                  `${getReminderLabel(
-                    reminderType,
-                  )} automático enviado a ${realRecipient}.`,
-
-                metadata: {
-                  mode,
-
-                  recipient:
-                    realRecipient,
-
-                  reminderType,
-
-                  subject:
-                    originalSubject,
-
-                  paymentId,
-
-                  flowOrder:
-                    flowOrderNumber,
-
-                  paymentUrl,
-
-                  smtpMessageId:
-                    mailResult.messageId,
-
-                  accepted:
-                    mailResult.accepted,
-
-                  rejected:
-                    mailResult.rejected,
-
-                  smtpResponse:
-                    mailResult.response,
-                },
-              },
-            });
-        },
-      );
-
+      const sentAt = new Date();
+      await prisma.$transaction(async (tx) => {
+        await tx.renewalNotification.create({
+          data: {
+            renewalId: renewal.id, type: reminderType, recipient, subject, body: text,
+            sentOn: new Date(serviceDay(sentAt)), sentAt,
+          },
+        });
+        // Settlement can occur while SMTP is in progress. Never reopen a paid renewal.
+        await tx.renewal.updateMany({
+          where: { id: renewal.id, updatedAt: renewal.updatedAt, status: { in: ["UPCOMING", "NOTIFIED", "EXPIRED"] } },
+          data: {
+            status: "NOTIFIED", notifiedAt: sentAt,
+            notes: appendNote(renewal.notes, `${getReminderLabel(reminderType)} automático enviado el ${formatDate(sentAt)}.`),
+          },
+        });
+        await tx.activityLog.update({
+          where: { id: attemptId },
+          data: {
+            action: "AUTOMATIC_RENEWAL_EMAIL_SENT",
+            description: `${getReminderLabel(reminderType)} automático enviado a ${recipient}.`,
+            metadata: {
+              mode, recipient, reminderType, subject, paymentId, flowOrder, paymentUrl, smtpMessageId: mail.messageId,
+              accepted: mail.accepted, rejected: mail.rejected,
+            },
+          },
+        });
+      });
       result.details.push({
-        renewalId:
-          renewal.id,
-
-        client:
-          renewal.client
-            .businessName,
-
-        recipient:
-          realRecipient,
-
-        reminderType,
-
-        status:
-          "sent",
-
-        message:
-          "Cobro y enlace Flow preparados; correo automático enviado y registrado correctamente.",
+        ...detail, status: "sent",
+        message: paymentUrl ? "Aviso enviado con enlace Flow y transferencia." : "Aviso enviado con transferencia.",
       });
     } catch (error) {
       result.errors += 1;
-
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Error desconocido durante el proceso automático.";
-
-      console.error(
-        `Error en renovación automática ${renewal.id}:`,
-        error,
-      );
-
+      const retryable = !startedSending || (!accepted && safelyRetryable(error));
+      if (paymentId && retryable) {
+        await prisma.activityLog.updateMany({
+          where: { id: attemptId, action: { in: [preparing, sending] } },
+          data: { action: failed },
+        });
+      }
+      console.error("Error en aviso automático", { renewalId: renewal.id, retryable, accepted });
       result.details.push({
-        renewalId:
-          renewal.id,
-
-        client:
-          renewal.client
-            .businessName,
-
-        recipient:
-          realRecipient,
-
-        reminderType,
-
-        status:
-          "error",
-
-        message,
+        ...detail, status: "error",
+        message: retryable ? "No se completó el envío." : "Envío pendiente de verificación.",
       });
     }
   }
-
   return result;
 }

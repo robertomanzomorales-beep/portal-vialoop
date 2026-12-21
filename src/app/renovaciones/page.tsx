@@ -13,6 +13,7 @@ type RenewalsPageProps = {
   searchParams: Promise<{
     filtro?: string;
     resultado?: string;
+    renovacion?: string;
   }>;
 };
 
@@ -37,17 +38,7 @@ type ReminderType =
   | "MANUAL";
 
 function getStartOfDay() {
-  const date =
-    new Date();
-
-  date.setHours(
-    0,
-    0,
-    0,
-    0,
-  );
-
-  return date;
+  return new Date(`${getChileDateKey()}T00:00:00.000Z`);
 }
 
 function getChileDateKey(
@@ -237,14 +228,8 @@ function getDaysDifference(
   dueDate: Date,
   today: Date,
 ) {
-  const difference =
-    dueDate.getTime() -
-    today.getTime();
-
-  return Math.ceil(
-    difference /
-      (1000 * 60 * 60 * 24),
-  );
+  const dueDay = Date.parse(getChileDateKey(dueDate));
+  return Math.round((dueDay - today.getTime()) / 86_400_000);
 }
 
 function getDaysLabel(
@@ -382,6 +367,7 @@ function isRenewalVisibleByFilter(
   renewal: {
     dueDate: Date;
     status: string;
+    hasPaidPayment: boolean;
     notifications: unknown[];
     client: { status: string };
     project: { status: string } | null;
@@ -467,13 +453,8 @@ function isRenewalVisibleByFilter(
     );
   }
 
-  if (
-    filter === "pagadas"
-  ) {
-    return (
-      renewal.status ===
-      "PAID"
-    );
+  if (filter === "pagadas") {
+    return renewal.status === "PAID" || renewal.hasPaidPayment;
   }
 
   if (
@@ -603,38 +584,24 @@ export default async function RenewalsPage({
 
     prisma.payment.findMany({
       where: {
-        reference: {
-          startsWith:
-            "renewal:",
-        },
+        reference: { startsWith: "renewal:" },
+        status: { in: ["PENDING", "OVERDUE", "PAID"] },
+        OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
       },
-
-      select: {
-        reference: true,
-        status: true,
-      },
+      select: { id: true, reference: true, status: true },
+      orderBy: { updatedAt: "desc" },
     }),
   ]);
 
-  const paymentsByReference = new Map<
-    string | null,
-    string
-  >();
-
+  const paymentsByReference = new Map<string, (typeof generatedPayments)[number]>();
   for (const payment of generatedPayments) {
-    const current = paymentsByReference.get(
-      payment.reference,
-    );
-
-    if (
-      !current ||
-      payment.status === "PAID"
-    ) {
-      paymentsByReference.set(
-        payment.reference,
-        payment.status,
-      );
+    if (!payment.reference) continue;
+    if (!paymentsByReference.has(payment.reference) || payment.status === "PAID") {
+      paymentsByReference.set(payment.reference, payment);
     }
+  }
+  function hasPaidPayment(id: string) {
+    return paymentsByReference.get(`renewal:${id}`)?.status === "PAID";
   }
 
   const operationalRenewals = renewals.filter(
@@ -653,15 +620,16 @@ export default async function RenewalsPage({
         renewal.dueDate > thirtyDays,
     ).length;
 
-  const filteredRenewals =
-    renewals.filter(
-      (renewal) =>
-        isRenewalVisibleByFilter(
-          renewal,
+  const selectedId = resolvedSearchParams.renovacion;
+  const filteredRenewals = renewals.filter(renewal =>
+    selectedId
+      ? selectedId === renewal.id
+      : isRenewalVisibleByFilter(
+          { ...renewal, hasPaidPayment: hasPaidPayment(renewal.id) },
           activeFilter,
           today,
         ),
-    );
+  );
 
   const expiredCount =
     operationalRenewals.filter(
@@ -728,12 +696,9 @@ export default async function RenewalsPage({
         "NOTIFIED",
     ).length;
 
-  const paidCount =
-    renewals.filter(
-      (renewal) =>
-        renewal.status ===
-        "PAID",
-    ).length;
+  const paidCount = renewals.filter(
+    renewal => renewal.status === "PAID" || hasPaidPayment(renewal.id),
+  ).length;
 
   const renewedCount =
     renewals.filter(
@@ -950,6 +915,34 @@ export default async function RenewalsPage({
         </div>
       </header>
 
+      {selectedId && (
+        <div className={styles.noticeMessage}>
+          Mostrando la renovación seleccionada. <Link href="/renovaciones">Ver todas las pendientes</Link>
+        </div>
+      )}
+
+      {resolvedSearchParams.resultado === "pago-vinculado" && (
+        <div className={styles.successMessage}>Pago del ciclo cerrado registrado en Ventas.</div>
+      )}
+
+      {resolvedSearchParams.resultado === "pago-invalido" && (
+        <div className={styles.noticeMessage}>
+          No se pudo registrar el pago. Revisa el monto y el vínculo con la venta.
+        </div>
+      )}
+
+      {resolvedSearchParams.resultado === "pago-encolado" && (
+        <div className={styles.noticeMessage}>
+          Pago registrado. El envío de la confirmación se reintentará automáticamente.
+        </div>
+      )}
+
+      {resolvedSearchParams.resultado === "pago-por-verificar" && (
+        <div className={styles.noticeMessage}>
+          Pago registrado. El envío de la confirmación está pendiente de verificación.
+        </div>
+      )}
+
       {resolvedSearchParams.resultado ===
         "enviada" && (
         <div
@@ -971,11 +964,7 @@ export default async function RenewalsPage({
             styles.noticeMessage
           }
         >
-          No fue posible enviar el
-          correo. El aviso no fue
-          registrado como enviado.
-          Revisa la contraseña y la
-          configuración SMTP.
+          El servidor no confirmó el envío. Consulta el historial del cliente antes de repetir el aviso.
         </div>
       )}
 
@@ -1004,24 +993,21 @@ export default async function RenewalsPage({
       {(resolvedSearchParams.resultado === "renovada-confirmada" ||
         resolvedSearchParams.resultado === "pagada-confirmada") && (
         <div className={styles.successMessage}>
-          El pago y la renovación quedaron registrados. La confirmación editable
-          fue enviada al cliente y guardada en el historial.
+          Pago registrado. El servidor aceptó la confirmación y quedó guardada en el historial.
         </div>
       )}
 
       {(resolvedSearchParams.resultado === "renovada-correo-error" ||
         resolvedSearchParams.resultado === "pagada-correo-error") && (
         <div className={styles.noticeMessage}>
-          La renovación quedó correctamente registrada, pero el correo de
-          confirmación no pudo enviarse. El error quedó guardado para reintento.
+          Pago registrado. El envío de la confirmación falló y quedó registrado en el historial.
         </div>
       )}
 
       {resolvedSearchParams.resultado ===
         "ya-cerrada" && (
         <div className={styles.noticeMessage}>
-          Esta renovación ya estaba cerrada; no se creó
-          un registro duplicado.
+          Esta renovación ya estaba cerrada.
         </div>
       )}
 
@@ -1221,41 +1207,13 @@ export default async function RenewalsPage({
             >
               <thead>
                 <tr>
-                  <th>
-                    Cliente
-                  </th>
-
-                  <th>
-                    Servicio
-                  </th>
-
-                  <th>
-                    Dominio / proyecto
-                  </th>
-
-                  <th>
-                    Vencimiento
-                  </th>
-
-                  <th>
-                    Plazo
-                  </th>
-
-                  <th>
-                    Seguimiento
-                  </th>
-
-                  <th>
-                    Monto
-                  </th>
-
-                  <th>
-                    Estado
-                  </th>
-
-                  <th
-                    aria-label="Acciones"
-                  />
+                  <th>Cliente</th>
+                  <th>Servicio</th>
+                  <th>Vencimiento</th>
+                  <th>Avisos</th>
+                  <th>Monto</th>
+                  <th>Estado</th>
+                  <th aria-label="Acciones" />
                 </tr>
               </thead>
 
@@ -1298,23 +1256,20 @@ export default async function RenewalsPage({
                     const paymentReference =
                       `renewal:${renewal.id}`;
 
-                    const paymentStatus =
-                      paymentsByReference.get(
-                        paymentReference,
-                      );
+                    const payment = paymentsByReference.get(paymentReference);
+                    const paymentStatus = payment?.status;
 
                     const canGeneratePayment =
                       operational &&
-                      renewal.amount !==
-                        null &&
+                      Number(renewal.amount) > 0 &&
                       open &&
                       !paymentStatus;
 
                     const canNotify =
                       operational && open;
 
-                    const canComplete =
-                      operational && open;
+                    const canComplete = operational && open;
+                    const missingPayment = ["PAID", "RENEWED"].includes(renewal.status) && paymentStatus !== "PAID";
 
                     const generatePaymentWithId =
                       generatePaymentFromRenewal.bind(
@@ -1434,7 +1389,7 @@ export default async function RenewalsPage({
                         }
                         id={`renewal-${renewal.id}`}
                       >
-                        <td>
+                        <td data-label="Cliente">
                           <Link
                             className={
                               styles.clientLink
@@ -1465,7 +1420,7 @@ export default async function RenewalsPage({
                           </Link>
                         </td>
 
-                        <td>
+                        <td data-label="Servicio">
                           <strong
                             className={
                               styles.serviceName
@@ -1483,38 +1438,15 @@ export default async function RenewalsPage({
                               renewal.description
                             }
                           </span>
-                        </td>
-
-                        <td>
-                          <strong
-                            className={
-                              styles.domain
-                            }
-                          >
-                            {domain}
-                          </strong>
-
-                          <span
-                            className={
-                              styles.secondaryText
-                            }
-                          >
-                            {renewal.project
-                              ?.hostingCapacity ??
-                              renewal.subscription
-                                ?.plan
-                                .name ??
-                              "Sin capacidad o plan"}
-                          </span>
-                        </td>
-
-                        <td>
-                          {formatDate(
-                            renewal.dueDate,
+                          {renewal.project && (
+                            <span className={styles.secondaryText}>
+                              {[domain, renewal.project.hostingCapacity].filter(Boolean).join(" · ")}
+                            </span>
                           )}
                         </td>
 
-                        <td>
+                        <td data-label="Vencimiento">
+                          <strong className={styles.domain}>{formatDate(renewal.dueDate)}</strong>
                           <span
                             className={`${
                               styles.deadline
@@ -1526,7 +1458,7 @@ export default async function RenewalsPage({
                           </span>
                         </td>
 
-                        <td>
+                        <td data-label="Avisos">
                           <span
                             className={`${
                               styles.reminder
@@ -1567,7 +1499,7 @@ export default async function RenewalsPage({
                           </div>
                         </td>
 
-                        <td>
+                        <td data-label="Monto">
                           <strong
                             className={
                               styles.price
@@ -1579,7 +1511,7 @@ export default async function RenewalsPage({
                           </strong>
                         </td>
 
-                        <td>
+                        <td data-label="Estado">
                           <span
                             className={`${
                               styles.status
@@ -1597,9 +1529,9 @@ export default async function RenewalsPage({
                               ] ?? ""
                             }`}
                           >
-                            {getRenewalStatusLabel(
-                              renewal.status,
-                            )}
+                            {renewal.status === "RENEWED" && paymentStatus === "PAID"
+                              ? "Pagada y renovada"
+                              : getRenewalStatusLabel(renewal.status)}
                           </span>
                         </td>
 
@@ -1609,8 +1541,10 @@ export default async function RenewalsPage({
                               styles.actions
                             }
                           >
-                            {canComplete && (
+                            {(canComplete || missingPayment) && (
                               <RenewalCompletionForm
+                                recordOnly={missingPayment}
+                                amountCLP={Number(renewal.amount)}
                                 amount={formatCurrency(
                                   renewal.amount,
                                 )}
@@ -1709,14 +1643,12 @@ export default async function RenewalsPage({
                                   Generar cobro
                                 </button>
                               </form>
-                            ) : paymentStatus ? (
+                            ) : payment ? (
                               <Link
-                                className={
-                                  styles.viewButton
-                                }
-                                href="/pagos"
+                                className={styles.viewButton}
+                                href={`/pagos?filtro=todos#pago-${payment.id}`}
                               >
-                                Ver cobro
+                                {payment.status === "PAID" ? "Ver pago" : "Ver cobro"}
                               </Link>
                             ) : canComplete ? (
                               <Link

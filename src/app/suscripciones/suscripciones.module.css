@@ -325,13 +325,13 @@
 
 .table {
   width: 100%;
-  min-width: 1450px;
+  min-width: 820px;
   border-collapse: collapse;
 }
 
 .table th,
 .table td {
-  padding: 16px 18px;
+  padding: 14px;
   border-bottom:
     1px solid var(--portal-border);
   text-align: left;
@@ -350,6 +350,29 @@
 .table td {
   color: var(--portal-text-secondary);
   font-size: 13px;
+}
+
+.rowActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.paymentLink {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--portal-accent);
+  white-space: nowrap;
+}
+
+.paymentLink:hover {
+  text-decoration: underline;
+}
+
+.pastDue {
+  color: var(--portal-danger);
+  white-space: nowrap;
 }
 
 .table tbody tr:hover {
@@ -384,7 +407,7 @@
   display: block;
   margin-top: 4px;
   color: var(--portal-text-tertiary);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.45;
 }
 

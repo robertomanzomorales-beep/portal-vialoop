@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "postbuild": "node --import tsx scripts/check-mail.ts",
+    "build:hosting": "VIALOOP_STANDALONE=1 next build && node scripts/prepare-hosting.mjs",
     "start": "next start",
     "lint": "eslint",
     "postinstall": "prisma generate",

@@ -107,7 +107,7 @@ export default function ExpenseManager({
         <div>
           <span className={styles.eyebrow}>Programación</span>
           <h2>Compromisos y vencimientos</h2>
-          <p>Cada gasto activo aparece también en el calendario general de Seguimiento.</p>
+          <p>Los próximos vencimientos de Vialoop aparecen en los avisos del portal.</p>
         </div>
         <button className={styles.primaryButton} onClick={() => openEditor(null)} type="button">
           + Registrar gasto

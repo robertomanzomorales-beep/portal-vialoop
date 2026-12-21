@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useEffect, useRef, useState, type FormEvent } from "react";
 import { useFormStatus } from "react-dom";
 import { useRouter } from "next/navigation";
@@ -222,6 +223,7 @@ function ReceiptForm({
   payment: SalePaymentItem;
 }) {
   const defaults = amountsFromTotal(payment.amount);
+  const reference = payment.receipt?.paymentReference || payment.reference;
   const action = sendSalePaymentReceipt.bind(null, payment.id);
   const [state, formAction] = useActionState(action, initialState);
 
@@ -290,9 +292,7 @@ function ReceiptForm({
         <label className={styles.field}>
           <span>N.º de operación</span>
           <input
-            defaultValue={
-              payment.receipt?.paymentReference || payment.reference
-            }
+            defaultValue={reference.startsWith("payment:") ? "" : reference}
             name="paymentReference"
             placeholder="Opcional"
           />
@@ -671,9 +671,15 @@ export default function SalePaymentManager({
                     </strong>
                     <span>
                       {payment.displayDate} · {payment.methodLabel}
-                      {payment.reference
-                        ? ` · Operación ${payment.reference}`
-                        : ""}
+                      {payment.reference.startsWith("payment:") ? (
+                        <Link
+                          className={styles.textButton}
+                          href={`/pagos?filtro=pagados#pago-${payment.reference.slice(8)}`}
+                          prefetch={false}
+                        >
+                          {" · Ver pago vinculado"}
+                        </Link>
+                      ) : payment.reference ? ` · Operación ${payment.reference}` : null}
                     </span>
                   </div>
                 </header>

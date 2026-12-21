@@ -34,8 +34,18 @@ function appendNote(current: string | null, note: string) {
   return [current, note].filter(Boolean).join("\n");
 }
 
+function chileBusinessDate(value: Date) {
+  const key = new Intl.DateTimeFormat("en-CA", {
+    day: "2-digit", month: "2-digit", year: "numeric", timeZone: "America/Santiago",
+  }).format(value);
+  return new Date(`${key}T12:00:00Z`);
+}
+
 function saleDate(quotation: QuotationMetadata) {
   const source = quotation.acceptedAt || quotation.issuedAt;
+  if (source.includes("T") && Number.isFinite(Date.parse(source))) {
+    return chileBusinessDate(new Date(source));
+  }
   const dateKey = source.slice(0, 10);
   const parsed = /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
     ? new Date(`${dateKey}T12:00:00.000Z`)
@@ -170,7 +180,7 @@ export async function synchronizeQuotationPaymentToSale(
       where: { id: existingSalePayment.id },
       data: {
         amount: input.amount,
-        paidAt: input.paidAt,
+        paidAt: chileBusinessDate(input.paidAt),
         method: input.method,
       },
     });
@@ -179,7 +189,7 @@ export async function synchronizeQuotationPaymentToSale(
       data: {
         saleId: sale.id,
         amount: input.amount,
-        paidAt: input.paidAt,
+        paidAt: chileBusinessDate(input.paidAt),
         method: input.method,
         reference: paymentReference,
         notes: `Pago sincronizado automáticamente desde el cobro de ${quotation.number}.`,

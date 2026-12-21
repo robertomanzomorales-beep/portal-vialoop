@@ -1,18 +1,16 @@
+import { readFlowResult, type FlowResultParams } from "@/lib/flow-result";
 import Link from "next/link";
 import styles from "../cobros.module.css";
 
 type ResultPageProps = {
-  searchParams: Promise<{
-    estado?: string;
-    orden?: string;
-  }>;
+  searchParams: Promise<FlowResultParams>;
 };
 
 export default async function ChargeResultPage({
   searchParams,
 }: ResultPageProps) {
-  const params = await searchParams;
-  const state = params.estado ?? "error";
+  const { state, order } = readFlowResult("/cobros/resultado", await searchParams);
+
   const messages: Record<string, { title: string; text: string }> = {
     pagado: {
       title: "Pago confirmado",
@@ -32,7 +30,7 @@ export default async function ChargeResultPage({
     },
     error: {
       title: "No fue posible verificar el pago",
-      text: "Revisa el cobro en el portal antes de realizar otra acción.",
+      text: "Si ya pagaste, contacta a Vialoop antes de repetir la operación.",
     },
   };
   const message = messages[state] ?? messages.error;
@@ -43,9 +41,9 @@ export default async function ChargeResultPage({
         <span className={styles.eyebrow}>Resultado Flow</span>
         <h1>{message.title}</h1>
         <p>{message.text}</p>
-        {params.orden ? <small>Orden Flow: {params.orden}</small> : null}
-        <Link className={styles.primaryButton} href="/cobros">
-          Volver a Cobros
+        {order ? <small>Orden Flow: {order}</small> : null}
+        <Link className={styles.primaryButton} href="https://www.vialoop.cl">
+          Ir a Vialoop
         </Link>
       </section>
     </main>

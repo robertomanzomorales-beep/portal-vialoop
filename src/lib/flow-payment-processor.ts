@@ -2,14 +2,12 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   getFlowPaymentStatus,
+  parseFlowPaidAt,
   type FlowPaymentStatusResponse,
 } from "@/lib/flow";
 import { synchronizeQuotationPaymentToSale } from "@/lib/quotation-sales";
 
-type BillingCycleValue =
-  | "MONTHLY"
-  | "SEMIANNUAL"
-  | "ANNUAL";
+import { lockRenewal, settleRenewalInTransaction } from "@/lib/renewal-lifecycle";
 
 type LocalFlowOrderStatus =
   | "PENDING"
@@ -32,6 +30,7 @@ export type FlowSynchronizationResult = {
     | "rejected"
     | "cancelled";
   alreadyProcessed: boolean;
+  confirmationId?: string | null;
 };
 
 function appendNote(
@@ -50,122 +49,6 @@ function formatDate(date: Date) {
     year: "numeric",
     timeZone: "America/Santiago",
   }).format(date);
-}
-
-function addMonthsPreservingDay(
-  date: Date,
-  months: number,
-) {
-  const result = new Date(date);
-  const originalDay = result.getDate();
-
-  result.setDate(1);
-  result.setMonth(result.getMonth() + months);
-
-  const lastDay = new Date(
-    result.getFullYear(),
-    result.getMonth() + 1,
-    0,
-    12,
-    0,
-    0,
-    0,
-  ).getDate();
-
-  result.setDate(
-    Math.min(
-      originalDay,
-      lastDay,
-    ),
-  );
-
-  return result;
-}
-
-function getNextDueDate(
-  currentDueDate: Date,
-  billingCycle?: BillingCycleValue,
-) {
-  if (billingCycle === "MONTHLY") {
-    return addMonthsPreservingDay(
-      currentDueDate,
-      1,
-    );
-  }
-
-  if (billingCycle === "SEMIANNUAL") {
-    return addMonthsPreservingDay(
-      currentDueDate,
-      6,
-    );
-  }
-
-  return addMonthsPreservingDay(
-    currentDueDate,
-    12,
-  );
-}
-
-function calculateTotalWithVat(
-  netAmount: unknown,
-) {
-  const normalizedNetAmount = Math.round(
-    Number(netAmount),
-  );
-
-  if (
-    !Number.isFinite(normalizedNetAmount) ||
-    normalizedNetAmount <= 0
-  ) {
-    throw new Error(
-      "El precio acordado de la suscripción no es válido.",
-    );
-  }
-
-  const vatAmount = Math.round(
-    normalizedNetAmount * 0.19,
-  );
-
-  return {
-    netAmount: normalizedNetAmount,
-    vatAmount,
-    totalWithVat:
-      normalizedNetAmount +
-      vatAmount,
-  };
-}
-
-function getBillingCycleLabel(
-  billingCycle: BillingCycleValue,
-) {
-  const labels: Record<
-    BillingCycleValue,
-    string
-  > = {
-    MONTHLY: "Mensual",
-    SEMIANNUAL: "Semestral",
-    ANNUAL: "Anual",
-  };
-
-  return labels[billingCycle];
-}
-
-function getDayBounds(date: Date) {
-  const start = new Date(date);
-  const end = new Date(date);
-
-  start.setHours(0, 0, 0, 0);
-  end.setHours(
-    23,
-    59,
-    59,
-    999,
-  );
-
-  return {
-    start,
-    end,
-  };
 }
 
 function mapFlowStatus(
@@ -217,14 +100,15 @@ function toPrismaJson(
   ) as Prisma.InputJsonValue;
 }
 
-function isRetryableTransactionError(
-  error: unknown,
-) {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === "P2034"
+function isRetryableTransactionError(error: unknown) {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (error.code === "P2034") return true;
+  // Prisma Pg wraps serialization errors from SELECT FOR UPDATE as P2010.
+  const adapter = error.meta?.driverAdapterError as { cause?: { kind?: string } } | undefined;
+  return error.code === "P2010" && (
+    adapter?.cause?.kind === "TransactionWriteConflict" ||
+    error.meta?.code === "40001" ||
+    error.meta?.code === "40P01"
   );
 }
 
@@ -272,32 +156,6 @@ async function runSerializableTransaction<T>(
   );
 }
 
-function getFlowPaidAt(
-  flowStatus: FlowPaymentStatusResponse,
-) {
-  const flowDate =
-    flowStatus.paymentData?.date;
-
-  if (
-    typeof flowDate === "string" &&
-    flowDate.trim()
-  ) {
-    const parsedDate = new Date(
-      flowDate,
-    );
-
-    if (
-      !Number.isNaN(
-        parsedDate.getTime(),
-      )
-    ) {
-      return parsedDate;
-    }
-  }
-
-  return new Date();
-}
-
 async function registerNonPaidStatus({
   localFlowOrderId,
   paymentId,
@@ -316,11 +174,12 @@ async function registerNonPaidStatus({
       flowStatus.status,
     );
 
-  await prisma.$transaction(
+  return prisma.$transaction(
     async (transaction) => {
-      await transaction.flowOrder.update({
+      const changed = await transaction.flowOrder.updateMany({
         where: {
           id: localFlowOrderId,
+          status: { not: "PAID" },
         },
         data: {
           status: mappedStatus,
@@ -331,10 +190,14 @@ async function registerNonPaidStatus({
         },
       });
 
-      if (
-        previousStatus !==
-        mappedStatus
-      ) {
+      if (!changed.count) {
+        const current = await transaction.flowOrder.findUniqueOrThrow({
+          where: { id: localFlowOrderId },
+          select: { status: true },
+        });
+        return current.status === "PAID";
+      }
+      if (previousStatus !== mappedStatus) {
         await transaction.activityLog.create({
           data: {
             clientId,
@@ -361,6 +224,7 @@ async function registerNonPaidStatus({
           },
         });
       }
+      return false;
     },
   );
 }
@@ -412,34 +276,16 @@ export async function synchronizeFlowPayment(
   }
 
   if (
-    localFlowOrder.commerceOrder !==
-    flowStatus.commerceOrder
+    localFlowOrder.commerceOrder !== flowStatus.commerceOrder ||
+    (localFlowOrder.flowOrder !== null && localFlowOrder.flowOrder !== flowStatus.flowOrder) ||
+    (localFlowOrder.token && localFlowOrder.token !== normalizedToken)
   ) {
-    throw new Error(
-      "La orden de comercio informada por Flow no coincide con el registro local.",
-    );
+    throw new Error("La orden de Flow no coincide con el registro local.");
   }
 
-  const flowAmount = Math.round(
-    Number(
-      flowStatus.amount,
-    ),
-  );
-
-  const localOrderAmount =
-    Math.round(
-      Number(
-        localFlowOrder.amount,
-      ),
-    );
-
-  const paymentAmount =
-    Math.round(
-      Number(
-        localFlowOrder.payment
-          .amount,
-      ),
-    );
+  const flowAmount = flowStatus.amount;
+  const localOrderAmount = Number(localFlowOrder.amount);
+  const paymentAmount = Number(localFlowOrder.payment.amount);
 
   if (
     flowAmount !==
@@ -447,10 +293,10 @@ export async function synchronizeFlowPayment(
     flowAmount !==
       paymentAmount
   ) {
-    await prisma.flowOrder.update({
+    await prisma.flowOrder.updateMany({
       where: {
-        id:
-          localFlowOrder.id,
+        id: localFlowOrder.id,
+        status: { not: "PAID" },
       },
       data: {
         status: "ERROR",
@@ -495,7 +341,7 @@ export async function synchronizeFlowPayment(
   if (
     flowStatus.status !== 2
   ) {
-    await registerNonPaidStatus({
+    const alreadyPaid = await registerNonPaidStatus({
       localFlowOrderId:
         localFlowOrder.id,
       paymentId:
@@ -515,19 +361,12 @@ export async function synchronizeFlowPayment(
         flowStatus.flowOrder,
       commerceOrder:
         flowStatus.commerceOrder,
-      state:
-        mapPublicState(
-          flowStatus.status,
-        ),
-      alreadyProcessed:
-        false,
+      state: alreadyPaid ? "paid" : mapPublicState(flowStatus.status),
+      alreadyProcessed: alreadyPaid,
     };
   }
 
-  const paidAt =
-    getFlowPaidAt(
-      flowStatus,
-    );
+  const paidAt = parseFlowPaidAt(flowStatus);
 
   const rawResponse =
     toPrismaJson(
@@ -537,6 +376,10 @@ export async function synchronizeFlowPayment(
   const outcome =
     await runSerializableTransaction(
       async (transaction) => {
+        const reference = localFlowOrder.payment.reference;
+        const renewalId = reference?.startsWith("renewal:") ? reference.slice("renewal:".length) : null;
+        if (renewalId) await lockRenewal(transaction, renewalId);
+
         const currentFlowOrder =
           await transaction.flowOrder.findUnique({
             where: {
@@ -556,8 +399,10 @@ export async function synchronizeFlowPayment(
           );
         }
 
-        const payment =
-          currentFlowOrder.payment;
+        const payment = currentFlowOrder.payment;
+        if (payment.reference !== reference || Number(payment.amount) !== flowAmount) {
+          throw new Error("El cobro cambió durante la verificación de Flow.");
+        }
 
         if (
           payment.status ===
@@ -608,8 +453,7 @@ export async function synchronizeFlowPayment(
           return {
             alreadyProcessed:
               true,
-            subscriptionId:
-              payment.subscriptionId,
+            confirmationId: null,
           };
         }
 
@@ -685,335 +529,17 @@ export async function synchronizeFlowPayment(
           );
         }
 
-        let processedSubscriptionId =
-          payment.subscriptionId;
-
-        if (
-          payment.reference?.startsWith(
-            "renewal:",
-          )
-        ) {
-          const renewalId =
-            payment.reference.replace(
-              "renewal:",
-              "",
-            );
-
-          const renewal =
-            await transaction.renewal.findUnique({
-              where: {
-                id:
-                  renewalId,
-              },
-              include: {
-                subscription: {
-                  include: {
-                    client: true,
-                    project: true,
-                    plan: true,
-                  },
-                },
-              },
-            });
-
-          if (renewal) {
-            const subscription =
-              renewal.subscription;
-
-            if (
-              renewal.type ===
-                "SUBSCRIPTION" &&
-              !subscription
-            ) {
-              throw new Error(
-                "La renovación corresponde a una suscripción, pero la suscripción asociada no existe.",
-              );
-            }
-
-            const billingCycle =
-              subscription
-                ?.billingCycle as
-                | BillingCycleValue
-                | undefined;
-
-            const nextDueDate =
-              getNextDueDate(
-                renewal.dueDate,
-                billingCycle,
-              );
-
-            await transaction.renewal.update({
-              where: {
-                id:
-                  renewal.id,
-              },
-              data: {
-                status: "RENEWED",
-                renewedAt:
-                  paidAt,
-                notes:
-                  appendNote(
-                    renewal.notes,
-                    [
-                      `Renovación pagada automáticamente mediante Flow el ${formatDate(
-                        paidAt,
-                      )}.`,
-                      `Orden Flow: ${flowStatus.flowOrder}.`,
-                      `Próximo vencimiento calculado: ${formatDate(
-                        nextDueDate,
-                      )}.`,
-                    ].join("\n"),
-                  ),
-              },
-            });
-
-            if (
-              renewal.projectId &&
-              renewal.type ===
-                "HOSTING"
-            ) {
-              await transaction.project.update({
-                where: {
-                  id:
-                    renewal.projectId,
-                },
-                data: {
-                  hostingRenewalDate:
-                    nextDueDate,
-                },
-              });
-            }
-
-            if (
-              renewal.projectId &&
-              renewal.type ===
-                "DOMAIN"
-            ) {
-              await transaction.project.update({
-                where: {
-                  id:
-                    renewal.projectId,
-                },
-                data: {
-                  domainRenewalDate:
-                    nextDueDate,
-                },
-              });
-            }
-
-            if (subscription) {
-              processedSubscriptionId =
-                subscription.id;
-
-              await transaction.subscription.update({
-                where: {
-                  id:
-                    subscription.id,
-                },
-                data: {
-                  renewsAt:
-                    nextDueDate,
-                  requestsUsed:
-                    0,
-                },
-              });
-
-              await transaction.activityLog.create({
-                data: {
-                  clientId:
-                    subscription.clientId,
-                  projectId:
-                    subscription.projectId,
-                  action:
-                    "SUBSCRIPTION_CYCLE_RENEWED_BY_FLOW",
-                  entityType:
-                    "Subscription",
-                  entityId:
-                    subscription.id,
-                  description:
-                    `La suscripción ${subscription.plan.name} fue renovada automáticamente mediante Flow.`,
-                  metadata:
-                    toPrismaJson({
-                      paymentId:
-                        payment.id,
-                      flowOrder:
-                        flowStatus.flowOrder,
-                      renewalId:
-                        renewal.id,
-                      previousDueDate:
-                        renewal.dueDate.toISOString(),
-                      nextDueDate:
-                        nextDueDate.toISOString(),
-                      paidAt:
-                        paidAt.toISOString(),
-                      paidAmount:
-                        flowAmount,
-                    }),
-                },
-              });
-            }
-
-            const {
-              start:
-                nextDueDateStart,
-              end:
-                nextDueDateEnd,
-            } = getDayBounds(
-              nextDueDate,
-            );
-
-            const existingNextRenewal =
-              await transaction.renewal.findFirst({
-                where: {
-                  clientId:
-                    renewal.clientId,
-                  projectId:
-                    renewal.projectId,
-                  subscriptionId:
-                    renewal.subscriptionId,
-                  type:
-                    renewal.type,
-                  dueDate: {
-                    gte:
-                      nextDueDateStart,
-                    lte:
-                      nextDueDateEnd,
-                  },
-                  status: {
-                    not:
-                      "CANCELLED",
-                  },
-                },
-              });
-
-            if (
-              !existingNextRenewal
-            ) {
-              let nextAmount =
-                Number(
-                  renewal.amount ??
-                    flowAmount,
-                );
-
-              let nextDescription =
-                renewal.description;
-
-              let nextNotes: string[];
-
-              if (subscription) {
-                const {
-                  netAmount,
-                  vatAmount,
-                  totalWithVat,
-                } =
-                  calculateTotalWithVat(
-                    subscription.agreedPrice,
-                  );
-
-                const projectReference =
-                  subscription.project
-                    ?.domain ??
-                  subscription.project
-                    ?.name ??
-                  subscription.client
-                    .businessName;
-
-                nextAmount =
-                  totalWithVat;
-
-                nextDescription =
-                  `Renovación de suscripción ${subscription.plan.name} · ${projectReference}`;
-
-                nextNotes = [
-                  `Renovación creada automáticamente desde el pago Flow confirmado el ${formatDate(
-                    paidAt,
-                  )}.`,
-                  `Orden Flow: ${flowStatus.flowOrder}.`,
-                  `Suscripción: ${subscription.id}.`,
-                  `Plan: ${subscription.plan.name}.`,
-                  `Ciclo: ${getBillingCycleLabel(
-                    subscription.billingCycle as BillingCycleValue,
-                  )}.`,
-                  `Monto neto: ${netAmount}.`,
-                  `IVA 19%: ${vatAmount}.`,
-                  `Total con IVA: ${totalWithVat}.`,
-                ];
-              } else {
-                nextNotes = [
-                  `Renovación creada automáticamente desde el pago Flow confirmado el ${formatDate(
-                    paidAt,
-                  )}.`,
-                  `Orden Flow: ${flowStatus.flowOrder}.`,
-                  `Renovación anterior: ${formatDate(
-                    renewal.dueDate,
-                  )}.`,
-                ];
-              }
-
-              const nextRenewal =
-                await transaction.renewal.create({
-                  data: {
-                    clientId:
-                      renewal.clientId,
-                    projectId:
-                      renewal.projectId,
-                    subscriptionId:
-                      renewal.subscriptionId,
-                    type:
-                      renewal.type,
-                    description:
-                      nextDescription,
-                    dueDate:
-                      nextDueDate,
-                    amount:
-                      nextAmount,
-                    status:
-                      "UPCOMING",
-                    notifiedAt:
-                      null,
-                    renewedAt:
-                      null,
-                    notes:
-                      nextNotes.join(
-                        "\n",
-                      ),
-                  },
-                });
-
-              await transaction.activityLog.create({
-                data: {
-                  clientId:
-                    renewal.clientId,
-                  projectId:
-                    renewal.projectId,
-                  action:
-                    "NEXT_RENEWAL_CREATED_BY_FLOW",
-                  entityType:
-                    "Renewal",
-                  entityId:
-                    nextRenewal.id,
-                  description:
-                    "Se creó automáticamente la siguiente renovación después del pago Flow.",
-                  metadata:
-                    toPrismaJson({
-                      paymentId:
-                        payment.id,
-                      previousRenewalId:
-                        renewal.id,
-                      nextRenewalId:
-                        nextRenewal.id,
-                      flowOrder:
-                        flowStatus.flowOrder,
-                      nextDueDate:
-                        nextDueDate.toISOString(),
-                      amount:
-                        nextAmount,
-                    }),
-                },
-              });
-            }
-          }
-        }
+        const renewal = renewalId && !payment.notes?.includes("[PRUEBA]")
+          ? await settleRenewalInTransaction(transaction, {
+              renewalId,
+              source: "paid-payment",
+              paymentId: payment.id,
+              paymentClientId: payment.clientId,
+              paidAmount: flowAmount,
+              settledAt: paidAt,
+              confirmation: "automatic",
+            })
+          : null;
 
         await transaction.flowOrder.update({
           where: {
@@ -1060,8 +586,7 @@ export async function synchronizeFlowPayment(
         return {
           alreadyProcessed:
             false,
-          subscriptionId:
-            processedSubscriptionId,
+          confirmationId: renewal?.confirmationId ?? null,
         };
       },
     );
@@ -1074,7 +599,7 @@ export async function synchronizeFlowPayment(
     commerceOrder:
       flowStatus.commerceOrder,
     state: "paid",
-    alreadyProcessed:
-      outcome.alreadyProcessed,
+    alreadyProcessed: outcome.alreadyProcessed,
+    confirmationId: outcome.confirmationId,
   };
 }

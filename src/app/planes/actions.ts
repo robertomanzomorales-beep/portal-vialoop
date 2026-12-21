@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
 
 type PlanType =
   | "ESSENTIAL"
@@ -172,6 +173,7 @@ function isChecked(
 export async function createPlan(
   formData: FormData,
 ) {
+  await requireUser();
   const name = getRequiredString(
     formData,
     "name",
@@ -278,6 +280,7 @@ export async function updatePlan(
   planId: string,
   formData: FormData,
 ) {
+  await requireUser();
   const existingPlan =
     await prisma.plan.findUnique({
       where: {
@@ -458,6 +461,7 @@ export async function updatePlan(
 export async function togglePlanStatus(
   planId: string,
 ) {
+  await requireUser();
   const plan =
     await prisma.plan.findUnique({
       where: {

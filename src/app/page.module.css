@@ -705,6 +705,7 @@
 }
 
 .trendColumn {
+  text-decoration: none;
   display: grid;
   min-width: 0;
   grid-template-rows: 16px 126px 16px;
@@ -736,6 +737,7 @@
   transition: height 300ms ease;
 }
 
+.trendColumn:hover .trendTrack i,
 .trendColumnCurrent .trendTrack i {
   background: var(--portal-data);
 }

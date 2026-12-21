@@ -97,7 +97,7 @@ export function buildQuotationExpiryAlertEmail(
     <p style="margin:0 0 22px;color:#475467;font-size:14px;line-height:1.7;">
       La cotización <strong style="color:#101828;">${escapeEmailHtml(quotation.number)}</strong> de
       <strong style="color:#101828;">${escapeEmailHtml(quotation.clientName)}</strong> ${escapeEmailHtml(deadline)}.
-      Corresponde contactar al cliente y registrar el resultado en Seguimiento.
+      Contacta al cliente y revisa la propuesta en Cotizaciones.
     </p>
 
     <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="width:100%;margin:0 0 22px;border:1px solid #e4e7ec;border-radius:10px;border-collapse:separate;border-spacing:0;background:#f9fafb;">
@@ -124,7 +124,7 @@ export function buildQuotationExpiryAlertEmail(
     </table>
 
     <a href="${escapeEmailHtml(clientMailUrl)}" style="display:inline-block;margin:0 8px 8px 0;border-radius:8px;background:#175cd3;padding:12px 17px;color:#ffffff;font-size:12px;font-weight:700;text-decoration:none;">Preparar correo al cliente</a>
-    <a href="${escapeEmailHtml(portalUrl)}" style="display:inline-block;margin:0 0 8px;border:1px solid #d0d5dd;border-radius:8px;background:#ffffff;padding:11px 17px;color:#344054;font-size:12px;font-weight:700;text-decoration:none;">Abrir Seguimiento</a>
+    <a href="${escapeEmailHtml(portalUrl)}" style="display:inline-block;margin:0 0 8px;border:1px solid #d0d5dd;border-radius:8px;background:#ffffff;padding:11px 17px;color:#344054;font-size:12px;font-weight:700;text-decoration:none;">Ver cotizaciones</a>
 
     <p style="margin:15px 0 0;color:#667085;font-size:11px;line-height:1.6;">
       El portal no contactó al cliente automáticamente. El mensaje queda a revisión del responsable antes de enviarlo.
@@ -146,7 +146,7 @@ export function buildQuotationExpiryAlertEmail(
         `- ${item.description}${item.quantity > 1 ? ` x ${item.quantity}` : ""}`,
     ),
     "",
-    "Contacta al cliente y registra el resultado en Seguimiento.",
+    "Contacta al cliente y revisa la propuesta en Cotizaciones.",
     `Portal: ${portalUrl}`,
     "",
     "El portal no envió un mensaje automático al cliente.",

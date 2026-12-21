@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useActionState } from "react";
+import Link from "next/link";
+import { useActionState, useEffect, useState } from "react";
 import { cancelSale, deleteSale, saveSale } from "./actions";
 import SalePaymentManager, {
   type SaleFinancialItem,
@@ -27,6 +27,7 @@ export type SaleClientOption = {
 export type SaleListItem = SaleFinancialItem & {
   id: string;
   number: number;
+  linkedKind?: "HOSTING" | "SUBSCRIPTION";
   clientId: string;
   clientName: string;
   service: string;
@@ -40,12 +41,30 @@ export type SaleListItem = SaleFinancialItem & {
   payments: SalePaymentItem[];
 };
 
+type RecurringSale = Pick<SaleListItem,
+  | "id" | "clientId" | "clientName" | "service" | "saleDate" | "displayDate"
+  | "formattedAmount" | "formattedVatAmount" | "formattedGrossAmount"
+> & {
+  source: "Hosting" | "Plan";
+  method: string;
+};
+
 type SalesManagerProps = {
+  monthLabel: string;
+  recurringSales: RecurringSale[];
   clients: SaleClientOption[];
   defaultClientId?: string;
   sales: SaleListItem[];
   today: string;
 };
+
+function hasLinkedPayment(sale: SaleListItem) {
+  return sale.payments.some((payment) => payment.reference.startsWith("payment:"));
+}
+
+function searchText(value: string) {
+  return value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
 
 function SaleEditor({
   clients,
@@ -106,20 +125,27 @@ function SaleEditor({
 
           <label className={styles.field}>
             <span>Cliente</span>
-            <select
-              defaultValue={sale?.clientId ?? defaultClientId ?? ""}
-              name="clientId"
-              required
-            >
-              <option disabled value="">
-                Selecciona un cliente
-              </option>
-              {clients.map((client) => (
-                <option key={client.id} value={client.id}>
-                  {client.name}
+            {sale && hasLinkedPayment(sale) ? (
+              <>
+                <input name="clientId" type="hidden" value={sale.clientId} />
+                <strong>{sale.clientName}</strong>
+              </>
+            ) : (
+              <select
+                defaultValue={sale?.clientId ?? defaultClientId ?? ""}
+                name="clientId"
+                required
+              >
+                <option disabled value="">
+                  Selecciona un cliente
                 </option>
-              ))}
-            </select>
+                {clients.map((client) => (
+                  <option key={client.id} value={client.id}>
+                    {client.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </label>
 
           <label className={styles.field}>
@@ -180,7 +206,7 @@ function SaleEditor({
           ) : null}
 
           <div className={styles.formActions}>
-            {sale ? (
+            {sale && !hasLinkedPayment(sale) ? (
               <button
                 className={styles.deleteButton}
                 disabled={pending || deletePending}
@@ -233,14 +259,32 @@ function SaleEditor({
 export default function SalesManager({
   clients,
   defaultClientId,
+  monthLabel,
+  recurringSales,
   sales,
   today,
 }: SalesManagerProps) {
   const [editorOpen, setEditorOpen] = useState(Boolean(defaultClientId));
   const [selectedSale, setSelectedSale] =
     useState<SaleListItem | null>(null);
-  const [financialSale, setFinancialSale] =
-    useState<SaleListItem | null>(null);
+  const [financialSaleId, setFinancialSaleId] = useState<string | null>(null);
+  const financialSale = sales.find((sale) => sale.id === financialSaleId);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [limit, setLimit] = useState(20);
+  const query = searchText(search.trim());
+
+  const rows = [...sales, ...recurringSales]
+    .filter((sale) => {
+      const recurring = "source" in sale;
+      if (filter === "pending" && (recurring || sale.status !== "ACTIVE" || !sale.balanceAmount)) return false;
+      if (filter === "paid" && !recurring && (sale.status !== "ACTIVE" || sale.balanceAmount)) return false;
+      if (filter === "cancelled" && (recurring || sale.status !== "CANCELLED")) return false;
+      if (filter === "recurring" && !recurring && !sale.linkedKind) return false;
+      const reference = recurring ? sale.source : `#${sale.number}`;
+      return searchText(`${sale.clientName} ${sale.service} ${reference}`).includes(query);
+    })
+    .sort((a, b) => b.saleDate.localeCompare(a.saleDate));
 
   const closeEditor = () => {
     setEditorOpen(false);
@@ -261,14 +305,9 @@ export default function SalesManager({
     <>
       <div className={styles.listHeader}>
         <div>
-          <span className={styles.eyebrow}>Registro comercial</span>
-          <h2>Ventas registradas</h2>
-          <p>
-            Las ventas anuladas permanecen visibles, pero no suman en los
-            indicadores.
-          </p>
+          <h2>Historial de ventas · {monthLabel}</h2>
+          <p>Incluye los pagos de hosting y planes. Las ventas anuladas se excluyen de los totales.</p>
         </div>
-
         <button
           className={styles.primaryButton}
           disabled={clients.length === 0}
@@ -279,49 +318,73 @@ export default function SalesManager({
         </button>
       </div>
 
-      {clients.length === 0 ? (
+      <div className={styles.historyTools}>
+        <input
+          aria-label="Buscar en el mes"
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setLimit(20);
+          }}
+          placeholder="Cliente, servicio o número de venta"
+          type="search"
+          value={search}
+        />
+        <select
+          aria-label="Filtrar ventas"
+          onChange={(event) => {
+            setFilter(event.target.value);
+            setLimit(20);
+          }}
+          value={filter}
+        >
+          <option value="all">Todas las ventas</option>
+          <option value="recurring">Hosting y planes</option>
+          <option value="pending">Con saldo pendiente</option>
+          <option value="paid">Pagadas</option>
+          <option value="cancelled">Anuladas</option>
+        </select>
+        <span aria-live="polite">{rows.length} {rows.length === 1 ? "resultado" : "resultados"}</span>
+      </div>
+
+      {rows.length === 0 ? (
         <div className={styles.emptyState}>
-          <strong>No existen clientes disponibles</strong>
-          <p>Primero debes registrar un cliente para asociarle una venta.</p>
-        </div>
-      ) : sales.length === 0 ? (
-        <div className={styles.emptyState}>
-          <strong>Aún no hay ventas registradas</strong>
-          <p>La primera venta que ingreses aparecerá en este listado.</p>
+          <strong>{query || filter !== "all" ? "Sin coincidencias este mes" : "Sin ventas este mes"}</strong>
+          {clients.length === 0 && <p>Registra un cliente para ingresar una nueva venta.</p>}
         </div>
       ) : (
         <div className={styles.tableWrap}>
           <table className={styles.table}>
             <thead>
               <tr>
-                <th>N.º</th>
                 <th>Fecha</th>
                 <th>Cliente</th>
                 <th>Servicio</th>
                 <th>Neto / IVA / total</th>
-                <th>Pago</th>
-                <th>Venta</th>
+                <th>Estado</th>
                 <th>Acciones</th>
               </tr>
             </thead>
             <tbody>
-              {sales.map((sale) => (
+              {rows.slice(0, limit).map((sale) => (
                 <tr
-                  className={
-                    sale.status === "CANCELLED"
-                      ? styles.cancelledRow
-                      : undefined
-                  }
+                  className={"status" in sale && sale.status === "CANCELLED" ? styles.cancelledRow : undefined}
                   key={sale.id}
                 >
-                  <td>#{sale.number}</td>
-                  <td>{sale.displayDate}</td>
                   <td>
-                    <strong>{sale.clientName}</strong>
+                    {sale.displayDate}
+                    <small>{"source" in sale ? sale.source : `Venta #${sale.number}`}</small>
+                    {"linkedKind" in sale && sale.linkedKind && (
+                      <small>{sale.linkedKind === "HOSTING" ? "Hosting" : "Plan"}</small>
+                    )}
+                  </td>
+                  <td>
+                    <Link href={`/clientes/${sale.clientId}`} prefetch={false}>
+                      <strong>{sale.clientName}</strong>
+                    </Link>
                   </td>
                   <td>
                     <strong>{sale.service}</strong>
-                    {sale.notes ? <small>{sale.notes}</small> : null}
+                    {"notes" in sale && sale.notes && <small>{sale.notes}</small>}
                   </td>
                   <td className={styles.amountCell}>
                     <strong>Neto {sale.formattedAmount}</strong>
@@ -329,42 +392,34 @@ export default function SalesManager({
                     <small>Total {sale.formattedGrossAmount}</small>
                   </td>
                   <td>
-                    <span
-                      className={`${styles.statusBadge} ${
-                        sale.financialStatus === "PAID"
-                          ? styles.statusPaid
-                          : sale.financialStatus === "PARTIAL"
-                            ? styles.statusPartial
-                            : styles.statusUnpaid
-                      }`}
-                    >
-                      {sale.financialStatus === "PAID"
-                        ? "Pagada"
-                        : sale.financialStatus === "PARTIAL"
-                          ? "Pago parcial"
-                          : "Sin pagos"}
-                    </span>
-                    <small className={styles.balanceLabel}>
-                      Saldo {sale.formattedBalanceAmount}
-                    </small>
+                    {"status" in sale && sale.status === "CANCELLED" ? (
+                      <span className={`${styles.statusBadge} ${styles.statusCancelled}`}>Anulada</span>
+                    ) : "source" in sale || sale.financialStatus === "PAID" ? (
+                      <span className={`${styles.statusBadge} ${styles.statusPaid}`}>Pagada</span>
+                    ) : sale.financialStatus === "PARTIAL" ? (
+                      <span className={`${styles.statusBadge} ${styles.statusPartial}`}>Pago parcial</span>
+                    ) : (
+                      <span className={`${styles.statusBadge} ${styles.statusUnpaid}`}>Sin pagos</span>
+                    )}
+                    {"method" in sale && sale.method && <small>{sale.method}</small>}
+                    {"balanceAmount" in sale && sale.status === "ACTIVE" && sale.balanceAmount > 0 && (
+                      <small className={styles.balanceLabel}>Saldo {sale.formattedBalanceAmount}</small>
+                    )}
                   </td>
                   <td>
-                    <span
-                      className={`${styles.statusBadge} ${
-                        sale.status === "ACTIVE"
-                          ? styles.statusActive
-                          : styles.statusCancelled
-                      }`}
-                    >
-                      {sale.status === "ACTIVE" ? "Activa" : "Anulada"}
-                    </span>
-                  </td>
-                  <td>
-                    {sale.status === "ACTIVE" ? (
+                    {"source" in sale ? (
+                      <Link
+                        className={styles.manageButton}
+                        href={`/pagos?filtro=pagados#pago-${sale.id}`}
+                        prefetch={false}
+                      >
+                        Ver pago
+                      </Link>
+                    ) : sale.status === "ACTIVE" ? (
                       <div className={styles.rowActions}>
                         <button
                           className={styles.manageButton}
-                          onClick={() => setFinancialSale(sale)}
+                          onClick={() => setFinancialSaleId(sale.id)}
                           type="button"
                         >
                           Gestionar pagos
@@ -408,7 +463,7 @@ export default function SalesManager({
                     ) : (
                       <button
                         className={styles.textButton}
-                        onClick={() => setFinancialSale(sale)}
+                        onClick={() => setFinancialSaleId(sale.id)}
                         type="button"
                       >
                         Ver pagos
@@ -420,6 +475,12 @@ export default function SalesManager({
             </tbody>
           </table>
         </div>
+      )}
+
+      {rows.length > limit && (
+        <button className={styles.showMore} onClick={() => setLimit(limit + 20)} type="button">
+          Ver más ventas ({rows.length - limit} restantes)
+        </button>
       )}
 
       {editorOpen ? (
@@ -434,7 +495,7 @@ export default function SalesManager({
 
       {financialSale ? (
         <SalePaymentManager
-          onClose={() => setFinancialSale(null)}
+          onClose={() => setFinancialSaleId(null)}
           sale={financialSale}
         />
       ) : null}

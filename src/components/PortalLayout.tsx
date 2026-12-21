@@ -30,16 +30,11 @@ type PortalLayoutProps = {
 
 type NavigationIconName =
   | "dashboard"
-  | "followup"
   | "quote"
   | "sale"
   | "expense"
   | "charge"
   | "clients"
-  | "project"
-  | "planning"
-  | "support"
-  | "mail"
   | "plan"
   | "subscription"
   | "renewal"
@@ -69,18 +64,8 @@ const navigationGroups: NavigationGroup[] = [
     label: "Comercial",
     items: [
       { label: "Clientes", href: "/clientes", icon: "clients" },
-      { label: "Seguimiento", href: "/seguimiento", icon: "followup" },
       { label: "Cotizaciones", href: "/cotizaciones", icon: "quote" },
       { label: "Ventas", href: "/ventas", icon: "sale" },
-    ],
-  },
-  {
-    label: "Operación",
-    items: [
-      { label: "Agenda operativa", href: "/planificacion", icon: "planning" },
-      { label: "Solicitudes", href: "/solicitudes", icon: "support" },
-      { label: "Servicios técnicos", href: "/proyectos", icon: "project" },
-      { label: "Correos de hosting", href: "/hosting/correos", icon: "mail" },
     ],
   },
   {
@@ -121,6 +106,10 @@ function isCurrentRoute(pathname: string, href: string) {
     return pathname === "/";
   }
 
+  if (href === "/clientes" && /^\/(?:solicitudes|hosting\/correos|planificacion)(?:\/|$)/.test(pathname)) {
+    return true;
+  }
+
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
@@ -152,13 +141,6 @@ function NavigationIcon({ name }: { name: NavigationIconName }) {
             <rect height="6" rx="1.5" width="6" x="11.5" y="2.5" />
             <rect height="6" rx="1.5" width="6" x="2.5" y="11.5" />
             <rect height="6" rx="1.5" width="6" x="11.5" y="11.5" />
-          </>
-        );
-      case "followup":
-        return (
-          <>
-            <path d="M3 4h14l-5.5 6.2v4.4l-3 1.7v-6.1L3 4Z" />
-            <path d="m13.8 15.2 1.4 1.4 2.8-3" />
           </>
         );
       case "quote":
@@ -195,34 +177,6 @@ function NavigationIcon({ name }: { name: NavigationIconName }) {
             <circle cx="8" cy="7" r="3" />
             <path d="M2.8 16.5c.4-3 2.2-4.6 5.2-4.6s4.8 1.6 5.2 4.6" />
             <path d="M13.2 5.1a2.8 2.8 0 0 1 0 4.9M14 12c2 .3 3.1 1.8 3.4 4" />
-          </>
-        );
-      case "project":
-        return (
-          <>
-            <path d="M2.5 5.5h6l1.5 2h7.5v9.5h-15Z" />
-            <path d="M2.5 5.5V3h5l1.5 2.5" />
-          </>
-        );
-      case "planning":
-        return (
-          <>
-            <rect height="14" rx="2" width="15" x="2.5" y="3.5" />
-            <path d="M6 2.5v3M14 2.5v3M2.5 7.5h15M6 11h3M6 14h7" />
-          </>
-        );
-      case "support":
-        return (
-          <>
-            <path d="M3 3.5h14v10H9l-4 3v-3H3Z" />
-            <path d="M6.5 7h7M6.5 10h4.5" />
-          </>
-        );
-      case "mail":
-        return (
-          <>
-            <rect height="12" rx="2" width="15" x="2.5" y="4" />
-            <path d="m3.2 5.2 6.8 5.4 6.8-5.4" />
           </>
         );
       case "plan":
@@ -316,6 +270,9 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
   const [navigationTarget, setNavigationTarget] = useState<string | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [filter, setFilter] = useState("all");
+  const [fresh, setFresh] = useState<PortalAlertSummary | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const alertDockRef = useRef<HTMLDivElement>(null);
 
   const visibleNavigationGroups = useMemo(
@@ -375,6 +332,20 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
       return;
     }
 
+    const controller = new AbortController();
+    fetch("/api/avisos", { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        const summary = await response.json();
+        if (!controller.signal.aborted) {
+          setFresh(summary);
+          setRefreshFailed(false);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRefreshFailed(true);
+      });
+
     const handlePointerDown = (event: PointerEvent) => {
       if (
         alertDockRef.current &&
@@ -395,6 +366,7 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
     document.addEventListener("keydown", handleKeyDown);
 
     return () => {
+      controller.abort();
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
@@ -470,18 +442,31 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
     </>
   );
 
+  const summary = fresh && fresh.timestamp > alerts.timestamp ? fresh : alerts;
+  const categories = [
+    { value: "all", label: "Todos" },
+    { value: "mail", label: "Correos" },
+    { value: "renewal", label: "Renovaciones" },
+    { value: "task", label: "Tareas" },
+    { value: "payment", label: "Pagos" },
+    { value: "expense", label: "Gastos" },
+  ];
+  const visibleAlerts = summary.items.filter((alert) => filter === "all" || alert.kind === filter);
   const notificationControl = (
     <div className={styles.alertDock} ref={alertDockRef}>
       <button
         aria-controls={alertsOpen ? "portal-alerts" : undefined}
         aria-expanded={alertsOpen}
-        aria-label={alerts.total > 0 ? `${alerts.total} avisos operativos` : "Sin avisos operativos pendientes"}
-        className={`${styles.alertButton} ${alerts.critical > 0 ? styles.alertButtonCritical : ""}`}
-        onClick={() => setAlertsOpen((current) => !current)}
+        aria-label={summary.total > 0 ? `${summary.total} avisos operativos` : "Sin avisos operativos pendientes"}
+        className={`${styles.alertButton} ${summary.critical > 0 ? styles.alertButtonCritical : ""}`}
+        onClick={() => {
+          setFilter("all");
+          setAlertsOpen((current) => !current);
+        }}
         type="button"
       >
         <AlertIcon />
-        {alerts.total > 0 ? <span aria-hidden="true">{alerts.total > 99 ? "99+" : alerts.total}</span> : null}
+        {summary.total > 0 ? <span aria-hidden="true">{summary.total > 99 ? "99+" : summary.total}</span> : null}
       </button>
 
       {alertsOpen ? (
@@ -489,13 +474,25 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
           <header className={styles.alertPopoverHeader}>
             <strong>Avisos operativos</strong>
             <small>
-              {alerts.critical > 0 ? `${alerts.critical} requieren atención` : "Sin urgencias vencidas"}
+              {summary.critical > 0 ? `${summary.critical} requieren atención` : "Sin urgencias vencidas"}
             </small>
           </header>
 
-          {alerts.items.length > 0 ? (
+          <div className={styles.alertFilters} role="group" aria-label="Filtrar avisos">
+            {categories.map(({ value, label }) => {
+              const count = value === "all" ? summary.total : summary.items.filter((item) => item.kind === value).length;
+              if (!count && value !== filter) return null;
+              return (
+                <button type="button" aria-pressed={filter === value} key={value} onClick={() => setFilter(value)}>
+                  {label} {count}
+                </button>
+              );
+            })}
+          </div>
+          {refreshFailed && <p className={styles.alertEmpty} role="status">No se pudieron actualizar los avisos.</p>}
+          {visibleAlerts.length > 0 ? (
             <div className={styles.alertList}>
-              {alerts.items.map((alert) => (
+              {visibleAlerts.map((alert) => (
                 <Link className={styles.alertItem} href={alert.href} key={alert.id} onClick={() => setAlertsOpen(false)}>
                   <i
                     className={
@@ -512,16 +509,12 @@ export default function PortalLayout({ children, user, alerts }: PortalLayoutPro
                 </Link>
               ))}
             </div>
-          ) : (
+          ) : !refreshFailed && (
             <div className={styles.alertEmpty}>
               <strong>Todo al día</strong>
-              <p>No hay vencimientos ni pagos que requieran atención en 30 días.</p>
+              <p>Sin avisos pendientes para esta selección.</p>
             </div>
           )}
-
-          <Link className={styles.alertFooter} href="/seguimiento" onClick={() => setAlertsOpen(false)}>
-            Abrir agenda completa
-          </Link>
         </section>
       ) : null}
     </div>

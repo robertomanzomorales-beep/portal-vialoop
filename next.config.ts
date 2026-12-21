@@ -3,6 +3,7 @@ import type {
 } from "next";
 
 const nextConfig: NextConfig = {
+  ...(process.env.VIALOOP_STANDALONE === "1" ? { output: "standalone" } : {}),
   experimental: {
     serverActions: {
       bodySizeLimit: "6mb",

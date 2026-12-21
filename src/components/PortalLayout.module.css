@@ -563,7 +563,7 @@
 }
 
 .alertList {
-  max-height: min(520px, calc(100vh - 170px));
+  max-height: min(520px, max(96px, calc(100dvh - 230px)));
   overflow-y: auto;
 }
 
@@ -651,19 +651,27 @@
   line-height: 1.55;
 }
 
-.alertFooter {
-  display: block;
-  background: var(--portal-surface-soft);
-  padding: 11px 15px;
-  color: var(--portal-accent);
-  font-size: 12px;
-  font-weight: 630;
-  text-decoration: none;
+.alertFilters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--portal-border);
 }
 
-.alertFooter:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+.alertFilters button {
+  padding: 5px 8px;
+  cursor: pointer;
+  border-radius: var(--portal-radius-sm);
+  font-size: var(--portal-font-caption);
+  font-weight: var(--portal-weight-label);
+  color: var(--portal-muted);
+}
+
+.alertFilters button:hover,
+.alertFilters button[aria-pressed="true"] {
+  background: var(--portal-surface-hover);
+  color: var(--portal-accent);
 }
 
 @keyframes alertPopoverIn {

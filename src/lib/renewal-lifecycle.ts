@@ -2,6 +2,7 @@ import "server-only";
 
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
+import { queueRenewalConfirmation, type ConfirmationOptions } from "@/lib/renewal-confirmation-email";
 
 type BillingCycleValue =
   | "MONTHLY"
@@ -26,6 +27,9 @@ type SettleRenewalInput = {
   settledAt: Date;
   source: SettlementSource;
   paymentId?: string | null;
+  paymentClientId?: string;
+  paidAmount?: number;
+  confirmation?: ConfirmationOptions | "automatic";
   nextDueDate?: Date | null;
   createNextRenewal?: boolean;
   userId?: string | null;
@@ -65,9 +69,13 @@ function formatDate(date: Date) {
 function addMonthsPreservingDay(
   date: Date,
   months: number,
+  anchor?: Date,
 ) {
   const result = new Date(date);
-  const originalDay = result.getDate();
+  const lastDayThisMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  const originalDay = anchor && date.getDate() === lastDayThisMonth
+    ? Math.max(date.getDate(), anchor.getDate())
+    : date.getDate();
 
   result.setDate(1);
   result.setMonth(result.getMonth() + months);
@@ -92,11 +100,13 @@ function addMonthsPreservingDay(
 function getNextDueDate(
   dueDate: Date,
   billingCycle?: BillingCycleValue,
+  anchor?: Date,
 ) {
   if (billingCycle === "MONTHLY") {
     return addMonthsPreservingDay(
       dueDate,
       1,
+      anchor,
     );
   }
 
@@ -104,6 +114,7 @@ function getNextDueDate(
     return addMonthsPreservingDay(
       dueDate,
       6,
+      anchor,
     );
   }
 
@@ -157,7 +168,27 @@ function getSubscriptionAmount<Fallback>(
   return fallback;
 }
 
-async function settleRenewalInTransaction(
+// Serialize renewal, cron and payment writers in the same lock order.
+export async function lockRenewal(tx: Prisma.TransactionClient, renewalId: string) {
+  await tx.$queryRaw`SELECT id FROM "Subscription"
+    WHERE id = (SELECT "subscriptionId" FROM "Renewal" WHERE id = ${renewalId}) FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "Renewal" WHERE id = ${renewalId} FOR UPDATE`;
+}
+
+export function salePaymentForRenewalWhere(clientId: string, amount: number): Prisma.SalePaymentWhereInput {
+  return {
+    amount,
+    manualChargeId: null,
+    OR: [{ reference: null }, { reference: { not: { startsWith: "payment:" } } }],
+    sale: {
+      clientId,
+      status: "ACTIVE",
+      OR: [{ notes: null }, { notes: { not: { contains: "[quotation:" } } }],
+    },
+  };
+}
+
+export async function settleRenewalInTransaction(
   transaction: Prisma.TransactionClient,
   input: SettleRenewalInput,
 ) {
@@ -167,7 +198,8 @@ async function settleRenewalInTransaction(
         id: input.renewalId,
       },
       include: {
-        project: true,
+        project: { select: { domain: true, name: true, hostingRenewalDate: true, domainRenewalDate: true } },
+        client: { select: { businessName: true, tradeName: true, mainContactName: true, email: true } },
         subscription: {
           include: {
             client: true,
@@ -178,10 +210,11 @@ async function settleRenewalInTransaction(
       },
     });
 
-  if (!renewal) {
+  if (!renewal || (input.paymentClientId && input.paymentClientId !== renewal.clientId)) {
     return {
       state: "missing" as const,
       nextRenewalCreated: false,
+      confirmationId: null,
       nextDueDate: null,
       clientId: null,
       subscriptionId: null,
@@ -197,6 +230,7 @@ async function settleRenewalInTransaction(
     return {
       state: "already-closed" as const,
       nextRenewalCreated: false,
+      confirmationId: null,
       nextDueDate: null,
       clientId: renewal.clientId,
       subscriptionId:
@@ -204,19 +238,23 @@ async function settleRenewalInTransaction(
     };
   }
 
-  const billingCycle =
-    renewal.subscription
-      ?.billingCycle as
-      | BillingCycleValue
-      | undefined;
-  const nextDueDate =
-    input.nextDueDate ??
-    getNextDueDate(
-      renewal.dueDate,
-      billingCycle,
-    );
-  const createNextCycle =
-    input.createNextRenewal !== false;
+  const subscription = renewal.subscription;
+  const calculatedDueDate = getNextDueDate(
+    renewal.dueDate,
+    subscription?.billingCycle,
+    subscription?.startsAt,
+  );
+  const currentDueDate = renewal.type === "HOSTING"
+    ? renewal.project?.hostingRenewalDate
+    : renewal.type === "DOMAIN"
+      ? renewal.project?.domainRenewalDate
+      : subscription?.renewsAt;
+  const nextDueDate = currentDueDate && currentDueDate > calculatedDueDate
+    ? currentDueDate
+    : input.nextDueDate ?? calculatedDueDate;
+  const createNextCycle = input.createNextRenewal !== false &&
+    (!subscription || subscription.status === "ACTIVE") &&
+    (!subscription?.endsAt || nextDueDate <= getDayBounds(subscription.endsAt).end);
   const reconciliationNote = [
     `Renovación cerrada el ${formatDate(
       input.settledAt,
@@ -254,6 +292,7 @@ async function settleRenewalInTransaction(
     return {
       state: "already-closed" as const,
       nextRenewalCreated: false,
+      confirmationId: null,
       nextDueDate: null,
       clientId: renewal.clientId,
       subscriptionId:
@@ -293,18 +332,24 @@ async function settleRenewalInTransaction(
     });
   }
 
-  if (
-    createNextCycle &&
-    renewal.subscription
-  ) {
+  if (subscription && input.source !== "advanced-service-date") {
     await transaction.subscription.update({
+      where: { id: subscription.id },
+      data: createNextCycle
+        ? { renewsAt: nextDueDate, requestsUsed: 0 }
+        : { renewsAt: null },
+    });
+  }
+
+  if (input.paymentId) {
+    await transaction.payment.updateMany({
       where: {
-        id: renewal.subscription.id,
+        id: { not: input.paymentId },
+        reference: `renewal:${renewal.id}`,
+        clientId: renewal.clientId,
+        status: { in: ["PENDING", "OVERDUE"] },
       },
-      data: {
-        renewsAt: nextDueDate,
-        requestsUsed: 0,
-      },
+      data: { status: "CANCELLED" },
     });
   }
 
@@ -335,8 +380,6 @@ async function settleRenewalInTransaction(
       });
 
     if (!existingNextRenewal) {
-      const subscription =
-        renewal.subscription;
       const projectReference =
         subscription?.project?.domain ??
         subscription?.project?.name ??
@@ -412,8 +455,21 @@ async function settleRenewalInTransaction(
     },
   });
 
+  const confirmationId = input.paymentId && input.confirmation && input.paidAmount
+    ? await queueRenewalConfirmation(transaction, {
+        renewal,
+        userId: input.userId,
+        paymentId: input.paymentId,
+        amount: input.paidAmount,
+        paidAt: input.settledAt,
+        nextDueDate: createNextCycle ? nextDueDate : null,
+        options: input.confirmation === "automatic" ? undefined : input.confirmation,
+      })
+    : null;
+
   return {
     state: "reconciled" as const,
+    confirmationId,
     nextRenewalCreated,
     nextDueDate: createNextCycle ? nextDueDate : null,
     clientId: renewal.clientId,
@@ -426,152 +482,154 @@ export async function settleRenewal(
   input: SettleRenewalInput,
 ) {
   return prisma.$transaction(
-    (transaction) =>
-      settleRenewalInTransaction(
-        transaction,
-        input,
-      ),
+    async (transaction) => {
+      await lockRenewal(transaction, input.renewalId);
+      return settleRenewalInTransaction(transaction, input);
+    },
   );
 }
 
-export async function confirmRenewalPayment({
-  renewalId,
-  paidAt,
-  paymentMethod,
-  createNextRenewal,
-  userId,
-}: {
+export class InvalidRenewalPayment extends Error {}
+
+export async function confirmRenewalPayment(input: {
   renewalId: string;
   paidAt: Date;
   paymentMethod: PaymentMethodValue;
   createNextRenewal: boolean;
   userId: string;
+  amount?: number;
+  salePaymentId?: string;
+  recordOnly?: boolean;
+  confirmation?: ConfirmationOptions;
 }) {
-  return prisma.$transaction(
-    async (transaction) => {
-      const renewal =
-        await transaction.renewal.findUnique({
-          where: {
-            id: renewalId,
-          },
-          select: {
-            id: true,
-            clientId: true,
-            subscriptionId: true,
-            description: true,
-            amount: true,
-            dueDate: true,
-            status: true,
-          },
-        });
+  return prisma.$transaction(async (tx) => {
+    await lockRenewal(tx, input.renewalId);
+    const renewal = await tx.renewal.findUnique({ where: { id: input.renewalId } });
+    if (!renewal) throw new InvalidRenewalPayment();
+    const alreadyClosed = {
+      state: "already-closed" as const,
+      nextRenewalCreated: false,
+      confirmationId: null,
+      nextDueDate: null,
+      clientId: renewal.clientId,
+      subscriptionId: renewal.subscriptionId,
+    };
+    const open = openStatuses.some(status => status === renewal.status);
+    if (input.recordOnly ? !["PAID", "RENEWED"].includes(renewal.status) : !open) return alreadyClosed;
 
-      if (!renewal) {
-        throw new Error(
-          "La renovación seleccionada no existe.",
-        );
-      }
+    const reference = `renewal:${renewal.id}`;
+    const payments = await tx.payment.findMany({
+      where: {
+        clientId: renewal.clientId,
+        reference,
+        status: { in: ["PAID", "PENDING", "OVERDUE"] },
+        OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
+      },
+      orderBy: { updatedAt: "desc" },
+    });
+    const existing = payments.find(p => p.status === "PAID") ?? payments[0];
+    if (input.recordOnly && existing?.status === "PAID") return alreadyClosed;
+    const amount = Number(renewal.amount) || Number(existing?.amount) || input.amount;
+    if (!amount || !Number.isSafeInteger(amount) || amount <= 0 || amount > 9_999_999_999) {
+      throw new InvalidRenewalPayment();
+    }
+    if (Number(renewal.amount) !== amount) {
+      await tx.renewal.update({ where: { id: renewal.id }, data: { amount } });
+    }
 
-      if (
-        !openStatuses.includes(
-          renewal.status as
-            (typeof openStatuses)[number],
-        )
-      ) {
-        return {
-          state: "already-closed" as const,
-          nextRenewalCreated: false,
-          nextDueDate: null,
+    // An existing sale is linked only at the operator's explicit request.
+    const salePayment = input.salePaymentId
+      ? await tx.salePayment.findFirst({
+          where: { id: input.salePaymentId, ...salePaymentForRenewalWhere(renewal.clientId, amount) },
+        })
+      : null;
+    if (input.salePaymentId && (!salePayment || existing?.status === "PAID")) {
+      throw new InvalidRenewalPayment();
+    }
+    const paidAt = salePayment
+      ? new Date(`${salePayment.paidAt.toISOString().slice(0, 10)}T12:00:00Z`)
+      : input.paidAt;
+    const paid = {
+      status: "PAID" as const,
+      amount,
+      paidAt,
+      method: salePayment?.method ?? input.paymentMethod,
+      subscriptionId: renewal.subscriptionId,
+      notes: appendNote(existing?.notes ?? null, `Pago confirmado el ${formatDate(paidAt)}.`),
+    };
+
+    let payment = existing;
+    if (!existing) {
+      payment = await tx.payment.create({
+        data: {
+          ...paid,
           clientId: renewal.clientId,
-          subscriptionId:
-            renewal.subscriptionId,
-        };
-      }
-
-      const reference =
-        `renewal:${renewal.id}`;
-      const paymentCandidates =
-        await transaction.payment.findMany({
-          where: {
-            clientId: renewal.clientId,
-            reference,
-            status: {
-              notIn: [
-                "CANCELLED",
-                "REFUNDED",
-              ],
-            },
-          },
-          orderBy: {
-            updatedAt: "desc",
-          },
-        });
-      let payment =
-        paymentCandidates.find(
-          (candidate) =>
-            !candidate.notes?.includes(
-              "[PRUEBA]",
-            ),
-        ) ?? null;
-
-      if (
-        payment &&
-        payment.status !== "PAID"
-      ) {
-        payment =
-          await transaction.payment.update({
-            where: {
-              id: payment.id,
-            },
-            data: {
-              status: "PAID",
-              paidAt,
-              method: paymentMethod,
-              notes: appendNote(
-                payment.notes,
-                `Pago confirmado al regularizar la renovación el ${formatDate(
-                  paidAt,
-                )}.`,
-              ),
-            },
-          });
-      }
-
-      if (!payment && renewal.amount !== null) {
-        payment =
-          await transaction.payment.create({
-            data: {
-              clientId: renewal.clientId,
-              subscriptionId:
-                renewal.subscriptionId,
-              description:
-                renewal.description,
-              amount: renewal.amount,
-              dueDate: renewal.dueDate,
-              paidAt,
-              status: "PAID",
-              method: paymentMethod,
-              reference,
-              notes:
-                `Pago registrado al confirmar manualmente la renovación el ${formatDate(
-                  paidAt,
-                )}.`,
-            },
-          });
-      }
-
-      return settleRenewalInTransaction(
-        transaction,
-        {
-          renewalId,
-          settledAt: paidAt,
-          source: "manual",
-          paymentId: payment?.id,
-          createNextRenewal,
-          userId,
+          description: renewal.description,
+          dueDate: renewal.dueDate,
+          reference,
         },
-      );
-    },
-  );
+      });
+    } else if (existing.status !== "PAID") {
+      const updated = await tx.payment.updateMany({
+        where: { id: existing.id, status: { in: ["PENDING", "OVERDUE"] } },
+        data: paid,
+      });
+      if (!updated.count) throw new InvalidRenewalPayment();
+      payment = { ...existing, paidAt };
+    }
+
+    if (salePayment) {
+      const linked = await tx.salePayment.updateMany({
+        where: {
+          id: salePayment.id,
+          ...salePaymentForRenewalWhere(renewal.clientId, amount),
+          updatedAt: salePayment.updatedAt,
+        },
+        data: {
+          reference: `payment:${payment.id}`,
+          notes: appendNote(
+            salePayment.notes,
+            `Vinculado a renovación ${renewal.id}.` +
+              (salePayment.reference ? ` Referencia previa: ${salePayment.reference}` : ""),
+          ),
+        },
+      });
+      if (!linked.count) throw new InvalidRenewalPayment();
+    }
+
+    if (input.recordOnly) {
+      await tx.activityLog.create({
+        data: {
+          userId: input.userId,
+          clientId: renewal.clientId,
+          projectId: renewal.projectId,
+          entityType: "Renewal",
+          entityId: renewal.id,
+          action: "RENEWAL_PAYMENT_LINKED",
+          description: "Pago vinculado al ciclo cerrado.",
+          metadata: {
+            paymentId: payment.id,
+            salePaymentId: salePayment?.id ?? null,
+            amount,
+            paidAt: paidAt.toISOString(),
+          },
+        },
+      });
+      return { ...alreadyClosed, state: "payment-linked" as const };
+    }
+
+    return settleRenewalInTransaction(tx, {
+      renewalId: renewal.id,
+      source: "manual",
+      userId: input.userId,
+      settledAt: payment.paidAt ?? paidAt,
+      paymentId: payment.id,
+      paymentClientId: renewal.clientId,
+      paidAmount: existing?.status === "PAID" ? Number(existing.amount) : amount,
+      createNextRenewal: input.createNextRenewal,
+      confirmation: input.confirmation,
+    });
+  });
 }
 
 export async function reconcileRenewalRecords(): Promise<RenewalReconciliationResult> {
@@ -616,6 +674,7 @@ export async function reconcileRenewalRecords(): Promise<RenewalReconciliationRe
               `renewal:${renewal.id}`,
           ),
         },
+        status: { notIn: ["CANCELLED", "REFUNDED"] },
         OR: [
           {
             status: "PAID",
@@ -672,23 +731,26 @@ export async function reconcileRenewalRecords(): Promise<RenewalReconciliationRe
       const outcome =
         await prisma.$transaction(
           async (transaction) => {
-            if (
-              payment.status !== "PAID"
-            ) {
-              await transaction.payment.update({
-                where: {
-                  id: payment.id,
-                },
+            await lockRenewal(transaction, renewalId);
+            const current = await transaction.payment.findUnique({
+              where: { id: payment.id },
+              select: { status: true, notes: true, updatedAt: true },
+            });
+            if (!current || current.status === "CANCELLED" || current.status === "REFUNDED" ||
+                current.notes?.includes("[PRUEBA]") || current.updatedAt.getTime() !== payment.updatedAt.getTime()) {
+              return null;
+            }
+            if (payment.status !== "PAID" || !payment.paidAt) {
+              const updated = await transaction.payment.updateMany({
+                where: { id: payment.id, status: current.status },
                 data: {
                   status: "PAID",
                   paidAt: settledAt,
-                  method: "FLOW",
-                  notes: appendNote(
-                    payment.notes,
-                    "Pago reconciliado desde una orden Flow confirmada.",
-                  ),
+                  method: paidFlowOrder ? "FLOW" : payment.method,
+                  notes: appendNote(payment.notes, "Fecha de pago reconciliada."),
                 },
               });
+              if (!updated.count) return null;
             }
 
             return settleRenewalInTransaction(
@@ -698,13 +760,14 @@ export async function reconcileRenewalRecords(): Promise<RenewalReconciliationRe
                 settledAt,
                 source: "paid-payment",
                 paymentId: payment.id,
+                paymentClientId: payment.clientId,
                 createNextRenewal: true,
               },
             );
           },
         );
 
-      if (outcome.state === "reconciled") {
+      if (outcome?.state === "reconciled") {
         result.reconciled += 1;
         if (outcome.nextRenewalCreated) {
           result.nextRenewalsCreated += 1;
@@ -740,8 +803,7 @@ export async function reconcileRenewalRecords(): Promise<RenewalReconciliationRe
 
     if (
       !authoritativeNextDate ||
-      authoritativeNextDate.getTime() <=
-        renewal.dueDate.getTime()
+      authoritativeNextDate <= getDayBounds(renewal.dueDate).end
     ) {
       continue;
     }
@@ -759,7 +821,7 @@ export async function reconcileRenewalRecords(): Promise<RenewalReconciliationRe
         createNextRenewal: true,
       });
 
-      if (outcome.state === "reconciled") {
+      if (outcome?.state === "reconciled") {
         result.reconciled += 1;
         if (outcome.nextRenewalCreated) {
           result.nextRenewalsCreated += 1;

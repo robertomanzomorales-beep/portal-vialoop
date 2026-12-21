@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useActionState, useMemo, useState, useTransition } from "react";
 import {
@@ -74,7 +75,10 @@ export default function PlanningManager({
               .toLowerCase()
               .includes(normalized),
       )
-      .toSorted((first, second) => first.metadata.dueDate.localeCompare(second.metadata.dueDate));
+      .toSorted((first, second) => {
+        const completed = Number(first.metadata.status === "COMPLETED") - Number(second.metadata.status === "COMPLETED");
+        return completed || first.metadata.dueDate.localeCompare(second.metadata.dueDate);
+      });
   }, [query, status, tasks]);
 
   const openEditor = (task: ScheduledTaskRecord | null) => {
@@ -111,19 +115,14 @@ export default function PlanningManager({
     <section className={styles.manager}>
       <div className={styles.managerHeader}>
         <div>
-          <span className={styles.eyebrow}>Agenda operativa</span>
-          <h2>Trabajos y tareas</h2>
-          <p>
-            El cliente se selecciona desde su ficha maestra y los plazos aparecen
-            automáticamente en el calendario general de Seguimiento.
-          </p>
+          <h2>{initialClientId ? "Tareas del cliente" : "Tareas del equipo"}</h2>
         </div>
         <button className={styles.primaryButton} onClick={() => openEditor(null)} type="button">
-          + Nuevo trabajo
+          Nueva tarea
         </button>
       </div>
 
-      <div className={styles.workspace}>
+      <div className={initialClientId ? styles.scopedWorkspace : styles.workspace}>
         <form
           action={saveAction}
           className={styles.editor}
@@ -133,8 +132,7 @@ export default function PlanningManager({
           <input name="id" type="hidden" value={editing?.id ?? ""} />
           <div className={styles.panelHeading}>
             <div>
-              <span>Registro manual</span>
-              <strong>{editing ? `Editar ${editing.metadata.title}` : "Programar trabajo"}</strong>
+              <strong>{editing ? `Editar ${editing.metadata.title}` : "Programar tarea"}</strong>
             </div>
             {editing ? (
               <button className={styles.textButton} onClick={() => openEditor(null)} type="button">Crear otro</button>
@@ -144,22 +142,26 @@ export default function PlanningManager({
             <span>Trabajo o tarea *</span>
             <input defaultValue={editing?.metadata.title} name="title" required />
           </label>
+          {initialClientId ? (
+            <input name="clientId" type="hidden" value={initialClientId} />
+          ) : (
+            <label>
+              <span>Cliente</span>
+              <select
+                name="clientId"
+                onChange={(event) => {
+                  setSelectedClientId(event.target.value);
+                  setSelectedProjectId("");
+                }}
+                value={selectedClientId}
+              >
+                <option value="">Trabajo interno, sin cliente</option>
+                {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+              </select>
+            </label>
+          )}
           <label>
-            <span>Cliente</span>
-            <select
-              name="clientId"
-              onChange={(event) => {
-                setSelectedClientId(event.target.value);
-                setSelectedProjectId("");
-              }}
-              value={selectedClientId}
-            >
-              <option value="">Trabajo interno, sin cliente</option>
-              {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
-            </select>
-          </label>
-          <label>
-            <span>Proyecto (opcional)</span>
+            <span>Servicio (opcional)</span>
             <select
               disabled={!selectedClientId || availableProjects.length === 0}
               name="projectId"
@@ -170,8 +172,8 @@ export default function PlanningManager({
                 {!selectedClientId
                   ? "Primero selecciona un cliente"
                   : availableProjects.length === 0
-                    ? "Cliente sin proyecto registrado"
-                    : "Sin proyecto específico"}
+                    ? "Sin servicios registrados"
+                    : "Sin servicio específico"}
               </option>
               {availableProjects.map((project) => (
                 <option key={project.id} value={project.id}>{project.name}</option>
@@ -206,31 +208,33 @@ export default function PlanningManager({
             <p className={saveState.ok ? styles.feedbackSuccess : styles.feedbackError}>{saveState.message}</p>
           ) : null}
           <button className={styles.primaryButton} disabled={savePending} type="submit">
-            {savePending ? "Guardando..." : editing ? "Guardar cambios" : "Programar trabajo"}
+            {savePending ? "Guardando..." : editing ? "Guardar cambios" : "Programar tarea"}
           </button>
         </form>
 
-        <form action={importAction} className={styles.importPanel}>
-          <div className={styles.panelHeading}>
-            <div>
-              <span>Importación</span>
-              <strong>Carta Gantt Excel</strong>
+        {!initialClientId && (
+          <form action={importAction} className={styles.importPanel}>
+            <div className={styles.panelHeading}>
+              <div>
+                <span>Importación</span>
+                <strong>Carta Gantt Excel</strong>
+              </div>
             </div>
-          </div>
-          <p>
-            Admite XLSX, XLS o CSV. Reconoce columnas como Tarea, Inicio, Fin, Responsable, Cliente, Estado y Notas.
-          </p>
-          <label className={styles.fileField}>
-            <span>Archivo máximo 5 MB</span>
-            <input accept=".xlsx,.csv" name="file" required type="file" />
-          </label>
-          {importState.message ? (
-            <p className={importState.ok ? styles.feedbackSuccess : styles.feedbackError}>{importState.message}</p>
-          ) : null}
-          <button className={styles.secondaryButton} disabled={importPending} type="submit">
-            {importPending ? "Importando..." : "Importar planificación"}
-          </button>
-        </form>
+            <p>
+              Admite XLSX o CSV. Reconoce columnas como Tarea, Inicio, Fin, Responsable, Cliente, Estado y Notas.
+            </p>
+            <label className={styles.fileField}>
+              <span>Archivo máximo 5 MB</span>
+              <input accept=".xlsx,.csv" name="file" required type="file" />
+            </label>
+            {importState.message ? (
+              <p className={importState.ok ? styles.feedbackSuccess : styles.feedbackError}>{importState.message}</p>
+            ) : null}
+            <button className={styles.secondaryButton} disabled={importPending} type="submit">
+              {importPending ? "Importando..." : "Importar planificación"}
+            </button>
+          </form>
+        )}
       </div>
 
       <div className={styles.filters}>
@@ -259,7 +263,7 @@ export default function PlanningManager({
         {filtered.length === 0 ? (
           <div className={styles.emptyState}>
             <strong>No hay trabajos para mostrar</strong>
-            <span>Registra una tarea o importa una planificación.</span>
+            <span>Registra una tarea o revisa los filtros.</span>
           </div>
         ) : filtered.map((task) => {
           const overdue = task.metadata.status !== "COMPLETED" && task.metadata.dueDate < today;
@@ -272,7 +276,11 @@ export default function PlanningManager({
                 </span>
                 <strong>{task.metadata.title}</strong>
                 <small>
-                  {task.metadata.clientName || "Trabajo interno"}
+                  {task.metadata.clientId ? (
+                    <Link href={`/clientes/${task.metadata.clientId}?vista=tareas`}>
+                      {task.metadata.clientName}
+                    </Link>
+                  ) : "Trabajo interno"}
                   {task.metadata.projectName ? ` · ${task.metadata.projectName}` : ""}
                 </small>
               </div>

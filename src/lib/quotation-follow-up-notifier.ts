@@ -9,7 +9,6 @@ import {
   type QuotationMetadata,
 } from "@/lib/quotation";
 import { buildQuotationExpiryAlertEmail } from "@/lib/quotation-follow-up-email";
-import { registerQuotationInFollowUp } from "@/lib/quotation-follow-up";
 
 export type QuotationFollowUpAlertResult = {
   reviewed: number;
@@ -103,11 +102,11 @@ function portalUrl() {
 
   try {
     return new URL(
-      "/seguimiento",
+      "/cotizaciones",
       origin,
     ).toString();
   } catch {
-    return "https://portal-vialoop.vercel.app/seguimiento";
+    return "https://portal-vialoop.vercel.app/cotizaciones";
   }
 }
 
@@ -203,86 +202,32 @@ export async function processQuotationFollowUpAlerts(): Promise<QuotationFollowU
         userId: true,
         clientId: true,
         metadata: true,
-        client: {
-          select: {
-            phone: true,
-            mainContactName: true,
-          },
-        },
+        client: { select: { status: true } },
       },
     });
 
   result.reviewed = logs.length;
 
   for (const log of logs) {
-    let quotation =
+    const quotation =
       parseQuotationMetadata(
         log.metadata,
       );
 
     if (
+      log.client?.status !== "ACTIVE" ||
       !quotation ||
       quotation.emailStatus !== "SENT"
     ) {
       continue;
     }
 
-    if (quotation.followUpDismissedAt) {
+    if (
+      quotation.followUpDismissedAt || quotation.acceptedAt ||
+      ["ACCEPTED", "PAID", "REJECTED"].includes(quotation.commercialStatus)
+    ) {
       result.skipped += 1;
       continue;
-    }
-
-    if (!quotation.followUpId) {
-      try {
-        const followUpId =
-          await registerQuotationInFollowUp({
-            quotationId: log.id,
-            quotation,
-            userId: log.userId,
-            clientId: log.clientId,
-            clientPhone:
-              log.client?.phone,
-            clientContactName:
-              log.client
-                ?.mainContactName,
-          });
-        quotation = {
-          ...quotation,
-          followUpId,
-          followUpRegisteredAt:
-            new Date().toISOString(),
-        };
-
-        await prisma.activityLog.update({
-          where: {
-            id: log.id,
-          },
-          data: {
-            metadata: json(quotation),
-          },
-        });
-
-        result.registered += 1;
-        result.details.push({
-          quotation: quotation.number,
-          client: quotation.clientName,
-          status: "registered",
-          message:
-            "Cotización incorporada al seguimiento comercial.",
-        });
-      } catch (error) {
-        result.errors += 1;
-        result.details.push({
-          quotation: quotation.number,
-          client: quotation.clientName,
-          status: "error",
-          message: `No se pudo registrar en Seguimiento: ${errorMessage(error)}`,
-        });
-        console.error(
-          `Error al incorporar ${quotation.number} en Seguimiento:`,
-          error,
-        );
-      }
     }
 
     const daysUntilExpiry =
@@ -374,7 +319,7 @@ export async function processQuotationFollowUpAlerts(): Promise<QuotationFollowU
         text: alert.text,
         html: alert.html,
         fromName:
-          "Vialoop Seguimiento",
+          "Vialoop Cotizaciones",
         replyTo: recipient,
         mailAccount: "default",
       });

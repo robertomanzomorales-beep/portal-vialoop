@@ -242,18 +242,16 @@ export default async function PlansPage({
           <h1>Planes</h1>
 
           <p>
-            Crea el producto comercial una sola vez y asígnalo a
-            los clientes que lo contraten, conservando en cada
-            suscripción su propio precio y ciclo de cobro.
+            Asigna un plan a cada cliente y define el precio, el ciclo y la primera cuota.
           </p>
         </div>
 
         <div className={styles.headerActions}>
           <Link
             className={styles.secondaryButton}
-            href="/"
+            href="/suscripciones"
           >
-            Volver al dashboard
+            Ver suscripciones
           </Link>
 
           <Link
@@ -270,36 +268,6 @@ export default async function PlansPage({
           {resultMessage}
         </div>
       )}
-
-      <section className={styles.workflowPanel}>
-        <div className={styles.workflowIntro}>
-          <span className={styles.eyebrow}>Flujo recomendado</span>
-          <h2>Del catálogo al cliente, sin duplicar información</h2>
-          <p>
-            El plan define la oferta de Vialoop. La suscripción es
-            el acuerdo particular con cada cliente.
-          </p>
-        </div>
-
-        <div className={styles.workflowSteps}>
-          <div>
-            <strong>Plan comercial</strong>
-            <span>Nombre, alcance, precio base y nivel de servicio.</span>
-          </div>
-          <div>
-            <strong>Asignación al cliente</strong>
-            <span>Cliente y proyecto asociado, cuando corresponda.</span>
-          </div>
-          <div>
-            <strong>Suscripción</strong>
-            <span>Ciclo, precio acordado, vigencia y renovación.</span>
-          </div>
-        </div>
-
-        <Link className={styles.workflowAction} href="/suscripciones/nuevo">
-          Asignar plan existente
-        </Link>
-      </section>
 
       <section className={styles.summary}>
         <article>
@@ -522,14 +490,9 @@ export default async function PlansPage({
                       </td>
 
                       <td>
-                        <strong
-                          className={styles.metricValue}
-                        >
-                          {
-                            plan._count
-                              .subscriptions
-                          }
-                        </strong>
+                        <Link className={styles.assignButton} href={`/suscripciones?q=${encodeURIComponent(plan.name)}`}>
+                          {plan._count.subscriptions} · Ver
+                        </Link>
                       </td>
 
                       <td>

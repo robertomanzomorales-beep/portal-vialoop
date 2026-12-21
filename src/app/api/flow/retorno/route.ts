@@ -1,10 +1,12 @@
-import {
-  NextResponse,
-} from "next/server";
+import { signFlowResult } from "@/lib/flow-result";
+import { after, NextResponse } from "next/server";
+import { sendQueuedConfirmation } from "@/lib/renewal-confirmation-email";
 
 import {
   synchronizeFlowPayment,
 } from "@/lib/flow-payment-processor";
+
+export const maxDuration = 60;
 
 export const runtime =
   "nodejs";
@@ -76,23 +78,16 @@ export async function POST(
       );
 
     const result =
-      await synchronizeFlowPayment(
-        token,
-      );
+      await synchronizeFlowPayment(token);
 
-    resultUrl.searchParams.set(
-      "estado",
-      getPublicState(
-        result.state,
-      ),
-    );
+    const confirmationId = result.confirmationId;
+    if (confirmationId) {
+      after(async () => {
+        await sendQueuedConfirmation(confirmationId);
+      });
+    }
 
-    resultUrl.searchParams.set(
-      "orden",
-      String(
-        result.flowOrder,
-      ),
-    );
+    signFlowResult(resultUrl, getPublicState(result.state), result.flowOrder);
 
     return NextResponse.redirect(
       resultUrl,

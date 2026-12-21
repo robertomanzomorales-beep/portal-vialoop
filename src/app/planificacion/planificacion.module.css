@@ -1,81 +1,21 @@
-.page {
-  display: grid;
-  width: min(100%, 1680px);
-  min-height: 100vh;
-  margin: 0 auto;
-  gap: 18px;
-  padding: 28px clamp(20px, 3vw, 36px) 42px;
-  color: var(--portal-text);
-}
-
-.hero h1 {
-  margin: 6px 0 7px;
-}
-
-.hero p,
-.managerHeader p {
-  max-width: 720px;
-  margin: 0;
-  color: var(--portal-muted);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.eyebrow {
-  color: var(--portal-muted);
-  font-size: var(--portal-font-caption);
-  font-weight: var(--portal-weight-label);
-  letter-spacing: 0.045em;
-  text-transform: uppercase;
-}
-
-.metrics {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.metrics article,
 .manager {
   border: 1px solid var(--portal-border);
   border-radius: var(--portal-radius-lg);
   background: var(--portal-surface);
   box-shadow: var(--portal-shadow-sm);
-}
-
-.metrics article {
-  display: grid;
-  gap: 6px;
-  padding: 17px 18px;
-}
-
-.metrics span,
-.metrics small {
-  overflow: hidden;
-  color: var(--portal-muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.metrics strong {
-  font-size: 24px;
-  letter-spacing: -0.045em;
-}
-
-.metrics .metricAlert {
-  border-color: var(--portal-danger-border);
-  background: var(--portal-danger-soft);
-}
-
-.metricAlert strong {
-  color: var(--portal-danger);
-}
-
-.manager {
   display: grid;
   gap: 16px;
   padding: 22px;
+}
+
+.scopedWorkspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.taskIdentity a {
+  color: var(--portal-accent);
+  text-decoration: underline;
 }
 
 .managerHeader {
@@ -104,8 +44,8 @@
 }
 
 .primaryButton {
-  border: 1px solid var(--portal-text);
-  background: var(--portal-text);
+  border: 1px solid var(--portal-accent);
+  background: var(--portal-accent);
   color: var(--portal-on-accent);
 }
 
@@ -254,7 +194,7 @@
 
 .filters {
   display: grid;
-  grid-template-columns: minmax(240px, 1fr) 220px;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 220px);
   gap: 10px;
 }
 
@@ -265,7 +205,7 @@
 
 .taskList article {
   display: grid;
-  grid-template-columns: minmax(240px, 1.4fr) minmax(120px, 0.55fr) minmax(150px, 0.7fr) auto;
+  grid-template-columns: minmax(160px, 1.4fr) minmax(80px, 0.55fr) minmax(90px, 0.7fr) auto;
   align-items: center;
   gap: 17px;
   border: 1px solid var(--portal-border);
@@ -399,10 +339,6 @@
 }
 
 @media (max-width: 850px) {
-  .metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .managerHeader {
     align-items: flex-start;
     flex-direction: column;
@@ -410,15 +346,10 @@
 }
 
 @media (max-width: 620px) {
-  .page {
-    padding: 26px 15px 38px;
-  }
-
-  .metrics,
   .editor,
   .filters,
   .taskList article {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .manager {

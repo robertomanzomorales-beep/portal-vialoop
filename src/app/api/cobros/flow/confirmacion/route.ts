@@ -5,45 +5,19 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
 
-async function tokenFromRequest(request: Request) {
-  const formData = await request.formData();
-  const token = formData.get("token");
-
-  if (typeof token !== "string" || !token.trim()) {
-    throw new Error("Flow no envió el token de confirmación.");
+export async function POST(request: Request) {
+  const form = await request.formData().catch(() => null);
+  const tokens = form?.getAll("token");
+  if (tokens?.length !== 1 || typeof tokens[0] !== "string" || !tokens[0].trim()) {
+    return NextResponse.json({ ok: false }, { status: 400 });
   }
 
-  return token.trim();
-}
-
-export async function POST(request: Request) {
   try {
-    const token = await tokenFromRequest(request);
-    const result = await synchronizeSaleFlowPayment(token);
-
-    console.info("Confirmación Flow de cobro manual procesada:", result);
-
-    return new NextResponse("OK", {
-      status: 200,
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-      },
-    });
-  } catch (error) {
-    console.error(
-      "Error al procesar la confirmación Flow de un cobro manual:",
-      error,
-    );
-
-    return NextResponse.json(
-      {
-        ok: false,
-        error:
-          error instanceof Error ? error.message : "Error desconocido.",
-      },
-      {
-        status: 500,
-      },
-    );
+    const { state, alreadyProcessed } = await synchronizeSaleFlowPayment(tokens[0]);
+    console.info("Confirmación Flow de cobro manual", { state, alreadyProcessed });
+    return new NextResponse("OK", { status: 200 });
+  } catch {
+    console.error("No se pudo verificar la confirmación Flow del cobro manual.");
+    return NextResponse.json({ ok: false }, { status: 500 });
   }
 }

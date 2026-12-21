@@ -1,31 +1,12 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import {
-  getProspectStatusLabel,
-  parseProspectMetadata,
-} from "@/lib/prospect";
 import { getMonthlySalesGoal } from "@/lib/sales-goal";
-import { parseExpenseMetadata } from "@/lib/expense";
-import {
-  isClientOperationTask,
-  parseScheduledTaskMetadata,
-} from "@/lib/scheduled-task";
+import { getMonthlyFinancials, getSalesTrend } from "@/lib/monthly-financials";
+import { getPortalAlerts } from "@/lib/portal-alerts";
 import styles from "./page.module.css";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
-
-const activeProjectStatuses = [
-  "DEVELOPMENT",
-  "ACTIVE",
-  "MAINTENANCE",
-] as const;
-
-const actionableRenewalStatuses = [
-  "UPCOMING",
-  "NOTIFIED",
-  "EXPIRED",
-] as const;
 
 function formatCurrency(value: unknown) {
   const amount = Number(value);
@@ -52,25 +33,6 @@ function formatCompactCurrency(value: number) {
     notation: "compact",
     maximumFractionDigits: 1,
   }).format(value);
-}
-
-function formatDate(date: Date | null | undefined) {
-  if (!date) {
-    return "Sin fecha";
-  }
-
-  return new Intl.DateTimeFormat("es-CL", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    timeZone: "America/Santiago",
-  })
-    .format(date)
-    .replace(".", "");
-}
-
-function formatDateKey(dateKey: string) {
-  return formatDate(new Date(`${dateKey}T12:00:00.000Z`));
 }
 
 function formatLongDate(date: Date) {
@@ -105,10 +67,6 @@ function getChileDateKey(date: Date) {
   }).format(date);
 }
 
-function getStartOfDay(date = new Date()) {
-  return new Date(`${getChileDateKey(date)}T00:00:00.000Z`);
-}
-
 function getChileMonthRange(date: Date) {
   const dateParts = new Intl.DateTimeFormat("en-CA", {
     year: "numeric",
@@ -128,84 +86,9 @@ function getChileMonthRange(date: Date) {
   };
 }
 
-function addDays(date: Date, days: number) {
-  const result = new Date(date);
-  result.setUTCDate(result.getUTCDate() + days);
-  result.setUTCHours(23, 59, 59, 999);
-  return result;
-}
-
-function addDateKeyDays(dateKey: string, days: number) {
-  const date = new Date(`${dateKey}T12:00:00.000Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
-function getDaysDifference(dueDate: Date, today: Date) {
-  const dueDateValue = new Date(
-    `${getChileDateKey(dueDate)}T00:00:00.000Z`,
-  ).getTime();
-  const todayValue = new Date(
-    `${getChileDateKey(today)}T00:00:00.000Z`,
-  ).getTime();
-
-  return Math.round((dueDateValue - todayValue) / 86_400_000);
-}
-
-function getDeadlineLabel(days: number) {
-  if (days < 0) {
-    const overdueDays = Math.abs(days);
-    return overdueDays === 1
-      ? "Vencida hace 1 día"
-      : `Vencida hace ${overdueDays} días`;
-  }
-
-  if (days === 0) {
-    return "Vence hoy";
-  }
-
-  if (days === 1) {
-    return "Vence mañana";
-  }
-
-  return `En ${days} días`;
-}
-
-function getFollowUpLabel(dateKey: string, todayKey: string) {
-  if (dateKey < todayKey) {
-    return "Atrasado";
-  }
-
-  if (dateKey === todayKey) {
-    return "Hoy";
-  }
-
-  if (dateKey === addDateKeyDays(todayKey, 1)) {
-    return "Mañana";
-  }
-
-  return formatDateKey(dateKey);
-}
-
-function getUrgencyClass(days: number) {
-  if (days < 0) {
-    return styles.urgencyExpired;
-  }
-
-  if (days <= 7) {
-    return styles.urgencyFinal;
-  }
-
-  return styles.urgencyUpcoming;
-}
-
 export default async function Home() {
   const currentDate = new Date();
-  const today = getStartOfDay(currentDate);
   const todayKey = getChileDateKey(currentDate);
-  const nextSevenDaysKey = addDateKeyDays(todayKey, 7);
-  const nextThirtyDaysKey = addDateKeyDays(todayKey, 30);
-  const nextThirtyDays = addDays(today, 30);
   const currentMonth = getChileMonthRange(currentDate);
   const trendStart = new Date(
     Date.UTC(
@@ -214,210 +97,41 @@ export default async function Home() {
       1,
     ),
   );
-  const activeRenewalScope = {
-    status: {
-      in: [...actionableRenewalStatuses],
-    },
-    client: {
-      status: "ACTIVE" as const,
-    },
-    OR: [
-      { projectId: null },
-      {
-        project: {
-          status: {
-            in: [...activeProjectStatuses],
-          },
-        },
-      },
-    ],
-  };
-
+  const year = currentMonth.start.getUTCFullYear();
+  const month = currentMonth.start.getUTCMonth() + 1;
   const [
     clientCount,
     openRequestCount,
-    upcomingRenewalCount,
-    overdueRenewalCount,
-    pendingPaymentCount,
-    pendingPaymentAmountResult,
-    prospectLogs,
-    expenseLogs,
-    taskLogs,
-    priorityRenewals,
-    monthlySalesAmountResult,
-    monthlySalesCount,
-    monthlyHostingAmountResult,
-    monthlyHostingCount,
-    monthlySalePaymentsAmountResult,
+    pending,
+    alerts,
+    { summary },
     monthlySalesTarget,
-    trendSales,
-    trendHostingPayments,
+    trend,
     activeSubscriptions,
   ] = await Promise.all([
-    prisma.client.count({
-      where: { status: "ACTIVE" },
-    }),
+    prisma.client.count({ where: { status: "ACTIVE" } }),
     prisma.supportRequest.count({
       where: {
-        status: {
-          notIn: ["COMPLETED", "REJECTED", "OUT_OF_SCOPE"],
-        },
-        OR: [
-          { clientId: null },
-          { client: { status: "ACTIVE" } },
+        status: { notIn: ["COMPLETED", "REJECTED", "OUT_OF_SCOPE"] },
+        OR: [{ clientId: null }, { client: { status: "ACTIVE" } }],
+      },
+    }),
+    prisma.payment.aggregate({
+      where: {
+        status: { in: ["PENDING", "OVERDUE"] },
+        client: { status: "ACTIVE" },
+        AND: [
+          { OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] },
+          { OR: [{ subscriptionId: null }, { subscription: { status: "ACTIVE" } }] },
         ],
       },
-    }),
-    prisma.renewal.count({
-      where: {
-        ...activeRenewalScope,
-        dueDate: { gte: today, lte: nextThirtyDays },
-      },
-    }),
-    prisma.renewal.count({
-      where: {
-        ...activeRenewalScope,
-        dueDate: { lt: today },
-      },
-    }),
-    prisma.payment.count({
-      where: {
-        status: { in: ["PENDING", "OVERDUE"] },
-        client: { status: "ACTIVE" },
-      },
-    }),
-    prisma.payment.aggregate({
-      where: {
-        status: { in: ["PENDING", "OVERDUE"] },
-        client: { status: "ACTIVE" },
-      },
       _sum: { amount: true },
+      _count: true,
     }),
-    prisma.activityLog.findMany({
-      where: { entityType: "Prospect" },
-      orderBy: { createdAt: "desc" },
-      take: 500,
-      select: {
-        id: true,
-        createdAt: true,
-        metadata: true,
-      },
-    }),
-    prisma.activityLog.findMany({
-      where: { entityType: "Expense" },
-      orderBy: { createdAt: "desc" },
-      take: 500,
-      select: { id: true, metadata: true },
-    }),
-    prisma.activityLog.findMany({
-      where: { entityType: "ScheduledTask" },
-      orderBy: { createdAt: "desc" },
-      take: 1500,
-      select: {
-        id: true,
-        metadata: true,
-      },
-    }),
-    prisma.renewal.findMany({
-      where: {
-        ...activeRenewalScope,
-        dueDate: { lte: nextThirtyDays },
-      },
-      orderBy: { dueDate: "asc" },
-      take: 5,
-      include: {
-        client: {
-          select: {
-            businessName: true,
-            tradeName: true,
-          },
-        },
-        project: {
-          select: {
-            name: true,
-            domain: true,
-          },
-        },
-      },
-    }),
-    prisma.sale.aggregate({
-      where: {
-        status: "ACTIVE",
-        saleDate: {
-          gte: currentMonth.start,
-          lt: currentMonth.end,
-        },
-      },
-      _sum: { netAmount: true },
-    }),
-    prisma.sale.count({
-      where: {
-        status: "ACTIVE",
-        saleDate: {
-          gte: currentMonth.start,
-          lt: currentMonth.end,
-        },
-      },
-    }),
-    prisma.payment.aggregate({
-      where: {
-        status: "PAID",
-        paidAt: {
-          gte: currentMonth.start,
-          lt: currentMonth.end,
-        },
-      },
-      _sum: { amount: true },
-    }),
-    prisma.payment.count({
-      where: {
-        status: "PAID",
-        paidAt: {
-          gte: currentMonth.start,
-          lt: currentMonth.end,
-        },
-      },
-    }),
-    prisma.salePayment.aggregate({
-      where: {
-        paidAt: {
-          gte: currentMonth.start,
-          lt: currentMonth.end,
-        },
-        sale: { status: "ACTIVE" },
-      },
-      _sum: { amount: true },
-    }),
-    getMonthlySalesGoal(
-      currentMonth.start.getUTCFullYear(),
-      currentMonth.start.getUTCMonth() + 1,
-    ),
-    prisma.sale.findMany({
-      where: {
-        status: "ACTIVE",
-        saleDate: {
-          gte: trendStart,
-          lt: currentMonth.end,
-        },
-      },
-      select: {
-        saleDate: true,
-        netAmount: true,
-      },
-    }),
-    prisma.payment.findMany({
-      where: {
-        status: "PAID",
-        paidAt: {
-          gte: trendStart,
-          lt: currentMonth.end,
-        },
-      },
-      select: {
-        paidAt: true,
-        amount: true,
-      },
-    }),
+    getPortalAlerts().catch(() => null),
+    getMonthlyFinancials(year, month),
+    getMonthlySalesGoal(year, month),
+    getSalesTrend(trendStart, currentMonth.end),
     prisma.subscription.findMany({
       where: {
         status: "ACTIVE",
@@ -436,106 +150,15 @@ export default async function Home() {
     }),
   ]);
 
-  const prospects = prospectLogs
-    .map((log) => ({
-      id: log.id,
-      createdAt: log.createdAt,
-      metadata: parseProspectMetadata(log.metadata),
-    }))
-    .filter(
-      (
-        item,
-      ): item is typeof item & {
-        metadata: NonNullable<typeof item.metadata>;
-      } => Boolean(item.metadata),
-    );
-  const openProspects = prospects.filter(
-    ({ metadata }) =>
-      metadata.status !== "WON" && metadata.status !== "LOST",
-  );
-  const datedProspects = openProspects
-    .filter(({ metadata }) => Boolean(metadata.nextFollowUp))
-    .sort((first, second) =>
-      first.metadata.nextFollowUp.localeCompare(
-        second.metadata.nextFollowUp,
-      ),
-    );
-  const overdueFollowUps = datedProspects.filter(
-    ({ metadata }) => metadata.nextFollowUp < todayKey,
-  );
-  const immediateFollowUps = datedProspects.filter(
-    ({ metadata }) =>
-      metadata.nextFollowUp >= todayKey &&
-      metadata.nextFollowUp <= nextSevenDaysKey,
-  );
-  const undatedFollowUps = openProspects.filter(
-    ({ metadata }) => !metadata.nextFollowUp,
-  ).length;
-  const expenses = expenseLogs.flatMap((log) => {
-    const expense = parseExpenseMetadata(log.metadata);
-    return expense ? [{ id: log.id, metadata: expense }] : [];
-  });
-  const activeExpenses = expenses.filter(({ metadata }) => metadata.active);
-  const overdueExpenses = activeExpenses.filter(
-    ({ metadata }) => metadata.nextDueDate && metadata.nextDueDate < todayKey,
-  ).length;
-  const upcomingExpenses = activeExpenses.filter(
-    ({ metadata }) =>
-      metadata.nextDueDate >= todayKey && metadata.nextDueDate <= nextThirtyDaysKey,
-  ).length;
-  const activeTasks = taskLogs.flatMap((log) => {
-    const task = parseScheduledTaskMetadata(log.metadata);
-    return task && task.status !== "COMPLETED" && !isClientOperationTask(task)
-      ? [{ id: log.id, metadata: task }]
-      : [];
-  });
-  const overdueTasks = activeTasks.filter(
-    ({ metadata }) => metadata.dueDate < todayKey,
-  ).length;
-  const agendaProspects = datedProspects
-    .filter(
-      ({ metadata }) => metadata.nextFollowUp <= nextThirtyDaysKey,
-    )
-    .slice(0, 6);
-  const pendingPaymentAmount = Number(
-    pendingPaymentAmountResult._sum.amount ?? 0,
-  );
-  const monthlyDirectSalesAmount = Number(
-    monthlySalesAmountResult._sum.netAmount ?? 0,
-  );
-  const monthlyHostingSalesAmount = Math.round(
-    Number(monthlyHostingAmountResult._sum.amount ?? 0) / 1.19,
-  );
-  const monthlySalesAmount =
-    monthlyDirectSalesAmount + monthlyHostingSalesAmount;
-  const monthStartKey = currentMonth.start.toISOString().slice(0, 10);
-  const monthEndKey = currentMonth.end.toISOString().slice(0, 10);
-  const monthlyExpenseTotals = expenses.reduce(
-    (totals, { metadata }) => {
-      if (metadata.category !== "VIALOOP") return totals;
-
-      for (const payment of metadata.payments) {
-        if (payment.paidAt < monthStartKey || payment.paidAt >= monthEndKey) continue;
-        const gross = payment.amount;
-        const net =
-          metadata.taxTreatment === "TAXABLE"
-            ? Math.round(gross / 1.19)
-            : gross;
-        totals.net += net;
-        totals.vat += metadata.taxTreatment === "TAXABLE" ? gross - net : 0;
-      }
-
-      return totals;
-    },
-    { net: 0, vat: 0 },
-  );
-  const monthlyVatPayable =
-    Math.round(monthlySalesAmount * 0.19) - monthlyExpenseTotals.vat;
-  const monthlyCashCollected =
-    Number(monthlySalePaymentsAmountResult._sum.amount ?? 0) +
-    Number(monthlyHostingAmountResult._sum.amount ?? 0);
-  const monthlyOperatingResult = monthlySalesAmount - monthlyExpenseTotals.net;
-  const monthlyCommercialCount = monthlySalesCount + monthlyHostingCount;
+  const renewals = alerts?.items.filter((item) => item.kind === "renewal") ?? [];
+  const overdueRenewals = renewals.filter((item) => item.dateKey < todayKey).length;
+  const otherAlerts = alerts?.items.filter((item) => item.kind !== "renewal") ?? [];
+  const pendingPaymentAmount = Number(pending._sum.amount ?? 0);
+  const pendingPaymentCount = pending._count;
+  const monthlyDirectSalesAmount = summary.manualSalesNet;
+  const monthlyHostingSalesAmount = summary.hostingSalesNet + summary.subscriptionSalesNet;
+  const monthlySalesAmount = summary.netSales;
+  const monthlyCommercialCount = summary.saleCount;
   const monthlySalesProgress =
     monthlySalesTarget > 0
       ? Math.round((monthlySalesAmount / monthlySalesTarget) * 100)
@@ -600,32 +223,8 @@ export default async function Home() {
         1,
       ),
     );
-    const year = monthDate.getUTCFullYear();
-    const month = monthDate.getUTCMonth();
-    const directSales = trendSales
-      .filter(
-        (sale) =>
-          sale.saleDate.getUTCFullYear() === year &&
-          sale.saleDate.getUTCMonth() === month,
-      )
-      .reduce((total, sale) => total + Number(sale.netAmount), 0);
-    const hostingSales = trendHostingPayments
-      .filter(
-        (payment) =>
-          payment.paidAt?.getUTCFullYear() === year &&
-          payment.paidAt?.getUTCMonth() === month,
-      )
-      .reduce(
-        (total, payment) =>
-          total + Math.round(Number(payment.amount) / 1.19),
-        0,
-      );
-
-    return {
-      key: `${year}-${String(month + 1).padStart(2, "0")}`,
-      label: formatMonthLabel(monthDate),
-      total: directSales + hostingSales,
-    };
+    const key = monthDate.toISOString().slice(0, 7);
+    return { key, label: formatMonthLabel(monthDate), total: trend.get(key) ?? 0 };
   });
   const salesTrendMaximum = Math.max(
     1,
@@ -641,64 +240,30 @@ export default async function Home() {
       : currentTrendTotal > 0
         ? 100
         : 0;
-  const quotedProspects = openProspects.filter(
-    ({ metadata }) => metadata.quotations.length > 0,
-  );
-  const quotedPipelineValue = quotedProspects.reduce(
-    (total, { metadata }) => total + (metadata.quotations[0]?.totalAmount ?? 0),
-    0,
-  );
-  const wonProspects = prospects.filter(
-    ({ metadata }) => metadata.status === "WON",
-  ).length;
-  const lostProspects = prospects.filter(
-    ({ metadata }) => metadata.status === "LOST",
-  ).length;
-  const decidedProspects = wonProspects + lostProspects;
-  const conversionRate =
-    decidedProspects > 0
-      ? Math.round((wonProspects / decidedProspects) * 100)
-      : 0;
-  const pipelineStages = [
-    { key: "NEW", label: "Nuevos" },
-    { key: "CONTACTED", label: "Contactados" },
-    { key: "FOLLOW_UP", label: "En seguimiento" },
-    { key: "LATER", label: "En pausa" },
-  ].map((stage) => ({
-    ...stage,
-    count: openProspects.filter(
-      ({ metadata }) => metadata.status === stage.key,
-    ).length,
-  }));
-  const pipelineMaximum = Math.max(
-    1,
-    ...pipelineStages.map((stage) => stage.count),
-  );
-  const agendaCount = overdueFollowUps.length + immediateFollowUps.length;
   const metrics = [
     {
       label: "Clientes activos",
       value: String(clientCount),
-      detail: `${activeSubscriptions.length} planes activos asignados`,
+      detail: `${activeSubscriptions.length} ${activeSubscriptions.length === 1 ? "plan asignado" : "planes asignados"}`,
       href: "/clientes",
       alert: false,
     },
     {
-      label: "Agenda comercial",
-      value: String(agendaCount),
-      detail: `${overdueFollowUps.length} atrasados · ${immediateFollowUps.length} próximos`,
-      href: "/seguimiento",
-      alert: overdueFollowUps.length > 0,
+      label: "Renovaciones",
+      value: alerts ? String(renewals.length) : "—",
+      detail: alerts ? `${overdueRenewals} ${overdueRenewals === 1 ? "vencida" : "vencidas"} · ${renewals.length - overdueRenewals} en 30 días` : "Abrir vencimientos",
+      href: "/renovaciones",
+      alert: overdueRenewals > 0,
     },
     {
       label: "Solicitudes abiertas",
       value: String(openRequestCount),
       detail: "Pendientes de resolución",
-      href: "/solicitudes",
+      href: "/solicitudes?estado=abiertas",
       alert: openRequestCount > 0,
     },
     {
-      label: "Cobros pendientes",
+      label: "Pagos de servicios pendientes",
       value: formatCurrency(pendingPaymentAmount),
       detail: `${pendingPaymentCount} cobro${pendingPaymentCount === 1 ? "" : "s"} activo${pendingPaymentCount === 1 ? "" : "s"}`,
       href: "/pagos",
@@ -720,8 +285,8 @@ export default async function Home() {
           <Link className={styles.secondaryButton} href="/cotizaciones">
             Nueva cotización
           </Link>
-          <Link className={styles.secondaryButton} href="/seguimiento">
-            Abrir agenda
+          <Link className={styles.secondaryButton} href="/hosting/correos">
+            Enviar correo
           </Link>
           <Link className={styles.primaryButton} href="/clientes/nuevo">
             Nuevo cliente
@@ -809,11 +374,11 @@ export default async function Home() {
             <div className={styles.salesMixLegend}>
               <span>
                 <i className={styles.directDot} />
-                Proyectos <strong>{formatCurrency(monthlyDirectSalesAmount)}</strong>
+                Ventas directas <strong>{formatCurrency(monthlyDirectSalesAmount)}</strong>
               </span>
               <span>
                 <i className={styles.hostingDot} />
-                Hosting y renovaciones <strong>{formatCurrency(monthlyHostingSalesAmount)}</strong>
+                Hosting y planes <strong>{formatCurrency(monthlyHostingSalesAmount)}</strong>
               </span>
             </div>
           </div>
@@ -821,19 +386,19 @@ export default async function Home() {
           <div className={styles.pulseMetrics}>
             <Link href="/ventas">
               <small>Caja cobrada</small>
-              <strong>{formatCurrency(monthlyCashCollected)}</strong>
+              <strong>{formatCurrency(summary.cashCollected)}</strong>
             </Link>
-            <Link href="/pagos">
-              <small>Cartera pendiente</small>
-              <strong>{formatCurrency(pendingPaymentAmount)}</strong>
+            <Link href="/ventas">
+              <small>Ventas con IVA</small>
+              <strong>{formatCurrency(summary.grossSales)}</strong>
             </Link>
             <Link href="/ventas">
               <small>IVA neto estimado</small>
-              <strong>{formatCurrency(monthlyVatPayable)}</strong>
+              <strong>{formatCurrency(summary.estimatedVatPayable)}</strong>
             </Link>
             <Link href="/gastos">
               <small>Resultado operativo</small>
-              <strong>{formatCurrency(monthlyOperatingResult)}</strong>
+              <strong>{formatCurrency(summary.operatingResult)}</strong>
             </Link>
           </div>
         </article>
@@ -851,8 +416,9 @@ export default async function Home() {
                   : styles.trendSignalNegative
               }`}
             >
-              {monthOverMonthChange > 0 ? "+" : ""}
-              {monthOverMonthChange}% vs. mes anterior
+              {previousTrendTotal > 0
+                ? `${monthOverMonthChange > 0 ? "+" : ""}${monthOverMonthChange}% vs. mes anterior`
+                : "Sin ventas el mes anterior"}
             </span>
           </div>
 
@@ -865,7 +431,8 @@ export default async function Home() {
               const isCurrentMonth = index === salesTrend.length - 1;
 
               return (
-                <div
+                <Link
+                  href={`/ventas?periodo=${item.key}`}
                   aria-label={`${item.label}: ${formatCurrency(item.total)}`}
                   title={`${item.label}: ${formatCurrency(item.total)}`}
                   className={`${styles.trendColumn} ${
@@ -878,13 +445,13 @@ export default async function Home() {
                     <i style={{ height: `${height}%` }} />
                   </div>
                   <strong>{item.label}</strong>
-                </div>
+                </Link>
               );
             })}
           </div>
 
           <div className={styles.trendFooter}>
-            <span>Venta neta, incluyendo hosting y renovaciones pagadas.</span>
+            <span>Ventas netas por mes</span>
             <strong>{formatCurrency(currentTrendTotal)} este mes</strong>
           </div>
         </article>
@@ -892,7 +459,7 @@ export default async function Home() {
         <article className={styles.recurringPanel}>
           <div className={styles.trendHeader}>
             <div>
-              <h2>Ingreso por planes</h2>
+              <h2>Planes contratados</h2>
             </div>
             <Link className={styles.textAction} href="/suscripciones">
               Gestionar
@@ -900,7 +467,7 @@ export default async function Home() {
           </div>
 
           <div className={styles.recurringSummary}>
-            <span>Ingreso mensual equivalente</span>
+            <span>Valor mensual de los contratos</span>
             <strong>{formatCurrency(monthlyRecurringRevenue)}</strong>
             <p>
               {activeSubscriptions.length} suscripción
@@ -945,246 +512,41 @@ export default async function Home() {
         </article>
       </section>
 
-      <section className={styles.focusGrid}>
-        <article className={styles.panel}>
-          <div className={styles.panelHeader}>
-            <div>
-              <h2>Agenda comercial</h2>
-              <p>Contactos vencidos y programados para los próximos 30 días.</p>
-            </div>
-            <Link className={styles.textAction} href="/seguimiento">
-              Ver calendario
-            </Link>
-          </div>
-
-          {agendaProspects.length === 0 ? (
-            <div className={styles.emptyState}>
-              <span>✓</span>
-              <div>
-                <h3>Agenda al día</h3>
-                <p>No hay seguimientos vencidos ni próximos.</p>
-              </div>
-            </div>
-          ) : (
-            <div className={styles.agendaList}>
-              {agendaProspects.map(({ id, metadata }) => {
-                const quotation = metadata.quotations[0];
-                const isOverdue = metadata.nextFollowUp < todayKey;
-
-                return (
-                  <Link
-                    className={styles.agendaItem}
-                    href={`/seguimiento#prospect-${id}`}
-                    key={id}
-                  >
-                    <span
-                      className={`${styles.agendaDate} ${
-                        isOverdue ? styles.agendaDateOverdue : ""
-                      }`}
-                    >
-                      {getFollowUpLabel(metadata.nextFollowUp, todayKey)}
-                    </span>
-
-                    <span className={styles.agendaMain}>
-                      <strong>{metadata.company}</strong>
-                      <small>
-                        {metadata.contactName || "Contacto sin definir"}
-                        {metadata.interest ? ` · ${metadata.interest}` : ""}
-                      </small>
-                    </span>
-
-                    <span className={styles.agendaContext}>
-                      <small>{getProspectStatusLabel(metadata.status)}</small>
-                      {quotation ? (
-                        <strong>
-                          {quotation.number} · {formatCurrency(quotation.totalAmount)}
-                        </strong>
-                      ) : (
-                        <strong>{metadata.assignedTo || "Sin responsable"}</strong>
-                      )}
-                    </span>
-                  </Link>
-                );
-              })}
-            </div>
-          )}
-        </article>
-
-        <aside className={styles.panel}>
-          <div className={styles.panelHeader}>
-            <div>
-              <h2>Alertas clave</h2>
-            </div>
-          </div>
-
-          <div className={styles.alertList}>
-            <Link
-              className={overdueFollowUps.length > 0 ? styles.alertCritical : ""}
-              href="/seguimiento"
-            >
-              <span>Seguimientos atrasados</span>
-              <strong>{overdueFollowUps.length}</strong>
-            </Link>
-            <Link
-              className={overdueRenewalCount > 0 ? styles.alertCritical : ""}
-              href="/renovaciones"
-            >
-              <span>Renovaciones vencidas</span>
-              <strong>{overdueRenewalCount}</strong>
-            </Link>
-            <Link href="/renovaciones">
-              <span>Vencen en 30 días</span>
-              <strong>{upcomingRenewalCount}</strong>
-            </Link>
-            <Link href="/pagos">
-              <span>Cobros por gestionar</span>
-              <strong>{pendingPaymentCount}</strong>
-            </Link>
-            <Link className={overdueTasks > 0 ? styles.alertCritical : ""} href="/planificacion">
-              <span>Trabajos atrasados</span>
-              <strong>{overdueTasks}</strong>
-            </Link>
-            <Link className={overdueExpenses > 0 ? styles.alertCritical : ""} href="/gastos">
-              <span>Gastos vencidos</span>
-              <strong>{overdueExpenses}</strong>
-            </Link>
-            <Link href="/gastos">
-              <span>Gastos próximos 30 días</span>
-              <strong>{upcomingExpenses}</strong>
-            </Link>
-          </div>
-
-          {undatedFollowUps > 0 && (
-            <Link className={styles.dataWarning} href="/seguimiento">
-              <strong>{undatedFollowUps} oportunidades sin próxima fecha</strong>
-              <span>Ordénalas para que no queden fuera de la agenda.</span>
-            </Link>
-          )}
-        </aside>
-      </section>
-
       <section className={styles.activityGrid}>
-        <article className={styles.panel}>
-          <div className={styles.panelHeader}>
-            <div>
-              <h2>Renovaciones prioritarias</h2>
-              <p>Sólo clientes y proyectos que continúan vigentes.</p>
+        {[
+          { title: "Renovaciones", items: renewals, href: "/renovaciones", label: "Ver todas" },
+          { title: "Avisos", items: otherAlerts, href: "/hosting/correos#historial", label: "Ver correos" },
+        ].map(({ title, items, href, label }) => (
+          <article key={title} className={styles.panel}>
+            <div className={styles.panelHeader}>
+              <h2>{title}</h2>
+              <Link className={styles.textAction} href={href}>{label}</Link>
             </div>
-            <Link className={styles.textAction} href="/renovaciones">
-              Ver todas
-            </Link>
-          </div>
-
-          {priorityRenewals.length === 0 ? (
-            <div className={styles.emptyState}>
-              <span>✓</span>
-              <div>
-                <h3>Sin renovaciones urgentes</h3>
-                <p>No hay vencimientos activos durante los próximos 30 días.</p>
-              </div>
-            </div>
-          ) : (
-            <div className={styles.priorityList}>
-              {priorityRenewals.map((renewal) => {
-                const days = getDaysDifference(renewal.dueDate, currentDate);
-                const service =
-                  renewal.project?.domain ||
-                  renewal.project?.name ||
-                  renewal.description;
-
-                return (
-                  <Link
-                    className={styles.priorityItem}
-                    href={`/clientes/${renewal.clientId}`}
-                    key={renewal.id}
-                  >
+            {items.length ? (
+              <div className={styles.priorityList}>
+                {items.slice(0, 5).map((item) => (
+                  <Link className={styles.priorityItem} href={item.href} key={item.id}>
                     <span className={styles.priorityMain}>
                       <span className={styles.priorityTopline}>
-                        <strong>
-                          {renewal.client.tradeName ||
-                            renewal.client.businessName}
-                        </strong>
-                        <small
-                          className={`${styles.urgencyBadge} ${getUrgencyClass(
-                            days,
-                          )}`}
-                        >
-                          {getDeadlineLabel(days)}
+                        <strong>{item.title}</strong>
+                        <small className={`${styles.urgencyBadge} ${item.tone === "critical"
+                          ? styles.urgencyExpired : item.tone === "warning" ? styles.urgencyFinal : styles.urgencyUpcoming}`}>
+                          {item.label}
                         </small>
                       </span>
-                      <span>{service}</span>
-                      <small>{formatDate(renewal.dueDate)}</small>
+                      <span>{item.detail}</span>
                     </span>
-                    <strong className={styles.priorityAmount}>
-                      {formatCurrency(renewal.amount)}
-                    </strong>
+                    <small>{item.dateLabel}</small>
                   </Link>
-                );
-              })}
-            </div>
-          )}
-        </article>
-
-        <article className={styles.panel}>
-          <div className={styles.panelHeader}>
-            <div>
-              <h2>Pipeline de oportunidades</h2>
-              <p>Volumen abierto, valor cotizado y conversión histórica.</p>
-            </div>
-            <Link className={styles.textAction} href="/seguimiento">
-              Abrir seguimiento
-            </Link>
-          </div>
-
-          {openProspects.length === 0 ? (
-            <div className={styles.emptyState}>
-              <span>✓</span>
-              <div>
-                <h3>Sin oportunidades abiertas</h3>
-                <p>Agrega prospectos para medir el avance comercial.</p>
-              </div>
-            </div>
-          ) : (
-            <div className={styles.pipelineSnapshot}>
-              <div className={styles.pipelineSummary}>
-                <div>
-                  <span>Oportunidades activas</span>
-                  <strong>{openProspects.length}</strong>
-                </div>
-                <div>
-                  <span>Valor cotizado</span>
-                  <strong>{formatCurrency(quotedPipelineValue)}</strong>
-                </div>
-              </div>
-
-              <div className={styles.pipelineStages}>
-                {pipelineStages.map((stage) => (
-                  <div className={styles.pipelineStage} key={stage.key}>
-                    <span>{stage.label}</span>
-                    <i aria-hidden="true">
-                      <b
-                        style={{
-                          width: `${Math.max(
-                            stage.count > 0 ? 7 : 0,
-                            (stage.count / pipelineMaximum) * 100,
-                          )}%`,
-                        }}
-                      />
-                    </i>
-                    <strong>{stage.count}</strong>
-                  </div>
                 ))}
               </div>
-
-              <div className={styles.pipelineFooter}>
-                <span>
-                  {quotedProspects.length} con cotización · {wonProspects} ganadas
-                </span>
-                <strong>{conversionRate}% conversión</strong>
+            ) : (
+              <div className={styles.emptyState}>
+                <p>{alerts ? "Sin pendientes." : "No se pudieron consultar los avisos."}</p>
               </div>
-            </div>
-          )}
-        </article>
+            )}
+          </article>
+        ))}
       </section>
     </main>
   );

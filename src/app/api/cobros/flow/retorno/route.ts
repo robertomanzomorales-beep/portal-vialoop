@@ -1,3 +1,4 @@
+import { signFlowResult } from "@/lib/flow-result";
 import { NextResponse } from "next/server";
 import { synchronizeSaleFlowPayment } from "@/lib/sale-flow-payment-processor";
 
@@ -35,8 +36,7 @@ export async function POST(request: Request) {
     const token = await tokenFromRequest(request);
     const result = await synchronizeSaleFlowPayment(token);
 
-    resultUrl.searchParams.set("estado", publicState(result.state));
-    resultUrl.searchParams.set("orden", String(result.flowOrder));
+    signFlowResult(resultUrl, publicState(result.state), result.flowOrder);
 
     return NextResponse.redirect(resultUrl, 303);
   } catch (error) {

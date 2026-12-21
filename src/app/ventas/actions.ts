@@ -114,9 +114,14 @@ export async function saveSale(
       };
     }
 
-    await prisma.sale.update({
+    const updated = await prisma.sale.updateMany({
       where: {
         id: saleId,
+        status: "ACTIVE",
+        OR: [
+          { clientId },
+          { payments: { none: { reference: { startsWith: "payment:" } } } },
+        ],
       },
       data: {
         clientId,
@@ -126,6 +131,12 @@ export async function saveSale(
         notes: notes || null,
       },
     });
+    if (!updated.count) {
+      return {
+        ok: false,
+        message: "Revisa el estado de la venta. Si tiene pagos vinculados, debe conservar su cliente.",
+      };
+    }
   } else {
     await prisma.sale.create({
       data: {
@@ -162,6 +173,7 @@ export async function cancelSale(formData: FormData) {
     where: {
       id: saleId,
       status: "ACTIVE",
+      payments: { none: {} },
     },
     data: {
       status: "CANCELLED",
@@ -206,11 +218,18 @@ export async function deleteSale(
   }
 
   try {
-    await prisma.sale.delete({
+    const deleted = await prisma.sale.deleteMany({
       where: {
         id: sale.id,
+        payments: { none: { reference: { startsWith: "payment:" } } },
       },
     });
+    if (!deleted.count) {
+      return {
+        ok: false,
+        message: "Esta venta tiene pagos vinculados. Revisa el cobro asociado.",
+      };
+    }
   } catch (error) {
     console.error(`No se pudo eliminar la venta N.º ${sale.number}.`, error);
 

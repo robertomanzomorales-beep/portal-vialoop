@@ -1,12 +1,11 @@
 "use client";
 
 import {
-  useActionState,
   useEffect,
   useId,
   useState,
+  useTransition,
 } from "react";
-import { useFormStatus } from "react-dom";
 import {
   sendClientWelcomeEmail,
   type WelcomeEmailActionState,
@@ -36,20 +35,6 @@ const defaultRequirements = [
   "Referencias visuales o sitios que representen el estilo esperado.",
 ].join("\n");
 
-function SubmitButton() {
-  const { pending } = useFormStatus();
-
-  return (
-    <button
-      className={styles.primaryButton}
-      disabled={pending}
-      type="submit"
-    >
-      {pending ? "Enviando bienvenida…" : "Enviar correo de bienvenida"}
-    </button>
-  );
-}
-
 export default function WelcomeEmailComposer({
   clientId,
   clientName,
@@ -66,8 +51,9 @@ export default function WelcomeEmailComposer({
   const [subject, setSubject] = useState(
     `Bienvenida a Vialoop · Próximos pasos de ${clientName}`,
   );
-  const action = sendClientWelcomeEmail.bind(null, clientId);
-  const [state, formAction] = useActionState(action, initialState);
+  const [state, setState] = useState(initialState);
+  const [sending, startSending] = useTransition();
+  const submitted = state.status === "success" || state.status === "pending";
 
   useEffect(() => {
     if (!isOpen) {
@@ -76,7 +62,7 @@ export default function WelcomeEmailComposer({
 
     const previousOverflow = document.body.style.overflow;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (!sending && event.key === "Escape") {
         setIsOpen(false);
       }
     };
@@ -88,9 +74,11 @@ export default function WelcomeEmailComposer({
       document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen]);
+  }, [isOpen, sending]);
 
   function confirmSend(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitted || sending) return;
     const confirmed = window.confirm(
       [
         "Este correo se enviará realmente desde Doris.",
@@ -103,16 +91,26 @@ export default function WelcomeEmailComposer({
       ].join("\n"),
     );
 
-    if (!confirmed) {
-      event.preventDefault();
-    }
+    if (!confirmed) return;
+    const data = new FormData(event.currentTarget);
+    data.set("attemptId", window.crypto.randomUUID());
+    startSending(async () => {
+      try {
+        setState(await sendClientWelcomeEmail(clientId, state, data));
+      } catch {
+        setState({ status: "pending", message: "La conexión se interrumpió. Verifica este intento en Correos del cliente." });
+      }
+    });
   }
 
   return (
     <>
       <button
         className={styles.welcomeAction}
-        onClick={() => setIsOpen(true)}
+        onClick={() => {
+          setState(initialState);
+          setIsOpen(true);
+        }}
         type="button"
       >
         <span>Correo de bienvenida</span>
@@ -123,7 +121,7 @@ export default function WelcomeEmailComposer({
         <div
           className={styles.welcomeModalBackdrop}
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
+            if (!sending && event.target === event.currentTarget) {
               setIsOpen(false);
             }
           }}
@@ -148,6 +146,7 @@ export default function WelcomeEmailComposer({
               <button
                 aria-label="Cerrar correo de bienvenida"
                 className={styles.welcomeModalClose}
+                disabled={sending}
                 onClick={() => setIsOpen(false)}
                 type="button"
               >
@@ -175,11 +174,11 @@ export default function WelcomeEmailComposer({
             </div>
 
             <form
-              action={formAction}
+              aria-busy={sending}
               className={styles.welcomeForm}
               onSubmit={confirmSend}
             >
-              <div className={styles.welcomeFormGrid}>
+              <fieldset disabled={sending || submitted} className={styles.welcomeFormGrid} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
                 <label className={styles.field}>
                   <span>Destinatario *</span>
                   <input
@@ -275,7 +274,7 @@ export default function WelcomeEmailComposer({
                     rows={3}
                   />
                 </label>
-              </div>
+              </fieldset>
 
               {state.status !== "idle" ? (
                 <p
@@ -293,18 +292,22 @@ export default function WelcomeEmailComposer({
 
               <footer className={styles.welcomeFormFooter}>
                 <p>
-                  El correo usa la línea visual gris y azul de Vialoop y quedará
-                  registrado en la ficha del cliente.
+                  La bienvenida quedará registrada en Correos del cliente.
                 </p>
                 <div>
                   <button
                     className={styles.secondaryButton}
+                    disabled={sending}
                     onClick={() => setIsOpen(false)}
                     type="button"
                   >
                     Cerrar
                   </button>
-                  <SubmitButton />
+                  {!submitted && (
+                    <button className={styles.primaryButton} disabled={sending} type="submit">
+                      {sending ? "Enviando bienvenida…" : "Enviar correo de bienvenida"}
+                    </button>
+                  )}
                 </div>
               </footer>
             </form>

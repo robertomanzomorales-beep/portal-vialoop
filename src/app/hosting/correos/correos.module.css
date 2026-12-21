@@ -77,6 +77,9 @@
 .fields {
   display: grid;
   gap: 13px;
+  min-width: 0;
+  border: 0;
+  margin: 0;
   padding: 16px 18px 13px;
 }
 
@@ -199,8 +202,38 @@
 }
 
 .history {
+  container-type: inline-size;
+  container-name: mail-history;
+  scroll-margin-top: 76px;
+}
+
+.page > .history {
   margin-top: 17px;
-  scroll-margin-top: 8px;
+}
+
+.history .panelHeader {
+  flex-wrap: wrap;
+}
+
+.historyLinks {
+  display: flex;
+  gap: 8px 15px;
+  flex-wrap: wrap;
+  color: var(--portal-accent);
+  font-size: var(--portal-font-label);
+  font-weight: var(--portal-weight-label);
+}
+
+.historyLinks a[aria-current="page"],
+.historyLinks a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.history > .historyLinks {
+  justify-content: flex-end;
+  border-top: 1px solid var(--portal-border);
+  padding: 12px 18px;
 }
 
 .historyList {
@@ -211,7 +244,7 @@
 
 .historyRow {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 0.8fr) auto;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 0.8fr) 82px 78px;
   align-items: center;
   gap: 9px 15px;
   padding: 13px 18px;
@@ -255,8 +288,52 @@
   color: var(--portal-danger);
 }
 
-.pending {
+.pending,
+.queued {
   color: var(--portal-warning);
+}
+
+.readButton {
+  padding-block: 7px;
+  background: transparent;
+  border: 0;
+  color: var(--portal-accent);
+  font-size: var(--portal-font-label);
+  font-weight: var(--portal-weight-label);
+  cursor: pointer;
+  text-align: right;
+}
+
+.readButton:hover,
+.readButton[aria-expanded="true"] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.mailDetail {
+  grid-column: 1 / -1;
+  border-left: 2px solid var(--portal-border-strong);
+  padding: 6px 14px;
+  overflow-wrap: anywhere;
+  font-size: var(--portal-font-body);
+  line-height: 1.65;
+  color: var(--portal-muted);
+}
+
+.mailDetail p {
+  margin: 0 0 5px;
+}
+
+.mailBody {
+  max-width: 82ch;
+  color: var(--portal-text);
+  white-space: pre-wrap;
+}
+
+.mailDetail a {
+  display: inline-block;
+  margin-top: 12px;
+  white-space: normal;
 }
 
 .feedback,
@@ -333,10 +410,14 @@
 @container portal-content (max-width: 490px) {
   .header { align-items: flex-start; flex-direction: column; }
   .pairedFields { grid-template-columns: minmax(0, 1fr); }
+  .fields input, .fields select, .fields textarea { font-size: 16px; }
+}
+
+@container mail-history (max-width: 710px) {
   .historyRow { grid-template-columns: minmax(0, 1fr) auto; }
   .historyMessage { grid-column: 1; grid-row: 1; }
   .historyContext { grid-column: 1; grid-row: 2; }
-  .historyDate { grid-column: 2; grid-row: 2; }
-  .status { grid-column: 2; grid-row: 1; }
-  .fields input, .fields select, .fields textarea { font-size: 16px; }
+  .historyDate { grid-column: 1; grid-row: 3; }
+  .status { grid-column: 2; grid-row: 1; justify-self: end; }
+  .readButton { grid-column: 2; grid-row: 2 / 4; }
 }

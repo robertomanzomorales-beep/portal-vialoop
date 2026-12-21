@@ -1,6 +1,5 @@
-import {
-  NextResponse,
-} from "next/server";
+import { after, NextResponse } from "next/server";
+import { sendQueuedConfirmation } from "@/lib/renewal-confirmation-email";
 
 import {
   synchronizeFlowPayment,
@@ -12,8 +11,7 @@ export const runtime =
 export const dynamic =
   "force-dynamic";
 
-export const maxDuration =
-  15;
+export const maxDuration = 60;
 
 async function getToken(
   request: Request,
@@ -49,9 +47,14 @@ export async function POST(
       );
 
     const result =
-      await synchronizeFlowPayment(
-        token,
-      );
+      await synchronizeFlowPayment(token);
+
+    const confirmationId = result.confirmationId;
+    if (confirmationId) {
+      after(async () => {
+        await sendQueuedConfirmation(confirmationId);
+      });
+    }
 
     console.info(
       "Confirmación Flow procesada:",
@@ -70,19 +73,15 @@ export async function POST(
       },
     );
   } catch (error) {
-    console.error(
-      "Error al procesar la confirmación de Flow:",
-      error,
-    );
+    console.error("Error al procesar la confirmación de Flow", {
+      kind: error instanceof Error ? error.name : "unknown",
+    });
 
     return NextResponse.json(
       {
         ok: false,
 
-        error:
-          error instanceof Error
-            ? error.message
-            : "Error desconocido.",
+        error: "No se pudo verificar la confirmación de pago.",
       },
       {
         status: 500,

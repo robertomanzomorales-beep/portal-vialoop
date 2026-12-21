@@ -13,6 +13,8 @@ type Props = {
   clientName: string;
   description: string;
   amount: number;
+  renewalId: string | null;
+  recipient: string | null;
 };
 
 function today() {
@@ -53,6 +55,8 @@ export default function PaymentForm({
   clientName,
   description,
   amount,
+  renewalId,
+  recipient,
 }: Props) {
   const [open, setOpen] =
     useState(false);
@@ -306,27 +310,27 @@ export default function PaymentForm({
                   styles.paymentOptions
                 }
               >
-                <label
-                  className={
-                    styles.checkboxField
-                  }
-                >
-                  <input
-                    defaultChecked
-                    name="createNextRenewal"
-                    type="checkbox"
-                  />
-                  <span>
-                    <strong>
-                      Crear próxima renovación
-                    </strong>
-                    <small>
-                      Genera el siguiente
-                      vencimiento según su
-                      ciclo.
-                    </small>
-                  </span>
-                </label>
+                {renewalId && (
+                  <>
+                    <label className={styles.checkboxField}>
+                      <input defaultChecked name="createNextRenewal" type="checkbox" />
+                      <span>
+                        <strong>Programar el próximo vencimiento</strong>
+                        <small>Se calcula desde el vencimiento actual según el ciclo contratado.</small>
+                      </span>
+                    </label>
+                    <label className={styles.checkboxField}>
+                      <input defaultChecked={Boolean(recipient)} disabled={!recipient} name="sendConfirmation" type="checkbox" />
+                      <span>
+                        <strong>Enviar confirmación de pago</strong>
+                        <small>{recipient || "Completa el correo del cliente en su ficha."}</small>
+                      </span>
+                    </label>
+                    <a href={`/renovaciones?renovacion=${renewalId}#renewal-${renewalId}`}>
+                      Vincular una venta ya pagada o editar el correo
+                    </a>
+                  </>
+                )}
 
                 <label
                   className={`${styles.checkboxField} ${styles.testOption}`}

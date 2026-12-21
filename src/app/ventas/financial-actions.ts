@@ -155,12 +155,14 @@ function invoiceFile(formData: FormData) {
   return value;
 }
 
-async function saleBalance(saleId: string) {
-  const sale = await prisma.sale.findUnique({
+async function saleBalance(tx: Prisma.TransactionClient, saleId: string) {
+  await tx.$queryRaw`SELECT id FROM "Sale" WHERE id = ${saleId} FOR UPDATE`;
+  const sale = await tx.sale.findUnique({
     where: { id: saleId },
     select: {
       id: true,
       netAmount: true,
+      clientId: true,
       status: true,
       payments: {
         select: { amount: true },
@@ -180,8 +182,6 @@ async function saleBalance(saleId: string) {
 
   return {
     sale,
-    total,
-    paid,
     balance: Math.max(total - paid, 0),
   };
 }
@@ -199,54 +199,36 @@ export async function registerSalePayment(
     const method = paymentMethod(text(formData, "method"));
     const reference = optionalText(formData, "reference");
     const notes = optionalText(formData, "notes");
-    const summary = await saleBalance(saleId);
-
-    if (summary.sale.status !== "ACTIVE") {
-      throw new Error("No se pueden registrar pagos en una venta anulada.");
+    if (reference?.startsWith("payment:")) {
+      throw new Error("La referencia payment: está reservada para pagos vinculados por el sistema.");
     }
+    const user = await getCurrentUser();
+    if (!user) throw new Error("Vuelve a iniciar sesión para registrar el pago.");
 
-    if (summary.balance <= 0) {
-      throw new Error("La venta ya se encuentra pagada.");
-    }
+    await prisma.$transaction(async (tx) => {
+      const { sale, balance } = await saleBalance(tx, saleId);
+      if (sale.status !== "ACTIVE") {
+        throw new Error("No se pueden registrar pagos en una venta anulada.");
+      }
+      if (balance <= 0) throw new Error("La venta ya se encuentra pagada.");
+      if (amount > balance) {
+        throw new Error(`El abono supera el saldo pendiente de $${balance.toLocaleString("es-CL")}.`);
+      }
 
-    if (amount > summary.balance) {
-      throw new Error(
-        `El abono supera el saldo pendiente de $${summary.balance.toLocaleString(
-          "es-CL",
-        )}.`,
-      );
-    }
-
-    const payment = await prisma.salePayment.create({
-      data: {
-        saleId,
-        amount,
-        paidAt,
-        method,
-        reference,
-        notes,
-      },
-    });
-
-    await prisma.activityLog.create({
-      data: {
-        clientId: (
-          await prisma.sale.findUniqueOrThrow({
-            where: { id: saleId },
-            select: { clientId: true },
-          })
-        ).clientId,
-        action: "SALE_PAYMENT_REGISTERED",
-        entityType: "SalePayment",
-        entityId: payment.id,
-        description: "Se registró un abono manual asociado a una venta.",
-        metadata: {
-          saleId,
-          amount,
-          method,
-          reference,
+      const payment = await tx.salePayment.create({
+        data: { saleId, amount, paidAt, method, reference, notes },
+      });
+      await tx.activityLog.create({
+        data: {
+          userId: user.id,
+          clientId: sale.clientId,
+          action: "SALE_PAYMENT_REGISTERED",
+          entityType: "SalePayment",
+          entityId: payment.id,
+          description: "Se registró un abono manual asociado a una venta.",
+          metadata: { saleId, amount, method, reference },
         },
-      },
+      });
     });
 
     revalidatePath("/");
@@ -300,8 +282,8 @@ async function createOrUpdateReceipt(
   const serviceDescription =
     text(formData, "serviceDescription") || payment.sale.service;
   const projectReference = optionalText(formData, "projectReference");
-  const paymentReference =
-    optionalText(formData, "paymentReference") || payment.reference;
+  const reference = optionalText(formData, "paymentReference") || payment.reference;
+  const paymentReference = reference?.startsWith("payment:") ? null : reference;
   const totals = amountsFromTotal(Number(payment.amount));
   const netAmount = text(formData, "netAmount")
     ? parseMoney(text(formData, "netAmount"), true)

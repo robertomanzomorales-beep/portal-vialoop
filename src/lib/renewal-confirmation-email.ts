@@ -1,5 +1,10 @@
 import "server-only";
 
+import type { Prisma } from "@/generated/prisma/client";
+import { connectionFailedBeforeSending, sendEmail } from "@/lib/mail";
+import { protectMailText, openMailText } from "@/lib/mail-archive";
+import { prisma } from "@/lib/prisma";
+
 import {
   buildVialoopEmailLayout,
   escapeEmailHtml,
@@ -40,7 +45,7 @@ export function buildRenewalConfirmationEmail(
     ? formatDate(input.nextDueDate)
     : "Ciclo finalizado sin próximo vencimiento";
   const continuityMessage = input.nextDueDate
-    ? "El servicio queda activo y el próximo vencimiento ya fue incorporado al control de Vialoop."
+    ? "El próximo vencimiento ya quedó registrado."
     : "El pago quedó confirmado y este ciclo fue cerrado sin programar un nuevo vencimiento.";
 
   const content = `
@@ -112,13 +117,247 @@ export function buildRenewalConfirmationEmail(
     subject: input.subject,
     text,
     html: buildVialoopEmailLayout({
-      eyebrow: "Servicio renovado",
-      title: "Confirmación de renovación",
+      eyebrow: input.nextDueDate ? "Servicio renovado" : "Pago registrado",
+      title: input.nextDueDate ? "Confirmación de renovación" : "Confirmación de pago",
       reference: "Estado confirmado",
-      preheader: `${input.clientName} · ${input.serviceName} renovado`,
+      preheader: `${input.clientName} · ${input.serviceName} · Pago confirmado`,
       content,
       footer:
-        "Vialoop Studio SpA · vialoop.cl<br />Confirmación de continuidad de servicio.",
+        "Vialoop Studio SpA · vialoop.cl<br />Confirmación de pago.",
     }),
   };
+}
+
+export type ConfirmationOptions = {
+  recipient: string;
+  subject: string;
+  message: string;
+};
+
+type ConfirmationRecord = {
+  recipient: string;
+  subject: string;
+  protectedText: string;
+  protectedHtml: string;
+  paymentId: string;
+  attempts: number;
+};
+
+type ConfirmationStatus = "sent" | "failed" | "queued" | "unknown";
+
+export function validConfirmationRecipient(value: string) {
+  return value.length <= 254 && /^[^\s@<>,;:"\\]+@[\w.-]+\.[a-z]{2,}$/i.test(value);
+}
+
+// Persist the exact message with its payment. SMTP only runs after the commit.
+export async function queueRenewalConfirmation(
+  tx: Prisma.TransactionClient,
+  input: {
+    renewal: {
+      id: string;
+      clientId: string;
+      projectId: string | null;
+      description: string;
+      project: { domain: string | null; name: string } | null;
+      client: {
+        email: string | null;
+        mainContactName: string | null;
+        businessName: string;
+        tradeName: string | null;
+      };
+    };
+    paymentId: string;
+    amount: number;
+    paidAt: Date;
+    nextDueDate: Date | null;
+    userId?: string | null;
+    options?: ConfirmationOptions;
+  },
+) {
+  const { renewal, options, nextDueDate } = input;
+  const client = renewal.client;
+  const clientName = client.tradeName || client.businessName;
+  const domain = renewal.project?.domain || renewal.project?.name || clientName;
+  const recipient = options?.recipient ?? client.email?.trim() ?? "";
+  const title = nextDueDate ? "Renovación confirmada" : "Pago confirmado";
+  const subject = options?.subject ?? `${title} · ${domain}`.replace(/[\r\n]+/g, " ").slice(0, 180);
+  const email = buildRenewalConfirmationEmail({
+    subject,
+    contactName: client.mainContactName ?? "",
+    clientName,
+    domain,
+    serviceName: renewal.description,
+    paidAt: input.paidAt,
+    nextDueDate,
+    amount: new Intl.NumberFormat("es-CL", {
+      style: "currency",
+      currency: "CLP",
+    }).format(input.amount),
+    message: options?.message ?? "Recibimos tu pago. Gracias por confiar en Vialoop.",
+  });
+  const id = `renewal-confirmation:${renewal.id}`;
+  let metadata;
+  try {
+    metadata = {
+      recipient,
+      subject,
+      protectedText: protectMailText(id, email.text),
+      protectedHtml: protectMailText(`${id}:html`, email.html),
+      paymentId: input.paymentId,
+      attempts: 0,
+    } satisfies ConfirmationRecord;
+  } catch {
+    metadata = {
+      recipient,
+      subject,
+      paymentId: input.paymentId,
+      failure: "El pago quedó registrado. No se pudo proteger la copia para el envío.",
+    };
+  }
+  const failure = metadata.failure;
+  const queued = await tx.activityLog.createMany({
+    skipDuplicates: true,
+    data: {
+      id,
+      entityType: "Renewal",
+      entityId: renewal.id,
+      action: failure ? "RENEWAL_CONFIRMATION_FAILED" : "RENEWAL_CONFIRMATION_QUEUED",
+      userId: input.userId,
+      clientId: renewal.clientId,
+      projectId: renewal.projectId,
+      description: failure ?? "Confirmación de pago pendiente de envío.",
+      metadata,
+    },
+  });
+  return queued.count ? id : null;
+}
+
+async function deliverConfirmation(id: string, signal: AbortSignal): Promise<ConfirmationStatus> {
+  const log = await prisma.activityLog.findUnique({
+    where: { id },
+    select: { action: true, metadata: true, clientId: true, entityId: true },
+  });
+  if (log?.action === "RENEWAL_CONFIRMATION_SENT") return "sent";
+  if (log?.action === "RENEWAL_CONFIRMATION_FAILED") return "failed";
+  if (!log?.clientId || !log.entityId || !log.metadata || log.action !== "RENEWAL_CONFIRMATION_QUEUED") {
+    return "unknown";
+  }
+  const saved = log.metadata as ConfirmationRecord;
+  const payment = await prisma.payment.findFirst({
+    where: {
+      id: saved.paymentId,
+      status: "PAID",
+      clientId: log.clientId,
+      reference: `renewal:${log.entityId}`,
+      client: { status: "ACTIVE" },
+    },
+    select: { id: true },
+  });
+  const metadata = { ...saved, attempts: saved.attempts + 1 };
+  // Never reclaim a started delivery. A server can accept DATA before a timeout.
+  const claimed = await prisma.activityLog.updateMany({
+    where: { id, action: "RENEWAL_CONFIRMATION_QUEUED", metadata: { path: ["attempts"], equals: saved.attempts } },
+    data: {
+      action: "RENEWAL_CONFIRMATION_STARTED",
+      description: "Enviando confirmación de pago.",
+      metadata,
+    },
+  });
+  if (!claimed.count) return "unknown";
+  const text = openMailText(id, metadata.protectedText);
+  const html = openMailText(`${id}:html`, metadata.protectedHtml);
+  if (!text || !html || !payment || !validConfirmationRecipient(metadata.recipient)) {
+    const failure = !text || !html
+      ? "No se pudo abrir la copia protegida de la confirmación."
+      : !payment
+        ? "La confirmación requiere un cliente activo y su pago vigente."
+        : "Falta un correo de contacto válido para la confirmación.";
+    await prisma.activityLog.update({
+      where: { id },
+      data: {
+        action: "RENEWAL_CONFIRMATION_FAILED",
+        description: failure,
+        metadata: { ...metadata, failure },
+      },
+    });
+    return "failed";
+  }
+
+  let result;
+  try {
+    result = await sendEmail({
+      to: metadata.recipient,
+      subject: metadata.subject,
+      text,
+      html,
+      fromEmail: "hosting@vialoop.cl",
+      fromName: "Vialoop Hosting",
+      replyTo: "hosting@vialoop.cl",
+      signal,
+    });
+  } catch (error) {
+    const failure = error as { code?: string; responseCode?: number } | null;
+    const code = failure?.code ?? "";
+    const response = failure?.responseCode ?? 0;
+    const temporary = connectionFailedBeforeSending(error) ||
+      (response >= 400 && response < 500);
+    const rejected = temporary || (response >= 500 && response < 600) ||
+      ["EENVELOPE", "EAUTH", "ETLS"].includes(code);
+    const retry = temporary && metadata.attempts < 3;
+    const status = retry ? "QUEUED" : rejected ? "FAILED" : "UNCONFIRMED";
+    await prisma.activityLog.update({
+      where: { id },
+      data: {
+        action: `RENEWAL_CONFIRMATION_${status}`,
+        description: retry
+          ? "Pago registrado. El envío de la confirmación se reintentará automáticamente."
+          : rejected
+            ? "Pago registrado. Falló el envío de la confirmación."
+            : "Pago registrado. Envío pendiente de verificación.",
+        metadata: { ...metadata, code, responseCode: response },
+      },
+    });
+    return retry ? "queued" : rejected ? "failed" : "unknown";
+  }
+
+  const accepted = result.accepted.length > 0;
+  await prisma.activityLog.update({
+    where: { id },
+    data: {
+      action: accepted ? "RENEWAL_CONFIRMATION_SENT" : "RENEWAL_CONFIRMATION_FAILED",
+      description: accepted
+        ? "Confirmación de pago aceptada por el servidor."
+        : "El servidor rechazó el destinatario de la confirmación.",
+      metadata: { ...metadata, smtpMessageId: result.messageId },
+    },
+  });
+  return accepted ? "sent" : "failed";
+}
+
+export async function sendQueuedConfirmation(
+  id: string,
+  signal = AbortSignal.timeout(18_000),
+): Promise<ConfirmationStatus> {
+  try {
+    return await deliverConfirmation(id, signal);
+  } catch {
+    console.error("No se pudo comprobar el estado de la confirmación de pago.", { id });
+    return "unknown";
+  }
+}
+
+export async function processPendingConfirmations() {
+  const signal = AbortSignal.timeout(16_000);
+  const pending = await prisma.activityLog.findMany({
+    where: {
+      entityType: "Renewal",
+      action: "RENEWAL_CONFIRMATION_QUEUED",
+      id: { startsWith: "renewal-confirmation:" },
+      createdAt: { lt: new Date(Date.now() - 60_000) },
+    },
+    orderBy: { createdAt: "asc" },
+    take: 4,
+    select: { id: true },
+  });
+  return Promise.all(pending.map(({ id }) => sendQueuedConfirmation(id, signal)));
 }

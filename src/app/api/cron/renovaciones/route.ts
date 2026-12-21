@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
+import { expireHostingRetries } from "@/lib/client-mail";
 import { processAutomaticRenewalEmails } from "@/lib/renewal-mailer";
 import { reconcileRenewalRecords } from "@/lib/renewal-lifecycle";
+import { processPendingConfirmations } from "@/lib/renewal-confirmation-email";
+import { recoverSubscriptionCycles } from "@/lib/subscription-renewals";
 
 export const dynamic =
   "force-dynamic";
@@ -50,6 +53,7 @@ export async function GET(
   }
 
   try {
+    const deadline = Date.now() + 52_000;
     const mode =
       process.env.AUTO_RENEWAL_MODE
         ?.trim()
@@ -58,8 +62,16 @@ export async function GET(
       mode === "live"
         ? await reconcileRenewalRecords()
         : null;
-    const result =
-      await processAutomaticRenewalEmails();
+    const cycles = mode === "live" ? await recoverSubscriptionCycles() : null;
+    const [confirmations, result] = await Promise.all([
+      mode === "live" ? processPendingConfirmations() : null,
+      processAutomaticRenewalEmails(deadline),
+      expireHostingRetries().catch(() => console.error("Error al cerrar reintentos de hosting.")),
+    ]);
+    console.info("Avisos de renovación", {
+      mode: result.mode, cycles, reviewed: result.reviewed,
+      sent: result.sent, skipped: result.skipped, errors: result.errors,
+    });
 
     return NextResponse.json(
       {
@@ -67,6 +79,8 @@ export async function GET(
         executedAt:
           new Date().toISOString(),
         reconciliation,
+        cycles,
+        confirmations,
         result,
       },
       {

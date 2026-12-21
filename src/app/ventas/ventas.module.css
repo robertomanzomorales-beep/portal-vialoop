@@ -2,6 +2,7 @@
   box-sizing: border-box;
   display: grid;
   max-width: 1760px;
+  grid-template-columns: minmax(0, 1fr);
   min-height: 100vh;
   gap: 16px;
   margin: 0 auto;
@@ -11,6 +12,8 @@
 
 .pageHeader {
   padding: 3px 0;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .pageHeader,
@@ -51,9 +54,44 @@
   margin: 0;
 }
 
-.periodTools {
-  display: grid;
-  gap: 8px;
+.periodTools,
+.historyTools {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.periodTools a,
+.showMore {
+  color: var(--portal-accent);
+  font-size: var(--portal-font-body);
+  font-weight: var(--portal-weight-heading);
+  padding: 8px;
+}
+
+.periodTools a:hover,
+.table a:hover,
+.showMore:hover {
+  text-decoration: underline;
+}
+
+.historyTools {
+  padding: 0 20px 16px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
+}
+
+.historyTools input {
+  flex: 1 1 230px;
+  min-width: 0;
+  max-width: 420px;
+}
+
+.showMore {
+  width: 100%;
+  cursor: pointer;
+  padding: 14px;
 }
 
 .periodForm {
@@ -74,6 +112,8 @@
   font-weight: 750;
 }
 
+.historyTools input,
+.historyTools select,
 .periodForm input {
   min-height: 38px;
   border: 1px solid var(--portal-border-strong);
@@ -89,19 +129,13 @@
   min-height: 38px;
   border: 1px solid var(--portal-border-strong);
   border-radius: 9px;
-  background: var(--portal-text);
+  background: var(--portal-accent);
   padding: 0 13px;
   color: var(--portal-on-accent);
   font: inherit;
   font-size: 0.75rem;
   font-weight: 800;
   cursor: pointer;
-}
-
-.hostingTotal {
-  color: var(--portal-accent);
-  font-size: 1rem;
-  white-space: nowrap;
 }
 
 .eyebrow {
@@ -364,8 +398,9 @@
   display: grid;
   gap: 12px;
   grid-template-columns: repeat(12, minmax(58px, 1fr));
-  height: 250px;
-  min-width: 820px;
+  height: 210px;
+  margin-bottom: 32px;
+  min-width: 900px;
   position: relative;
 }
 
@@ -393,6 +428,11 @@
   display: grid;
   grid-template-rows: 1fr auto;
   min-width: 0;
+}
+
+.chartColumn:hover,
+.chartColumn[aria-current="page"] {
+  background: var(--portal-accent-soft);
 }
 
 .barArea {
@@ -514,6 +554,15 @@
   font-size: var(--portal-font-body);
 }
 
+.table td:first-child {
+  white-space: nowrap;
+}
+
+.table td:nth-child(2),
+.table td:nth-child(3) {
+  overflow-wrap: anywhere;
+}
+
 .table td strong {
   color: var(--portal-text);
   font-weight: var(--portal-weight-heading);
@@ -540,11 +589,6 @@
   font-size: 0.7rem;
   font-weight: 800;
   padding: 5px 9px;
-}
-
-.statusActive {
-  background: var(--portal-success-soft);
-  color: var(--portal-success);
 }
 
 .statusCancelled {
@@ -576,6 +620,7 @@
 }
 
 .rowActions {
+  flex-wrap: wrap;
   gap: 12px;
   justify-content: flex-start;
 }
@@ -961,9 +1006,19 @@
   .periodTools,
   .periodForm {
     width: 100%;
+    justify-content: flex-start;
   }
 
-  .periodForm {
+  .periodTools input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .periodTools .periodForm {
+    order: -1;
+  }
+
+  .goalTopline .periodForm {
     align-items: stretch;
     flex-direction: column;
   }

@@ -14,7 +14,6 @@ import {
   type QuotationMetadata,
 } from "@/lib/quotation";
 import { buildQuotationEmail } from "@/lib/quotation-email";
-import { registerQuotationInFollowUp } from "@/lib/quotation-follow-up";
 import {
   ensureQuotationSale,
   synchronizeQuotationPaymentToSale,
@@ -425,8 +424,6 @@ export async function createAndSendQuotation(
         businessName: true,
         tradeName: true,
         rut: true,
-        mainContactName: true,
-        phone: true,
       },
     }),
     editQuotationId
@@ -686,53 +683,14 @@ export async function createAndSendQuotation(
     };
   }
 
-  let followUpRegistered = false;
-
-  try {
-    const followUpId =
-      await registerQuotationInFollowUp({
-        quotationId: quotationLog.id,
-        quotation: sentMetadata,
-        userId: user.id,
-        clientId,
-        clientPhone: client.phone,
-        clientContactName:
-          client.mainContactName,
-      });
-
-    await prisma.activityLog.update({
-      where: {
-        id: quotationLog.id,
-      },
-      data: {
-        metadata: json({
-          ...sentMetadata,
-          followUpId,
-          followUpRegisteredAt:
-            new Date().toISOString(),
-        }),
-      },
-    });
-
-    followUpRegistered = true;
-  } catch (error) {
-    console.error(
-      `No fue posible registrar ${number} en seguimiento:`,
-      error,
-    );
-  }
-
   revalidatePath("/");
   revalidatePath("/cotizaciones");
-  revalidatePath("/seguimiento");
   revalidatePath("/pagos");
   revalidatePath(`/clientes/${clientId}`);
 
   return {
     ok: true,
-    message: followUpRegistered
-      ? `${number} ${existingQuotation ? "actualizada y reenviada" : "enviada"} a ${recipientEmail}, con registro en Seguimiento.`
-      : `${number} enviada a ${recipientEmail}; revisa el registro manual en Seguimiento.`,
+    message: `${number} ${existingQuotation ? "actualizada y reenviada" : "enviada"} a ${recipientEmail}.`,
     quotationId: quotationLog.id,
   };
 }
@@ -1016,7 +974,6 @@ export async function acceptQuotation(
 
   revalidatePath("/");
   revalidatePath("/cotizaciones");
-  revalidatePath("/seguimiento");
   revalidatePath("/pagos");
   revalidatePath("/ventas");
   revalidatePath(`/clientes/${quotation.clientId}`);
@@ -1254,7 +1211,6 @@ export async function deleteQuotation(
 
   revalidatePath("/");
   revalidatePath("/cotizaciones");
-  revalidatePath("/seguimiento");
   revalidatePath("/pagos");
 
   if (quotationLog.clientId) {

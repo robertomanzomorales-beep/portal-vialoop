@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
+import { openSubscriptionCycle, serviceDay } from "@/lib/subscription-renewals";
 import styles from "./suscripciones.module.css";
 
 type SubscriptionsPageProps = {
@@ -106,18 +107,6 @@ function getCycleLabel(
   return labels[cycle] ?? cycle;
 }
 
-function getCycleDescription(
-  cycle: string,
-) {
-  const labels: Record<string, string> = {
-    MONTHLY: "por mes",
-    SEMIANNUAL: "por semestre",
-    ANNUAL: "por año",
-  };
-
-  return labels[cycle] ?? "";
-}
-
 function buildFilterHref({
   status,
   query,
@@ -173,20 +162,19 @@ export default async function SubscriptionsPage({
     resolvedSearchParams.q,
   );
 
+  const live = process.env.AUTO_RENEWAL_MODE?.trim().toLowerCase() === "live";
   const subscriptions =
     await prisma.subscription.findMany({
-      orderBy: {
-        createdAt: "desc",
-      },
+      orderBy: [{ renewsAt: "asc" }, { createdAt: "desc" }],
       include: {
         client: true,
         project: true,
         plan: true,
-        _count: {
-          select: {
-            payments: true,
-            renewals: true,
-          },
+        renewals: {
+          where: openSubscriptionCycle,
+          orderBy: { dueDate: "asc" },
+          take: 1,
+          select: { id: true, dueDate: true, amount: true, notifiedAt: true },
         },
       },
     });
@@ -231,8 +219,8 @@ export default async function SubscriptionsPage({
       },
     );
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const todayKey = serviceDay(new Date());
+  const today = new Date(todayKey);
 
   const nextThirtyDays =
     new Date(today);
@@ -344,10 +332,7 @@ export default async function SubscriptionsPage({
           <h1>Suscripciones</h1>
 
           <p>
-            Vincula clientes y proyectos con
-            los planes comerciales, precios
-            acordados, ciclos de cobro y
-            próximas renovaciones.
+            Revisa cada vencimiento, registra un pago o vincula una venta existente.
           </p>
         </div>
 
@@ -376,9 +361,12 @@ export default async function SubscriptionsPage({
         </div>
       </header>
 
-      <section
-        className={styles.summary}
-      >
+      {!live && (
+        <div className={styles.warningMessage}>
+          Los avisos automáticos a clientes están desactivados. Puedes enviar un aviso desde la renovación.
+        </div>
+      )}
+      <section className={styles.summary}>
         <article>
           <span>
             Suscripciones registradas
@@ -589,232 +577,89 @@ export default async function SubscriptionsPage({
               <thead>
                 <tr>
                   <th>Cliente</th>
-                  <th>Proyecto</th>
-                  <th>Plan</th>
-                  <th>Ciclo</th>
-                  <th>Precio acordado</th>
-                  <th>Solicitudes</th>
-                  <th>Renovación</th>
-                  <th>Registros</th>
+                  <th>Plan y ciclo</th>
+                  <th>Cuota</th>
+                  <th>Vencimiento</th>
                   <th>Estado</th>
-                  <th aria-label="Acciones" />
+                  <th>Acciones</th>
                 </tr>
               </thead>
-
               <tbody>
-                {filteredSubscriptions.map(
-                  (subscription) => (
-                    <tr
-                      key={
-                        subscription.id
-                      }
-                    >
+                {filteredSubscriptions.map((subscription) => {
+                  const cycle = subscription.renewals[0];
+                  const active = subscription.status === "ACTIVE" && subscription.client.status === "ACTIVE";
+                  const dueDate = cycle?.dueDate ?? subscription.renewsAt;
+                  const overdue = active && dueDate && serviceDay(dueDate) < todayKey;
+                  const net = Number(subscription.agreedPrice);
+                  const total = cycle?.amount ?? (net + Math.round(net * 0.19));
+                  const editPath = `/suscripciones/${subscription.id}/editar`;
+                  return (
+                    <tr key={subscription.id}>
                       <td>
-                        <Link
-                          className={
-                            styles.clientLink
-                          }
-                          href={`/clientes/${subscription.clientId}`}
-                        >
-                          <strong>
-                            {
-                              subscription
-                                .client
-                                .businessName
-                            }
-                          </strong>
-
-                          <span>
-                            {subscription
-                              .client
-                              .email ??
-                              "Sin correo"}
-                          </span>
+                        <Link className={styles.clientLink} href={`/clientes/${subscription.clientId}`}>
+                          <strong>{subscription.client.businessName}</strong>
+                          <span>{subscription.client.email || "Sin correo"}</span>
                         </Link>
                       </td>
-
                       <td>
-                        <strong
-                          className={
-                            styles.projectName
-                          }
-                        >
-                          {subscription
-                            .project
-                            ?.domain ??
-                            subscription
-                              .project
-                              ?.name ??
-                            "Sin proyecto"}
-                        </strong>
-                      </td>
-
-                      <td>
-                        <div
-                          className={
-                            styles.planCell
-                          }
-                        >
-                          <strong>
-                            {
-                              subscription
-                                .plan.name
-                            }
-                          </strong>
-
-                          <span>
-                            {
-                              subscription
-                                .plan
-                                .includedRequests
-                            }{" "}
-                            solicitudes
-                            incluidas
-                          </span>
+                        <div className={styles.planCell}>
+                          <strong>{subscription.plan.name}</strong>
+                          <span>{getCycleLabel(subscription.billingCycle)}
+                            {subscription.project && ` · ${subscription.project.domain || subscription.project.name}`}</span>
+                          {subscription.plan.includedRequests > 0 && (
+                            <span>{subscription.requestsUsed}/{subscription.plan.includedRequests} solicitudes</span>
+                          )}
                         </div>
                       </td>
-
                       <td>
-                        <span
-                          className={
-                            styles.cycleBadge
-                          }
-                        >
-                          {getCycleLabel(
-                            subscription.billingCycle,
-                          )}
+                        <strong className={styles.price}>{formatCurrency(total)}</strong>
+                        <span className={styles.secondaryText}>
+                          {formatCurrency(Math.round(Number(total) / 1.19))} netos
                         </span>
                       </td>
-
                       <td>
-                        <strong
-                          className={
-                            styles.price
-                          }
-                        >
-                          {formatCurrency(
-                            subscription.agreedPrice,
-                          )}
+                        <strong className={overdue ? styles.pastDue : styles.dateValue}>
+                          {formatDate(dueDate)}
                         </strong>
-
-                        <span
-                          className={
-                            styles.secondaryText
-                          }
-                        >
-                          Neto{" "}
-                          {getCycleDescription(
-                            subscription.billingCycle,
-                          )}
+                        <span className={styles.secondaryText}>
+                          {!active ? "Avisos en pausa" : cycle?.notifiedAt
+                            ? `Aviso enviado el ${formatDate(cycle.notifiedAt)}`
+                            : cycle ? "Sin avisos enviados" : "Sin cuota programada"}
                         </span>
                       </td>
-
                       <td>
-                        <strong
-                          className={
-                            styles.usage
-                          }
-                        >
-                          {
-                            subscription.requestsUsed
-                          }
-                          /
-                          {
-                            subscription
-                              .plan
-                              .includedRequests
-                          }
-                        </strong>
-
-                        <span
-                          className={
-                            styles.secondaryText
-                          }
-                        >
-                          Utilizadas
+                        <span className={`${styles.status} ${getStatusClass(subscription.status)}`}>
+                          {getStatusLabel(subscription.status)}
                         </span>
                       </td>
-
                       <td>
-                        <strong
-                          className={
-                            styles.dateValue
-                          }
-                        >
-                          {formatDate(
-                            subscription.renewsAt,
+                        <div className={styles.rowActions}>
+                          {active && (
+                            <Link
+                              className={styles.paymentLink}
+                              href={cycle ? `/renovaciones?renovacion=${cycle.id}#renewal-${cycle.id}` : `${editPath}#vencimiento`}
+                            >
+                              {cycle ? "Registrar pago" : "Programar cuota"}
+                            </Link>
                           )}
-                        </strong>
-                      </td>
-
-                      <td>
-                        <div
-                          className={
-                            styles.recordList
-                          }
-                        >
-                          <span>
-                            {
-                              subscription
-                                ._count
-                                .renewals
-                            }{" "}
-                            renovaciones
-                          </span>
-
-                          <span>
-                            {
-                              subscription
-                                ._count
-                                .payments
-                            }{" "}
-                            pagos
-                          </span>
+                          <Link className={styles.editButton} href={editPath}>Editar</Link>
                         </div>
-                      </td>
-
-                      <td>
-                        <span
-                          className={`${styles.status} ${getStatusClass(
-                            subscription.status,
-                          )}`}
-                        >
-                          {getStatusLabel(
-                            subscription.status,
-                          )}
-                        </span>
-                      </td>
-
-                      <td>
-                        <Link
-                          className={
-                            styles.editButton
-                          }
-                          href={`/suscripciones/${subscription.id}/editar`}
-                        >
-                          Editar
-                        </Link>
                       </td>
                     </tr>
-                  ),
-                )}
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </section>
 
-      <div
-        className={
-          styles.informationBox
-        }
-      >
-        Registrar o editar una suscripción
-        no crea movimientos financieros. Los
-        cobros y renovaciones se generarán
-        posteriormente desde una acción
-        separada y confirmada.
-      </div>
+      {live && (
+        <p className={styles.informationBox}>
+          Los planes mensuales reciben un aviso durante los siete días previos y otro al vencer si siguen pendientes.
+          El pago confirmado aparece en Ventas y programa el siguiente ciclo.
+        </p>
+      )}
     </main>
   );
 }

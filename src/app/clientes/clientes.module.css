@@ -18,6 +18,8 @@
 
 .headerActions {
   display: flex;
+  flex-wrap: wrap;
+  font-size: var(--portal-font-body);
   align-items: center;
   gap: 12px;
 }
@@ -123,60 +125,6 @@
   font-weight: 700;
 }
 
-.summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.summary article,
-.summary > a {
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
-  background: var(--portal-surface);
-  padding: 16px 18px;
-  box-shadow: var(--portal-shadow-sm);
-}
-
-.summary > a {
-  color: inherit;
-  text-decoration: none;
-  transition:
-    border-color var(--portal-motion-fast) var(--portal-ease),
-    background-color var(--portal-motion-fast) var(--portal-ease),
-    transform var(--portal-motion-fast) var(--portal-ease);
-}
-
-.summary > a:hover {
-  border-color: var(--portal-accent-border);
-  background: var(--portal-accent-soft);
-  transform: translateY(-1px);
-}
-
-.summary span {
-  color: var(--portal-muted);
-  font-size: var(--portal-font-label);
-  font-weight: var(--portal-weight-label);
-}
-
-.summary strong {
-  display: block;
-  margin-top: 8px;
-  font-size: var(--portal-font-metric);
-  font-variant-numeric: tabular-nums;
-  font-weight: var(--portal-weight-value);
-  line-height: 1.15;
-}
-
-.summary small {
-  display: block;
-  margin-top: 5px;
-  color: var(--portal-text-tertiary);
-  font-size: var(--portal-font-caption);
-  line-height: 1.4;
-}
-
 /* Espacio de trabajo único por cliente */
 
 .clientWorkspaceHeader {
@@ -215,9 +163,9 @@
 
 .workspaceNav {
   display: flex;
+  flex-wrap: wrap;
   gap: 2px;
-  overflow-x: auto;
-  margin-bottom: 10px;
+  margin-bottom: 16px;
   border-bottom: 1px solid var(--portal-border);
   scrollbar-width: none;
 }
@@ -281,8 +229,8 @@
   flex: 0 0 auto;
   padding: 11px 14px 12px;
   color: var(--portal-muted);
-  font-size: 12px;
-  font-weight: 680;
+  font-size: 13px;
+  font-weight: var(--portal-weight-label);
   text-decoration: none;
   transition: color var(--portal-motion-fast) var(--portal-ease);
 }
@@ -301,54 +249,22 @@
   content: "";
 }
 
-.workspaceNav a.workspaceNavActive {
+.workspaceNav a[aria-current="page"] {
   color: var(--portal-accent);
 }
 
-.workspaceNav a.workspaceNavActive::after {
+.workspaceNav a[aria-current="page"]::after {
   background: var(--portal-accent);
-}
-
-.clientCommandBar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  margin-bottom: 10px;
-  border: 1px solid var(--portal-border);
-  border-radius: 11px;
-  background: var(--portal-surface);
-  padding: 11px 13px;
-  box-shadow: var(--portal-shadow-sm);
-}
-
-.clientCommandBar > div:first-child {
-  display: grid;
-  min-width: 175px;
-  gap: 2px;
-}
-
-.clientCommandBar strong {
-  color: var(--portal-text);
-  font-size: var(--portal-font-label);
-  font-weight: var(--portal-weight-heading);
-}
-
-.clientCommandBar span {
-  color: var(--portal-muted);
-  font-size: var(--portal-font-caption);
 }
 
 .clientCommandActions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  margin-bottom: 14px;
   gap: 6px;
 }
 
-.clientCommandActions a,
-.sectionHeaderRow > a,
-.clientPriority > a {
+.clientCommandActions a {
   display: inline-flex;
   min-height: 32px;
   align-items: center;
@@ -366,264 +282,6 @@
     border-color var(--portal-motion-fast) var(--portal-ease),
     background-color var(--portal-motion-fast) var(--portal-ease),
     color var(--portal-motion-fast) var(--portal-ease);
-}
-
-.clientCommandActions a:first-child {
-  border-color: var(--portal-accent-border);
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-}
-
-.clientCommandActions a:hover,
-.sectionHeaderRow > a:hover {
-  border-color: var(--portal-accent-border);
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-}
-
-.clientPriority {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 10px;
-  border: 1px solid;
-  border-left-width: 4px;
-  border-radius: 11px;
-  padding: 12px 14px;
-}
-
-.clientPriority > div {
-  display: grid;
-  gap: 3px;
-}
-
-.clientPriority span {
-  font-size: var(--portal-font-caption);
-  font-weight: var(--portal-weight-label);
-  letter-spacing: 0.035em;
-  text-transform: uppercase;
-}
-
-.clientPriority strong {
-  color: var(--portal-text);
-  font-size: var(--portal-font-body);
-  font-weight: var(--portal-weight-heading);
-}
-
-.clientPriority p {
-  margin: 0;
-  color: var(--portal-text-secondary);
-  font-size: var(--portal-font-label);
-  font-size: 10.5px;
-  line-height: 1.45;
-}
-
-.clientPrioritydanger {
-  border-color: var(--portal-danger-border);
-  background: var(--portal-danger-soft);
-}
-
-.clientPrioritydanger span {
-  color: var(--portal-danger);
-}
-
-.clientPrioritywarning {
-  border-color: var(--portal-warning-border);
-  background: var(--portal-warning-soft);
-}
-
-.clientPrioritywarning span {
-  color: var(--portal-warning);
-}
-
-.clientPriorityneutral {
-  border-color: var(--portal-accent-border);
-  background: var(--portal-accent-soft);
-}
-
-.clientPriorityneutral span {
-  color: var(--portal-accent);
-}
-
-.clientPrioritysuccess {
-  border-color: var(--portal-success-border);
-  background: var(--portal-success-soft);
-}
-
-.clientPrioritysuccess span {
-  color: var(--portal-success);
-}
-
-.overviewGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.sectionHeaderRow {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 18px;
-  margin-bottom: 18px;
-}
-
-.sectionHeaderRow .sectionHeader {
-  margin-bottom: 0;
-}
-
-.operationSnapshot {
-  display: grid;
-  gap: 14px;
-}
-
-.operationSnapshot > div:first-child {
-  display: grid;
-  gap: 4px;
-}
-
-.operationSnapshot span,
-.operationSnapshot small,
-.overviewStats span {
-  color: var(--portal-muted);
-  font-size: 10px;
-}
-
-.operationSnapshot > div:first-child > strong {
-  color: var(--portal-text);
-  font-size: 15px;
-}
-
-.snapshotMeta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 24px;
-}
-
-.snapshotMeta strong {
-  margin-left: 4px;
-  color: var(--portal-text-secondary);
-}
-
-.snapshotProgress {
-  height: 5px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--portal-border);
-}
-
-.snapshotProgress span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--portal-accent);
-}
-
-.overviewStats {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1px;
-  overflow: hidden;
-  border: 1px solid var(--portal-border);
-  border-radius: 10px;
-  background: var(--portal-border);
-}
-
-.overviewStats > div {
-  display: grid;
-  gap: 5px;
-  background: var(--portal-surface-soft);
-  padding: 13px 14px;
-}
-
-.overviewStats strong {
-  color: var(--portal-text);
-  font-size: 15px;
-}
-
-.financialMetrics {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.financialMetrics article {
-  display: grid;
-  gap: 5px;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
-  background: var(--portal-surface);
-  padding: 16px;
-  box-shadow: var(--portal-shadow-sm);
-}
-
-.financialMetrics span {
-  color: var(--portal-muted);
-  font-size: var(--portal-font-label);
-  font-weight: var(--portal-weight-label);
-}
-
-.financialMetrics strong {
-  color: var(--portal-text);
-  font-size: 20px;
-  font-variant-numeric: tabular-nums;
-  font-weight: var(--portal-weight-value);
-  letter-spacing: -0.03em;
-}
-
-.financialMetrics small {
-  color: var(--portal-text-tertiary);
-  font-size: var(--portal-font-caption);
-  line-height: 1.4;
-}
-
-.serviceTableWrap {
-  overflow-x: auto;
-}
-
-.serviceTable {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.serviceTable th,
-.serviceTable td {
-  padding: 12px 13px;
-  border-bottom: 1px solid var(--portal-border);
-  color: var(--portal-text-secondary);
-  font-size: 11px;
-  text-align: left;
-  vertical-align: top;
-}
-
-.serviceTable th {
-  background: var(--portal-surface-soft);
-  color: var(--portal-muted);
-  font-size: var(--portal-font-caption);
-  font-weight: var(--portal-weight-label);
-}
-
-.serviceTable tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.serviceTable strong,
-.serviceTable small {
-  display: block;
-}
-
-.serviceTable strong {
-  color: var(--portal-text);
-  font-size: var(--portal-font-label);
-  font-weight: var(--portal-weight-heading);
-}
-
-.serviceTable small {
-  margin-top: 3px;
-  color: var(--portal-muted);
-  font-size: var(--portal-font-caption);
 }
 
 .panel,
@@ -723,18 +381,6 @@
   text-align: center;
 }
 
-.emptyIcon {
-  display: grid;
-  width: 48px;
-  height: 48px;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-  font-size: 22px;
-  font-weight: 700;
-}
-
 .emptyState h3 {
   margin: 16px 0 8px;
 }
@@ -797,18 +443,6 @@
   display: flex;
   align-items: center;
   gap: 12px;
-}
-
-.companyMark {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  flex: 0 0 auto;
-  place-items: center;
-  border-radius: 10px;
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-  font-weight: 800;
 }
 
 .companyCell strong,
@@ -989,7 +623,8 @@
 }
 
 .detailPanel {
-  padding: 20px;
+  min-width: 0;
+  padding: 18px 20px;
 }
 
 .detailList {
@@ -1000,9 +635,9 @@
 
 .detailList > div {
   display: grid;
-  grid-template-columns: minmax(150px, 0.8fr) minmax(0, 1.2fr);
+  grid-template-columns: minmax(105px, 0.5fr) minmax(0, 1.5fr);
   gap: 20px;
-  padding: 12px 0;
+  padding: 8px 0;
   border-bottom: 1px solid var(--portal-border);
 }
 
@@ -1012,457 +647,25 @@
 
 .detailList dt {
   color: var(--portal-muted);
-  font-size: 13px;
-  font-weight: 650;
+  font-size: var(--portal-font-label);
 }
 
 .detailList dd {
   margin: 0;
   color: var(--portal-text);
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--portal-font-body);
+  font-weight: 530;
   overflow-wrap: anywhere;
 }
 
-.projectStack {
-  display: grid;
-  gap: 10px;
-}
-
-.projectCard {
-  overflow: hidden;
-  border: 1px solid var(--portal-border);
-  border-radius: 11px;
-  background: var(--portal-surface-soft);
-}
-
-.projectCard > header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 13px 14px;
-  border-bottom: 1px solid var(--portal-border);
-  background: var(--portal-surface);
-}
-
-.projectCard > header > div {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-}
-
-.projectCard > header strong {
-  color: var(--portal-text);
-  font-size: 13px;
-}
-
-.projectCard > header span {
-  overflow: hidden;
-  color: var(--portal-muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.projectCard > header .projectStatus {
-  flex: 0 0 auto;
-  border: 1px solid var(--portal-accent-border);
-  border-radius: 999px;
-  background: var(--portal-accent-soft);
-  padding: 5px 8px;
-  color: var(--portal-accent);
-  font-size: var(--portal-font-caption);
-  font-weight: var(--portal-weight-label);
-}
-
-.projectCard dl {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin: 0;
-}
-
-.projectCard dl > div {
-  min-width: 0;
-  padding: 11px 14px;
-  border-top: 1px solid var(--portal-border);
-}
-
-.projectCard dl > div:nth-child(-n + 2) {
-  border-top: 0;
-}
-
-.projectCard dt {
-  margin-bottom: 4px;
-  color: var(--portal-muted);
-  font-size: 9px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.projectCard dd {
-  overflow: hidden;
-  margin: 0;
-  color: var(--portal-text-secondary);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.projectCard dd a {
-  color: var(--portal-accent);
-}
-
-.projectRenewalGap {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  border-top: 1px solid var(--portal-warning-border);
-  background: var(--portal-warning-soft);
-  padding: 9px 14px;
-}
-
-.projectRenewalGap strong,
-.projectRenewalGap span {
-  display: block;
-}
-
-.projectRenewalGap strong {
-  color: var(--portal-text);
-  font-size: 9px;
-}
-
-.projectRenewalGap span {
-  margin-top: 2px;
-  color: var(--portal-muted);
-  font-size: 8px;
-}
-
-.projectRenewalGap > a {
-  flex: 0 0 auto;
-  color: var(--portal-warning);
-  font-size: 9px;
-  font-weight: 750;
-  text-decoration: none;
-}
-
-.hostingAccessSummary {
-  border-top: 1px solid var(--portal-border);
-  background: var(--portal-surface);
-}
-
-.hostingAccessSummary > header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 12px 14px 8px;
-}
-
-.hostingAccessSummary > header div > span,
-.hostingAccessSummary > header div > strong {
-  display: block;
-}
-
-.hostingAccessSummary > header div > span {
-  color: var(--portal-accent);
-  font-size: 8px;
-  font-weight: 800;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-}
-
-.hostingAccessSummary > header div > strong {
-  margin-top: 2px;
-  color: var(--portal-text);
-  font-size: 11px;
-}
-
-.hostingAccessSummary > header > small {
-  color: var(--portal-text-tertiary);
-  font-size: 8px;
-}
-
-.hostingAccessSummary dl {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  border-top: 1px solid var(--portal-border);
-}
-
-.hostingAccessSummary dl > div {
-  border-top: 0;
-}
-
-.hostingAccessSummary dl > div:nth-child(n + 3) {
-  border-top: 1px solid var(--portal-border);
-}
-
-.hostingAccessSummary dl > .hostingAccessWide {
-  grid-column: 1 / -1;
-}
-
-.hostingAccessSummary .hostingAccessWide dd {
-  white-space: normal;
-}
-
-.hostingAccessEmpty {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-top: 1px solid var(--portal-border);
-  background: var(--portal-surface);
-  padding: 10px 14px;
-  color: var(--portal-muted);
-  font-size: 9px;
-}
-
-.hostingAccessEmpty a {
-  color: var(--portal-accent);
-  font-weight: 750;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.renewalWorkspace {
-  display: grid;
-  gap: 13px;
-}
-
-.renewalProcess {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid var(--portal-border);
-  border-radius: 10px;
-  background: var(--portal-surface-soft);
-}
-
-.renewalProcess > div {
-  display: grid;
-  grid-template-columns: 27px minmax(0, 1fr);
-  column-gap: 9px;
-  padding: 11px 13px;
-}
-
-.renewalProcess > div + div {
-  border-left: 1px solid var(--portal-border);
-}
-
-.renewalProcess span {
-  display: grid;
-  width: 27px;
-  height: 27px;
-  grid-row: 1 / span 2;
-  place-items: center;
-  border: 1px solid var(--portal-accent-border);
-  border-radius: 50%;
-  background: var(--portal-surface);
-  color: var(--portal-accent);
-  font-size: 8px;
-  font-weight: 820;
-}
-
-.renewalProcess strong {
-  color: var(--portal-text);
-  font-size: 10px;
-}
-
-.renewalProcess small {
-  margin-top: 1px;
-  color: var(--portal-muted);
-  font-size: 8px;
-  line-height: 1.35;
-}
-
-.renewalCards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
-  gap: 10px;
-}
-
-.renewalCard {
-  overflow: hidden;
-  border: 1px solid var(--portal-border);
-  border-radius: 11px;
-  background: var(--portal-surface);
-  transition:
-    border-color var(--portal-motion-fast) var(--portal-ease),
-    box-shadow var(--portal-motion-fast) var(--portal-ease),
-    transform var(--portal-motion-fast) var(--portal-ease);
-}
-
-.renewalCard:hover {
-  border-color: var(--portal-border-strong);
-  box-shadow: var(--portal-shadow-sm);
-  transform: translateY(-1px);
-}
-
-.renewalCard > header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 14px 15px 12px;
-}
-
-.renewalCard > header > div,
-.renewalCard > header > div > span,
-.renewalCard > header > div > strong,
-.renewalCard > header > div > small {
-  display: block;
-  min-width: 0;
-}
-
-.renewalCard > header > div > span {
-  margin-bottom: 3px;
-  color: var(--portal-accent);
-  font-size: 8px;
-  font-weight: 800;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-}
-
-.renewalCard > header > div > strong {
-  overflow: hidden;
-  color: var(--portal-text);
-  font-size: 12px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.renewalCard > header > div > small {
-  margin-top: 3px;
-  overflow: hidden;
-  color: var(--portal-muted);
-  font-size: 9px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.renewalState {
-  flex: 0 0 auto;
-  border-radius: 999px;
-  padding: 5px 8px;
-  font-size: 8px;
-  font-weight: 760;
-}
-
-.renewalStateActive {
-  background: var(--portal-accent-soft);
-  color: var(--portal-accent);
-}
-
-.renewalStateDanger {
-  background: var(--portal-danger-soft);
-  color: var(--portal-danger);
-}
-
-.renewalStateClosed {
-  background: var(--portal-success-soft);
-  color: var(--portal-success);
-}
-
-.renewalFacts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  border-top: 1px solid var(--portal-border);
-  border-bottom: 1px solid var(--portal-border);
-  background: var(--portal-surface-soft);
-}
-
-.renewalFacts > div {
-  min-width: 0;
-  padding: 9px 14px;
-}
-
-.renewalFacts > div:nth-child(even) {
-  border-left: 1px solid var(--portal-border);
-}
-
-.renewalFacts > div:nth-child(n + 3) {
-  border-top: 1px solid var(--portal-border);
-}
-
-.renewalFacts span,
-.renewalFacts strong {
-  display: block;
-}
-
-.renewalFacts span {
-  color: var(--portal-muted);
-  font-size: 8px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.renewalFacts strong {
-  overflow: hidden;
-  margin-top: 3px;
-  color: var(--portal-text-secondary);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.renewalCard > footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 11px 14px;
-}
-
-.renewalNextStep span,
-.renewalNextStep strong {
-  display: block;
-}
-
-.renewalNextStep span {
-  color: var(--portal-muted);
-  font-size: 8px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.renewalNextStep strong {
-  margin-top: 2px;
-  color: var(--portal-text);
-  font-size: 9px;
-}
-
-.renewalActions {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 6px;
-}
-
-.renewalActions > button {
-  min-height: 34px;
-  border-radius: 8px;
-  padding: 0 11px;
-  font-size: 10px;
-}
-
-.closedCycle {
-  color: var(--portal-success);
-  font-size: 9px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
 .inlineEmpty {
-  border-radius: 10px;
-  background: var(--portal-surface-soft);
-  padding: 22px;
+  padding: 14px 0 0;
   color: var(--portal-muted);
   font-size: 13px;
   line-height: 1.6;
 }
 
 .notesBox {
-  min-height: 150px;
   border-radius: 10px;
   background: var(--portal-surface-soft);
   padding: 18px;
@@ -1920,97 +1123,6 @@
   font-size: 11px;
 }
 
-.clientOperationPanel {
-  display: grid;
-  grid-template-columns: minmax(260px, 1fr) minmax(290px, 0.8fr) minmax(210px, 240px);
-  align-items: center;
-  gap: 22px;
-  margin-bottom: 12px;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-lg);
-  background: var(--portal-surface);
-  box-shadow: var(--portal-shadow-sm);
-  padding: 18px 20px;
-}
-
-.clientQuickActions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid var(--portal-border);
-  border-radius: 10px;
-  background: var(--portal-surface);
-}
-
-.clientQuickActions a {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-  padding: 11px 12px;
-  border-left: 1px solid var(--portal-border);
-  color: var(--portal-text);
-  font-size: 11px;
-  font-weight: 750;
-  text-decoration: none;
-  transition: background-color var(--portal-motion-fast) var(--portal-ease);
-}
-
-.clientQuickActions a:first-child {
-  border-left: 0;
-}
-
-.clientQuickActions a:hover {
-  background: var(--portal-accent-soft);
-}
-
-.clientQuickActions span {
-  overflow: hidden;
-  color: var(--portal-muted);
-  font-size: 9px;
-  font-weight: 550;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.clientOperationPanel h2 {
-  margin: 5px 0 4px;
-  color: var(--portal-text);
-}
-
-.clientOperationPanel p {
-  max-width: 650px;
-  margin: 0;
-  color: var(--portal-muted);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-
-.clientOperationMeta {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.clientOperationMeta span {
-  display: grid;
-  gap: 2px;
-  color: var(--portal-muted);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.clientOperationMeta strong {
-  color: var(--portal-accent);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-}
-
-.clientOperationMeta i {
-  width: 20px;
-  height: 1px;
-  background: var(--portal-accent-border);
-}
-
 .welcomeAction {
   display: grid;
   gap: 3px;
@@ -2205,34 +1317,15 @@
     position: static;
   }
 
-  .clientOperationPanel {
-    grid-template-columns: minmax(0, 1fr) minmax(210px, 240px);
-  }
-
-  .clientQuickActions {
-    grid-column: 1 / -1;
-  }
 }
 
 @media (max-width: 1050px) {
   .table {
-    min-width: 960px;
+    min-width: 840px;
   }
 
   .detailGrid {
     grid-template-columns: 1fr;
-  }
-
-  .summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .overviewGrid {
-    grid-template-columns: 1fr;
-  }
-
-  .financialMetrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .operationStage {
@@ -2257,36 +1350,13 @@
 
   .headerActions {
     width: 100%;
-    flex-direction: column;
+    flex-wrap: nowrap;
   }
 
   .clientTitleLine {
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
-  }
-
-  .clientCommandBar,
-  .clientPriority,
-  .sectionHeaderRow {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .clientCommandActions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .clientCommandActions a,
-  .sectionHeaderRow > a,
-  .clientPriority > a {
-    width: 100%;
-  }
-
-  .clientOperationPanel {
-    grid-template-columns: 1fr;
-    gap: 14px;
   }
 
   .operationBoardEmpty {
@@ -2318,83 +1388,6 @@
     white-space: normal;
   }
 
-  .clientQuickActions {
-    grid-template-columns: 1fr;
-  }
-
-  .clientQuickActions a,
-  .clientQuickActions a:first-child {
-    border-top: 1px solid var(--portal-border);
-    border-left: 0;
-  }
-
-  .clientQuickActions a:first-child {
-    border-top: 0;
-  }
-
-  .projectCard dl {
-    grid-template-columns: 1fr;
-  }
-
-  .hostingAccessSummary dl > .hostingAccessWide {
-    grid-column: auto;
-  }
-
-  .hostingAccessSummary dl > div,
-  .hostingAccessSummary dl > div:nth-child(n + 3) {
-    border-top: 1px solid var(--portal-border);
-  }
-
-  .hostingAccessSummary dl > div:first-child {
-    border-top: 0;
-  }
-
-  .hostingAccessEmpty {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .projectRenewalGap {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .renewalProcess {
-    grid-template-columns: 1fr;
-  }
-
-  .renewalProcess > div + div {
-    border-top: 1px solid var(--portal-border);
-    border-left: 0;
-  }
-
-  .renewalCard > footer {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .renewalActions {
-    width: 100%;
-    flex-direction: column;
-  }
-
-  .renewalActions > button {
-    width: 100%;
-  }
-
-  .projectCard dl > div,
-  .projectCard dl > div:nth-child(-n + 2) {
-    border-top: 1px solid var(--portal-border);
-  }
-
-  .projectCard dl > div:first-child {
-    border-top: 0;
-  }
-
-  .welcomeAction {
-    width: 100%;
-  }
-
   .panelHeader,
   .searchForm {
     align-items: stretch;
@@ -2406,18 +1399,12 @@
     min-width: 0;
   }
 
-  .summary,
-  .financialMetrics,
   .formGrid,
   .operationStartForm {
     grid-template-columns: 1fr;
   }
 
   .accessHeader {
-    grid-template-columns: 1fr;
-  }
-
-  .overviewStats {
     grid-template-columns: 1fr;
   }
 
@@ -2475,5 +1462,195 @@
   .detailList > div {
     grid-template-columns: 1fr;
     gap: 6px;
+  }
+}
+
+.textLink,
+.overdue {
+  color: var(--portal-accent);
+  font-size: var(--portal-font-body);
+  font-weight: var(--portal-weight-label);
+}
+
+.textLink:hover,
+.clientCommandActions a:hover,
+a.serviceRow:hover strong,
+.compactDetails a:hover,
+a.overdue:hover {
+  color: var(--portal-accent-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.serviceRow,
+.sectionHeading,
+.welcomeBar,
+.renewal,
+.renewalActions,
+.rowActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rowActions,
+.renewalActions,
+.renewal,
+.sectionHeading {
+  flex-wrap: wrap;
+}
+
+.rowActions {
+  justify-content: flex-end;
+}
+
+.rowActions a {
+  white-space: nowrap;
+}
+
+.clientPanels,
+.infoColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.infoColumns {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 40px;
+}
+
+.infoColumns h2,
+.detailGrid h2 {
+  margin-bottom: 6px;
+}
+
+.serviceRow,
+.renewal {
+  font-size: var(--portal-font-body);
+  padding: 12px 0;
+}
+
+.serviceRow + .serviceRow,
+.service + .serviceRow,
+.service + .service,
+.renewal + .renewal {
+  border-top: 1px solid var(--portal-border);
+}
+
+.serviceRow > div:first-child,
+.renewal > div:first-child {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.serviceRow > div:last-child {
+  text-align: right;
+}
+
+.serviceRow strong,
+.renewal > div:first-child strong {
+  font-weight: var(--portal-weight-heading);
+}
+
+.serviceRow small,
+.renewal > div:first-child small {
+  display: block;
+  margin-top: 4px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
+}
+
+.overdue,
+.renewal > div:first-child small.overdue {
+  color: var(--portal-danger);
+}
+
+.renewalActions > button {
+  font-size: var(--portal-font-label);
+}
+
+.compactDetails summary,
+.implementation summary {
+  padding: 8px 0;
+  color: var(--portal-accent);
+  font-size: var(--portal-font-body);
+  font-weight: var(--portal-weight-label);
+  cursor: pointer;
+}
+
+.compactDetails[open] {
+  margin-bottom: 12px;
+}
+
+.deleteClient {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.deleteClient .dangerButton {
+  font-size: var(--portal-font-label);
+  border-color: transparent;
+  background: transparent;
+}
+
+.deleteClient .dangerButton:hover {
+  border-color: var(--portal-danger-border);
+  background: var(--portal-danger-soft);
+}
+
+.contract {
+  margin-top: 10px;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-font-body);
+}
+
+@media (max-width: 1050px) {
+  .infoColumns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .renewal > div:first-child {
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 800px) {
+  .workspaceNav a {
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+
+  .serviceRow,
+  .welcomeBar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .serviceRow > div:last-child {
+    text-align: left;
+  }
+
+  .detailGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .detailPanel {
+    padding: 14px;
+  }
+
+  .clientCommandActions a {
+    white-space: normal;
+    text-align: center;
+  }
+
+  .renewalActions {
+    justify-content: flex-start;
+    gap: 8px;
   }
 }

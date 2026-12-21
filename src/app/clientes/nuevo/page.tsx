@@ -207,8 +207,7 @@ export default async function NewClientPage() {
               </label>
 
               <div className={styles.operationFormNote}>
-                Se crearán automáticamente hitos en la Agenda operativa. No es
-                necesario registrar un proyecto para comenzar.
+                Las etapas y los plazos aparecerán en Tareas dentro de la ficha del cliente.
               </div>
             </div>
           </section>
@@ -292,14 +291,14 @@ export default async function NewClientPage() {
               <span />
               <div>
                 <strong>Implementación y revisión</strong>
-                <small>Hitos visibles en agenda, aprobación y entrega.</small>
+                <small>Tareas, aprobación y entrega.</small>
               </div>
             </li>
           </ol>
 
           <div className={styles.operationNote}>
             Al elegir <strong>Guardar y preparar bienvenida</strong>, se abrirá
-            el correo premium de Doris con el cliente ya registrado.
+            el correo de Doris con el cliente ya registrado.
           </div>
         </aside>
       </div>

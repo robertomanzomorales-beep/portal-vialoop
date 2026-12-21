@@ -44,7 +44,7 @@ export function isHostingEmailTemplate(value: string): value is HostingEmailTemp
 }
 
 export function hasUnfilledHostingFields(message: string) {
-  return templateFields.some((field) => message.includes(field));
+  return message.includes("[oculta]") || templateFields.some((field) => message.includes(field));
 }
 
 export function buildHostingEmail({ subject, message }: { subject: string; message: string }) {

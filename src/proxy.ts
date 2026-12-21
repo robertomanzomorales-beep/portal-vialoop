@@ -24,6 +24,9 @@ function isPublicRoute(
       "/api/flow/confirmacion" ||
     pathname ===
       "/api/flow/retorno" ||
+    pathname === "/api/cobros/flow/confirmacion" ||
+    pathname === "/api/cobros/flow/retorno" ||
+    pathname === "/cobros/resultado" ||
     pathname ===
       "/api/soporte/inbound" ||
     pathname ===

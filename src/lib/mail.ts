@@ -44,6 +44,10 @@ type MailConfiguration = SmtpConnection & {
   replyTo: string;
 };
 
+function configurationError(message: string) {
+  return Object.assign(new Error(message), { code: "ECONFIG" });
+}
+
 function getRequiredEnvironmentVariable(
   name: string,
 ) {
@@ -54,7 +58,7 @@ function getRequiredEnvironmentVariable(
     !value ||
     value.trim().length === 0
   ) {
-    throw new Error(
+    throw configurationError(
       `Falta configurar la variable de entorno ${name}.`,
     );
   }
@@ -83,9 +87,9 @@ function parseSmtpPort(
 
   if (
     !Number.isInteger(port) ||
-    port <= 0
+    port <= 0 || port > 65535
   ) {
-    throw new Error(
+    throw configurationError(
       `La variable ${variableName} no contiene un puerto válido.`,
     );
   }
@@ -294,8 +298,11 @@ function createTransporter(
     host: configuration.host,
     port,
     secure,
-    requireTLS: port === 587 && !secure,
+    requireTLS: !secure,
     connectionTimeout,
+    greetingTimeout: connectionTimeout,
+    socketTimeout: 15_000,
+    dnsTimeout: 4_000,
     auth: {
       user: configuration.user,
       pass: configuration.password,
@@ -316,6 +323,7 @@ export function connectionFailedBeforeSending(error: unknown) {
 
   // Nodemailer can report a socket failure as CONN even after connecting.
   // Require a TCP connect syscall or an explicit connection setup timeout.
+  if (code === "EDNS") return true;
   return command === "CONN" && (
     (syscall === "connect" &&
       ["ETIMEDOUT", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(originalCode ?? code ?? "")) ||
@@ -323,6 +331,25 @@ export function connectionFailedBeforeSending(error: unknown) {
     timeoutType === "GREETING_TIMEOUT" ||
     timeoutType === "UPGRADE_TIMEOUT"
   );
+}
+
+async function withMailConnection<T>(
+  configuration: SmtpConnection,
+  run: (transport: ReturnType<typeof createTransporter>) => Promise<T>,
+  allowFallback: boolean,
+  signal?: AbortSignal,
+) {
+  try {
+    return await run(createTransporter(configuration));
+  } catch (error) {
+    if (!allowFallback || signal?.aborted || !connectionFailedBeforeSending(error)) throw error;
+    if (configuration.port !== 465 && configuration.port !== 587) throw error;
+    const alternatePort = configuration.port === 465 ? 587 : 465;
+    console.warn("Correo Vialoop: conexión alternativa", {
+      port: alternatePort, region: process.env.VERCEL_REGION,
+    });
+    return run(createTransporter(configuration, alternatePort));
+  }
 }
 
 export async function deliverVialoopMail(
@@ -333,25 +360,19 @@ export async function deliverVialoopMail(
   const signal = message.signal
     ? AbortSignal.any([message.signal, AbortSignal.timeout(25_000)])
     : AbortSignal.timeout(25_000);
-
+  const start = Date.now();
   try {
-    const result = await createTransporter(configuration)
-      .sendMail({ ...message, signal })
-      .catch((error: unknown) => {
-        if (
-          !retryOnSmtpConnectionFailure ||
-          configuration.port !== 465 ||
-          signal.aborted ||
-          !connectionFailedBeforeSending(error)
-        ) throw error;
-
-        console.warn("Correo Vialoop: reintento SMTP por STARTTLS", { region: process.env.VERCEL_REGION });
-        return createTransporter(configuration, 587).sendMail({ ...message, signal });
-      });
+    const result = await withMailConnection(
+      configuration,
+      (transport) => transport.sendMail({ ...message, signal }),
+      retryOnSmtpConnectionFailure,
+      signal,
+    );
 
     console.info("Correo Vialoop: transporte completado", {
       region: process.env.VERCEL_REGION,
       accepted: result.accepted.length,
+      durationMs: Date.now() - start,
     });
     return result;
   } catch (error) {
@@ -362,17 +383,15 @@ export async function deliverVialoopMail(
       command: details?.command,
       timeoutType: details?.timeoutType,
       responseCode: details?.responseCode,
+      durationMs: Date.now() - start,
     });
     throw error;
   }
 }
 
-export async function verifyMailConnection(
-  account: EmailAccount =
-    "default",
-) {
-  const transporter = createTransporter(getMailConfiguration(account));
-  await transporter.verify();
+export async function verifyMailConnection(account: EmailAccount | SmtpConnection = "default") {
+  const connection = typeof account === "string" ? getMailConfiguration(account) : account;
+  return withMailConnection(connection, (transport) => transport.verify(), true);
 }
 
 export async function sendEmail({

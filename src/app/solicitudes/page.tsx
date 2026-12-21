@@ -472,9 +472,9 @@ export default async function SupportRequestsPage({
         <div className={styles.headerActions}>
           <Link
             className={styles.secondaryButton}
-            href="/"
+            href="/clientes"
           >
-            Volver al dashboard
+            Volver a clientes
           </Link>
 
           <Link

@@ -1,11 +1,9 @@
+import { readFlowResult, type FlowResultParams } from "@/lib/flow-result";
 import Link from "next/link";
 import styles from "./resultado.module.css";
 
 type PaymentResultPageProps = {
-  searchParams: Promise<{
-    estado?: string;
-    orden?: string;
-  }>;
+  searchParams: Promise<FlowResultParams>;
 };
 
 type ResultContent = {
@@ -30,7 +28,7 @@ function getResultContent(
         "El pago fue recibido correctamente",
 
       description:
-        "La operación fue confirmada por Flow. El servicio quedó registrado como pagado y el próximo vencimiento fue generado automáticamente.",
+        "La operación fue confirmada por Flow. El pago quedó registrado en Vialoop.",
 
       statusClass:
         styles.success,
@@ -86,7 +84,7 @@ function getResultContent(
         "No pudimos confirmar el estado del pago",
 
       description:
-        "La operación será revisada automáticamente. Si realizaste el pago, no vuelvas a pagarlo antes de comunicarte con Vialoop.",
+        "Si ya pagaste, contacta a Vialoop antes de repetir la operación.",
 
       statusClass:
         styles.error,
@@ -102,16 +100,7 @@ function getResultContent(
 export default async function PaymentResultPage({
   searchParams,
 }: PaymentResultPageProps) {
-  const resolvedSearchParams =
-    await searchParams;
-
-  const state =
-    resolvedSearchParams.estado ??
-    "error";
-
-  const order =
-    resolvedSearchParams.orden ??
-    "";
+  const { state, order } = readFlowResult("/pagos/resultado", await searchParams);
 
   const content =
     getResultContent(

@@ -5,7 +5,9 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { Prisma } from "@/generated/prisma/client";
 import { requireAdmin, requireUser } from "@/lib/auth";
-import { connectionFailedBeforeSending, sendEmail } from "@/lib/mail";
+import { mailFailure, refreshClientMail } from "@/lib/client-mail";
+import { sendEmail } from "@/lib/mail";
+import { maskMailCredentials, protectMailText } from "@/lib/mail-archive";
 import { prisma } from "@/lib/prisma";
 
 type SupportPriority =
@@ -694,7 +696,9 @@ export async function sendSupportReply(
   }
 
   const logId = `support-reply-${requestId}-${attemptId}`;
-  const metadata = { recipientEmail: recipient, status };
+  const statusLabel = getStatusLabel(status);
+  let metadata;
+  let text: string;
   let request;
   try {
     request = await prisma.supportRequest.findUnique({
@@ -702,6 +706,25 @@ export async function sendSupportReply(
       include: { client: { select: { businessName: true } } },
     });
     if (!request) return { status: "error", message: "La solicitud seleccionada ya no existe." };
+
+    const requestCode = `#${request.number.toString().padStart(4, "0")}`;
+    text = [
+      `Estimado/a ${request.requesterName ?? request.client?.businessName ?? "cliente"}:`,
+      "",
+      message,
+      "",
+      `Estado de la solicitud: ${statusLabel}`,
+      `Número de atención: ${requestCode}`,
+      "",
+      "Soporte Hosting Vialoop",
+      "hosting@vialoop.cl",
+    ].join("\n");
+    metadata = {
+      recipientEmail: recipient,
+      status,
+      subject: `[Atención ${requestCode}] ${request.subject}`,
+      protectedText: protectMailText(logId, text),
+    };
 
     try {
       await prisma.activityLog.create({
@@ -731,7 +754,14 @@ export async function sendSupportReply(
 
       const retried = await prisma.activityLog.updateMany({
         where: { id: logId, action: "SUPPORT_REPLY_FAILED" },
-        data: { action: "SUPPORT_REPLY_SENDING", description: "Reintento de actualización iniciado.", metadata },
+        data: {
+          userId: user.id,
+          clientId: request.clientId,
+          createdAt: new Date(),
+          action: "SUPPORT_REPLY_SENDING",
+          description: "Reintento de actualización iniciado.",
+          metadata,
+        },
       });
       if (retried.count !== 1) return replyUncertain;
     }
@@ -740,21 +770,7 @@ export async function sendSupportReply(
     return { status: "error", message: "No pudimos preparar el envío. Tu respuesta sigue en el formulario." };
   }
 
-  const requestCode = `#${request.number.toString().padStart(4, "0")}`;
-  const statusLabel = getStatusLabel(status);
-  const subject = `[Atención ${requestCode}] ${request.subject}`;
-  const text = [
-    `Estimado/a ${request.requesterName ?? request.client?.businessName ?? "cliente"}:`,
-    "",
-    message,
-    "",
-    `Estado de la solicitud: ${statusLabel}`,
-    `Número de atención: ${requestCode}`,
-    "",
-    "Soporte Hosting Vialoop",
-    "hosting@vialoop.cl",
-  ].join("\n");
-
+  const { subject } = metadata;
   let messageId: string;
   try {
     const result = await sendEmail({
@@ -777,14 +793,9 @@ export async function sendSupportReply(
     const smtp = error as { code?: string; command?: string; responseCode?: number; timeoutType?: string } | null;
     const code = smtp?.code;
     const responseCode = smtp?.responseCode ?? 0;
-    const connectionFailed = connectionFailedBeforeSending(error) || code === "EDNS";
-    const rejected = connectionFailed || code === "EENVELOPE" || code === "EAUTH" ||
-      (responseCode >= 400 && responseCode < 600);
-    const description = connectionFailed
-      ? "El servidor de correo no respondió. Tu respuesta sigue en el formulario y puedes volver a intentarlo."
-      : smtp?.command === "RCPT TO"
-        ? `El servidor rechazó ${recipient}. Revisa la dirección y vuelve a intentarlo.`
-        : "El servidor de correo rechazó el envío. Tu respuesta sigue en el formulario.";
+    const failure = mailFailure(error);
+    const rejected = failure.status === "failed";
+    const description = `${failure.message} Tu respuesta sigue en el formulario.`;
 
     console.error("Resultado del envío de soporte", {
       requestId, attemptId, code, command: smtp?.command, responseCode, timeoutType: smtp?.timeoutType,
@@ -796,6 +807,7 @@ export async function sendSupportReply(
         data: {
           action: rejected ? "SUPPORT_REPLY_FAILED" : "SUPPORT_REPLY_UNCONFIRMED",
           description: rejected ? description : replyUncertain.message,
+          metadata: { ...metadata, failure: failure.message },
         },
       });
     } catch {
@@ -803,6 +815,7 @@ export async function sendSupportReply(
       return replyUncertain;
     }
 
+    refreshClientMail(request.clientId);
     return rejected ? { status: "error", message: description } : replyUncertain;
   }
 
@@ -828,7 +841,7 @@ export async function sendSupportReply(
           supportRequestId: request.id,
           authorName: user.name,
           authorType: user.role,
-          message,
+          message: maskMailCredentials(message),
           internal: false,
         },
       }),
@@ -860,9 +873,11 @@ export async function sendSupportReply(
     } catch {
       console.error("No se pudo registrar la aceptación del correo de soporte", { requestId, attemptId });
     }
+    refreshClientMail(request.clientId);
     return replyHistoryPending;
   }
 
+  refreshClientMail(request.clientId);
   return replySent(recipient, status);
 }
 

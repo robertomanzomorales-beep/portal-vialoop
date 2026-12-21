@@ -9,7 +9,9 @@ import {
   buildPaymentReceiptEmail,
 } from "@/lib/payment-email-templates";
 import { synchronizeQuotationPaymentToSale } from "@/lib/quotation-sales";
-import { settleRenewal } from "@/lib/renewal-lifecycle";
+import { requireUser } from "@/lib/auth";
+import { lockRenewal, settleRenewal, settleRenewalInTransaction } from "@/lib/renewal-lifecycle";
+import { sendQueuedConfirmation } from "@/lib/renewal-confirmation-email";
 
 type PaymentMethodValue =
   | "BANK_TRANSFER"
@@ -18,11 +20,6 @@ type PaymentMethodValue =
   | "DEBIT_CARD"
   | "CASH"
   | "OTHER";
-
-type BillingCycleValue =
-  | "MONTHLY"
-  | "SEMIANNUAL"
-  | "ANNUAL";
 
 function getOptionalString(
   formData: FormData,
@@ -192,158 +189,6 @@ function getPaymentAmount(
   }
 
   return Math.round(amount);
-}
-
-function addMonthsPreservingDay(
-  date: Date,
-  months: number,
-) {
-  const result = new Date(date);
-  const originalDay =
-    result.getDate();
-
-  /*
-   * Se posiciona temporalmente en el primer
-   * día del mes para evitar saltos como:
-   * 31 de enero + 1 mes = marzo.
-   */
-  result.setDate(1);
-
-  result.setMonth(
-    result.getMonth() + months,
-  );
-
-  const lastDayOfTargetMonth =
-    new Date(
-      result.getFullYear(),
-      result.getMonth() + 1,
-      0,
-      12,
-      0,
-      0,
-      0,
-    ).getDate();
-
-  result.setDate(
-    Math.min(
-      originalDay,
-      lastDayOfTargetMonth,
-    ),
-  );
-
-  return result;
-}
-
-function getNextDueDate(
-  currentDueDate: Date,
-  billingCycle?:
-    BillingCycleValue,
-) {
-  if (
-    billingCycle === "MONTHLY"
-  ) {
-    return addMonthsPreservingDay(
-      currentDueDate,
-      1,
-    );
-  }
-
-  if (
-    billingCycle ===
-    "SEMIANNUAL"
-  ) {
-    return addMonthsPreservingDay(
-      currentDueDate,
-      6,
-    );
-  }
-
-  /*
-   * Suscripciones anuales, hosting,
-   * dominios y otros servicios anuales.
-   */
-  return addMonthsPreservingDay(
-    currentDueDate,
-    12,
-  );
-}
-
-function getBillingCycleLabel(
-  billingCycle:
-    BillingCycleValue,
-) {
-  const labels: Record<
-    BillingCycleValue,
-    string
-  > = {
-    MONTHLY: "Mensual",
-    SEMIANNUAL:
-      "Semestral",
-    ANNUAL: "Anual",
-  };
-
-  return labels[billingCycle];
-}
-
-function calculateTotalWithVat(
-  netAmount: unknown,
-) {
-  const normalizedNetAmount =
-    Math.round(
-      Number(netAmount),
-    );
-
-  if (
-    !Number.isFinite(
-      normalizedNetAmount,
-    ) ||
-    normalizedNetAmount <= 0
-  ) {
-    throw new Error(
-      "El precio acordado de la suscripción no es válido.",
-    );
-  }
-
-  const vatAmount =
-    Math.round(
-      normalizedNetAmount *
-        0.19,
-    );
-
-  return {
-    netAmount:
-      normalizedNetAmount,
-    vatAmount,
-    totalWithVat:
-      normalizedNetAmount +
-      vatAmount,
-  };
-}
-
-function getDayBounds(
-  date: Date,
-) {
-  const start = new Date(date);
-  const end = new Date(date);
-
-  start.setHours(
-    0,
-    0,
-    0,
-    0,
-  );
-
-  end.setHours(
-    23,
-    59,
-    59,
-    999,
-  );
-
-  return {
-    start,
-    end,
-  };
 }
 
 function appendNote(
@@ -1359,6 +1204,7 @@ export async function markPaymentAsPaid(
   paymentId: string,
   formData: FormData,
 ) {
+  const user = await requireUser();
   const payment =
     await prisma.payment.findUnique({
       where: {
@@ -1390,7 +1236,6 @@ export async function markPaymentAsPaid(
       );
       revalidatePath("/cotizaciones");
       revalidatePath("/ventas");
-      revalidatePath("/seguimiento");
     }
 
     if (
@@ -1402,11 +1247,13 @@ export async function markPaymentAsPaid(
         settledAt: payment.paidAt ?? new Date(),
         source: "paid-payment",
         paymentId: payment.id,
+        paymentClientId: payment.clientId,
         createNextRenewal: true,
       });
       revalidatePath("/");
       revalidatePath("/renovaciones");
-      revalidatePath("/seguimiento");
+      revalidatePath("/ventas");
+      revalidatePath("/suscripciones");
       revalidatePath(`/clientes/${payment.clientId}`);
     }
 
@@ -1488,654 +1335,80 @@ export async function markPaymentAsPaid(
         .join("\n"),
     );
 
-  const outcome =
-    await prisma.$transaction(
-      async (
-        transaction,
-      ) => {
-        await transaction.payment.update(
-          {
-            where: {
-              id: payment.id,
-            },
-            data: {
-              status: "PAID",
-              amount:
-                paidAmount,
-              paidAt,
-              method:
-                paymentMethod,
-              notes:
-                paymentNotes,
-            },
-          },
-        );
-
-        /*
-         * Un pago de prueba se registra como
-         * pagado, pero no modifica renovaciones,
-         * proyectos ni suscripciones.
-         */
-        if (isTest) {
-          return {
-            isTest: true,
-            renewalProcessed:
-              false,
-            nextRenewalCreated:
-              false,
-            nextRenewalAlreadyExists:
-              false,
-            paidWithoutRenewing:
-              false,
-            subscriptionId:
-              null,
-          };
-        }
-
-        if (
-          payment.reference?.startsWith(
-            "quotation:",
-          )
-        ) {
-          await synchronizeQuotationPaymentToSale(
-            transaction,
-            {
-              quotationId:
-                payment.reference.replace(
-                  "quotation:",
-                  "",
-                ),
-              paymentId: payment.id,
-              paidAt,
-              amount: paidAmount,
-              method: paymentMethod,
-            },
-          );
-
-          return {
-            isTest: false,
-            renewalProcessed: false,
-            nextRenewalCreated: false,
-            nextRenewalAlreadyExists: false,
-            paidWithoutRenewing: false,
-            subscriptionId:
-              payment.subscriptionId ??
-              null,
-          };
-        }
-
-        /*
-         * Un pago independiente que no nació
-         * desde una renovación se cierra sin
-         * realizar otras acciones.
-         */
-        if (
-          !payment.reference?.startsWith(
-            "renewal:",
-          )
-        ) {
-          return {
-            isTest: false,
-            renewalProcessed:
-              false,
-            nextRenewalCreated:
-              false,
-            nextRenewalAlreadyExists:
-              false,
-            paidWithoutRenewing:
-              false,
-            subscriptionId:
-              payment.subscriptionId ??
-              null,
-          };
-        }
-
-        const renewalId =
-          payment.reference.replace(
-            "renewal:",
-            "",
-          );
-
-        const renewal =
-          await transaction.renewal.findUnique(
-            {
-              where: {
-                id: renewalId,
-              },
-              include: {
-                subscription: {
-                  include: {
-                    client: true,
-                    project: true,
-                    plan: true,
-                  },
-                },
-              },
-            },
-          );
-
-        if (!renewal) {
-          return {
-            isTest: false,
-            renewalProcessed:
-              false,
-            nextRenewalCreated:
-              false,
-            nextRenewalAlreadyExists:
-              false,
-            paidWithoutRenewing:
-              false,
-            subscriptionId:
-              null,
-          };
-        }
-
-        const subscription =
-          renewal.subscription;
-
-        /*
-         * Permite registrar el pago y cerrar la
-         * renovación sin generar un nuevo ciclo.
-         */
-        if (
-          !createNextRenewal
-        ) {
-          await transaction.renewal.update(
-            {
-              where: {
-                id: renewal.id,
-              },
-              data: {
-                status: "PAID",
-                renewedAt:
-                  paidAt,
-                notes: appendNote(
-                  renewal.notes,
-                  [
-                    `Pago registrado el ${formatDate(
-                      paidAt,
-                    )}.`,
-                    "No se creó automáticamente la siguiente renovación.",
-                  ].join("\n"),
-                ),
-              },
-            },
-          );
-
-          if (subscription) {
-            await transaction.activityLog.create(
-              {
-                data: {
-                  clientId:
-                    subscription.clientId,
-                  projectId:
-                    subscription.projectId,
-                  action:
-                    "SUBSCRIPTION_PAYMENT_RECORDED",
-                  entityType:
-                    "Subscription",
-                  entityId:
-                    subscription.id,
-                  description:
-                    "El pago fue registrado, pero no se creó el siguiente ciclo de renovación.",
-                  metadata: {
-                    paymentId:
-                      payment.id,
-                    renewalId:
-                      renewal.id,
-                    paidAt:
-                      paidAt.toISOString(),
-                    paidAmount,
-                    createNextRenewal:
-                      false,
-                  },
-                },
-              },
-            );
-          }
-
-          return {
-            isTest: false,
-            renewalProcessed:
-              true,
-            nextRenewalCreated:
-              false,
-            nextRenewalAlreadyExists:
-              false,
-            paidWithoutRenewing:
-              true,
-            subscriptionId:
-              subscription?.id ??
-              null,
-          };
-        }
-
-        if (
-          renewal.type ===
-            "SUBSCRIPTION" &&
-          !subscription
-        ) {
-          throw new Error(
-            "La renovación corresponde a una suscripción, pero el registro de la suscripción no existe.",
-          );
-        }
-
-        const billingCycle =
-          subscription
-            ?.billingCycle as
-            | BillingCycleValue
-            | undefined;
-
-        const nextDueDate =
-          getNextDueDate(
-            renewal.dueDate,
-            billingCycle,
-          );
-
-        /*
-         * La renovación anterior queda cerrada
-         * como registro histórico.
-         */
-        await transaction.renewal.update(
-          {
-            where: {
-              id: renewal.id,
-            },
-            data: {
-              status:
-                "RENEWED",
-              renewedAt:
-                paidAt,
-              notes: appendNote(
-                renewal.notes,
-                [
-                  `Renovación pagada y cerrada el ${formatDate(
-                    paidAt,
-                  )}.`,
-                  `Próximo vencimiento calculado: ${formatDate(
-                    nextDueDate,
-                  )}.`,
-                ].join("\n"),
-              ),
-            },
-          },
-        );
-
-        /*
-         * Hosting y dominio continúan avanzando
-         * anualmente como antes.
-         */
-        if (
-          renewal.projectId
-        ) {
-          if (
-            renewal.type ===
-            "HOSTING"
-          ) {
-            await transaction.project.update(
-              {
-                where: {
-                  id:
-                    renewal.projectId,
-                },
-                data: {
-                  hostingRenewalDate:
-                    nextDueDate,
-                },
-              },
-            );
-          }
-
-          if (
-            renewal.type ===
-            "DOMAIN"
-          ) {
-            await transaction.project.update(
-              {
-                where: {
-                  id:
-                    renewal.projectId,
-                },
-                data: {
-                  domainRenewalDate:
-                    nextDueDate,
-                },
-              },
-            );
-          }
-        }
-
-        /*
-         * Cuando corresponde a una suscripción:
-         *
-         * - avanza renewsAt según su ciclo;
-         * - reinicia las solicitudes utilizadas;
-         * - conserva el resto de sus datos.
-         */
-        if (subscription) {
-          await transaction.subscription.update(
-            {
-              where: {
-                id:
-                  subscription.id,
-              },
-              data: {
-                renewsAt:
-                  nextDueDate,
-                requestsUsed: 0,
-              },
-            },
-          );
-
-          await transaction.activityLog.create(
-            {
-              data: {
-                clientId:
-                  subscription.clientId,
-                projectId:
-                  subscription.projectId,
-                action:
-                  "SUBSCRIPTION_CYCLE_RENEWED",
-                entityType:
-                  "Subscription",
-                entityId:
-                  subscription.id,
-                description: [
-                  `La suscripción ${subscription.plan.name} fue renovada.`,
-                  `Nuevo vencimiento: ${formatDate(
-                    nextDueDate,
-                  )}.`,
-                  "Las solicitudes utilizadas fueron reiniciadas a cero.",
-                ].join(" "),
-                metadata: {
-                  paymentId:
-                    payment.id,
-                  previousRenewalId:
-                    renewal.id,
-                  billingCycle:
-                    subscription.billingCycle,
-                  previousDueDate:
-                    renewal.dueDate.toISOString(),
-                  nextDueDate:
-                    nextDueDate.toISOString(),
-                  paidAt:
-                    paidAt.toISOString(),
-                  paidAmount,
-                  previousRequestsUsed:
-                    subscription.requestsUsed,
-                  currentRequestsUsed: 0,
-                },
-              },
-            },
-          );
-        }
-
-        const {
-          start:
-            nextDueDateStart,
-          end:
-            nextDueDateEnd,
-        } = getDayBounds(
-          nextDueDate,
-        );
-
-        /*
-         * Controla duplicados por servicio,
-         * suscripción y día de vencimiento.
-         */
-        const existingNextRenewal =
-          await transaction.renewal.findFirst(
-            {
-              where: {
-                clientId:
-                  renewal.clientId,
-                projectId:
-                  renewal.projectId,
-                subscriptionId:
-                  renewal.subscriptionId,
-                type:
-                  renewal.type,
-                dueDate: {
-                  gte:
-                    nextDueDateStart,
-                  lte:
-                    nextDueDateEnd,
-                },
-                status: {
-                  not:
-                    "CANCELLED",
-                },
-              },
-            },
-          );
-
-        if (
-          existingNextRenewal
-        ) {
-          return {
-            isTest: false,
-            renewalProcessed:
-              true,
-            nextRenewalCreated:
-              false,
-            nextRenewalAlreadyExists:
-              true,
-            paidWithoutRenewing:
-              false,
-            subscriptionId:
-              subscription?.id ??
-              null,
-          };
-        }
-
-        let nextRenewalAmount =
-          renewal.amount ??
-          paidAmount;
-
-        let nextRenewalDescription =
-          renewal.description;
-
-        let nextRenewalNotes:
-          string[];
-
-        if (subscription) {
-          const {
-            netAmount,
-            vatAmount,
-            totalWithVat,
-          } =
-            calculateTotalWithVat(
-              subscription.agreedPrice,
-            );
-
-          const projectReference =
-            subscription
-              .project?.domain ??
-            subscription
-              .project?.name ??
-            subscription.client
-              .businessName;
-
-          nextRenewalAmount =
-            totalWithVat;
-
-          nextRenewalDescription =
-            `Renovación de suscripción ${subscription.plan.name} · ${projectReference}`;
-
-          nextRenewalNotes = [
-            `Renovación creada automáticamente desde el pago registrado el ${formatDate(
-              paidAt,
-            )}.`,
-            `Suscripción: ${subscription.id}.`,
-            `Plan: ${subscription.plan.name}.`,
-            `Ciclo: ${getBillingCycleLabel(
-              subscription.billingCycle as BillingCycleValue,
-            )}.`,
-            `Monto neto: ${netAmount}.`,
-            `IVA 19%: ${vatAmount}.`,
-            `Total con IVA: ${totalWithVat}.`,
-            `Renovación anterior: ${formatDate(
-              renewal.dueDate,
-            )}.`,
-          ];
-        } else {
-          nextRenewalNotes = [
-            `Renovación creada automáticamente desde el pago registrado el ${formatDate(
-              paidAt,
-            )}.`,
-            `Renovación anterior: ${formatDate(
-              renewal.dueDate,
-            )}.`,
-          ];
-        }
-
-        const nextRenewal =
-          await transaction.renewal.create(
-            {
-              data: {
-                clientId:
-                  renewal.clientId,
-                projectId:
-                  renewal.projectId,
-                subscriptionId:
-                  renewal.subscriptionId,
-                type:
-                  renewal.type,
-                description:
-                  nextRenewalDescription,
-                dueDate:
-                  nextDueDate,
-                amount:
-                  nextRenewalAmount,
-                status:
-                  "UPCOMING",
-                notifiedAt:
-                  null,
-                renewedAt:
-                  null,
-                notes:
-                  nextRenewalNotes.join(
-                    "\n",
-                  ),
-              },
-            },
-          );
-
-        if (subscription) {
-          await transaction.activityLog.create(
-            {
-              data: {
-                clientId:
-                  subscription.clientId,
-                projectId:
-                  subscription.projectId,
-                action:
-                  "SUBSCRIPTION_NEXT_RENEWAL_CREATED",
-                entityType:
-                  "Renewal",
-                entityId:
-                  nextRenewal.id,
-                description:
-                  `Se creó automáticamente la siguiente renovación de la suscripción ${subscription.plan.name}.`,
-                metadata: {
-                  subscriptionId:
-                    subscription.id,
-                  previousRenewalId:
-                    renewal.id,
-                  nextRenewalId:
-                    nextRenewal.id,
-                  nextDueDate:
-                    nextDueDate.toISOString(),
-                  amount: Number(
-                    nextRenewalAmount,
-                  ),
-                },
-              },
-            },
-          );
-        }
-
-        return {
-          isTest: false,
-          renewalProcessed:
-            true,
-          nextRenewalCreated:
-            true,
-          nextRenewalAlreadyExists:
-            false,
-          paidWithoutRenewing:
-            false,
-          subscriptionId:
-            subscription?.id ??
-            null,
-        };
+  const renewalId = payment.reference?.startsWith("renewal:") ? payment.reference.slice("renewal:".length) : null;
+  const outcome = await prisma.$transaction(async (transaction) => {
+    if (renewalId) await lockRenewal(transaction, renewalId);
+    const changed = await transaction.payment.updateMany({
+      where: {
+        id: payment.id,
+        status: { in: ["PENDING", "OVERDUE"] },
+        reference: payment.reference,
+        updatedAt: payment.updatedAt,
       },
-    );
+      data: {
+        status: "PAID",
+        amount: paidAmount,
+        paidAt,
+        method: paymentMethod,
+        notes: paymentNotes,
+      },
+    });
+    if (!changed.count) return { result: "cobro-modificado" };
+    if (isTest) return { result: "pagado-prueba" };
 
+    if (payment.reference?.startsWith("quotation:")) {
+      await synchronizeQuotationPaymentToSale(transaction, {
+        quotationId: payment.reference.slice("quotation:".length),
+        paymentId: payment.id,
+        paidAt,
+        amount: paidAmount,
+        method: paymentMethod,
+      });
+    }
+    if (!renewalId) return { result: "pagado" };
+
+    const settlement = await settleRenewalInTransaction(transaction, {
+      renewalId,
+      source: "paid-payment",
+      paymentId: payment.id,
+      paymentClientId: payment.clientId,
+      userId: user.id,
+      paidAmount,
+      settledAt: paidAt,
+      createNextRenewal,
+      confirmation: getBoolean(formData, "sendConfirmation") ? "automatic" : undefined,
+    });
+    if (settlement.state !== "reconciled") return { result: "pagado" };
+    return {
+      result: !settlement.nextDueDate
+        ? "pagado-sin-renovar"
+        : settlement.nextRenewalCreated
+          ? "pagado-renovacion-creada"
+          : "pagado-renovacion-existente",
+      confirmationId: settlement.confirmationId,
+    };
+  });
+
+  const delivery = outcome.confirmationId ? await sendQueuedConfirmation(outcome.confirmationId) : null;
   revalidatePath("/");
   revalidatePath("/pagos");
   revalidatePath("/cotizaciones");
   revalidatePath("/ventas");
-  revalidatePath("/seguimiento");
-  revalidatePath(
-    "/renovaciones",
-  );
-  revalidatePath(
-    "/suscripciones",
-  );
-  revalidatePath(
-    `/clientes/${payment.clientId}`,
-  );
-  revalidatePath(
-    `/clientes/${payment.clientId}/editar`,
-  );
-
-  if (
-    outcome.subscriptionId
-  ) {
-    revalidatePath(
-      `/suscripciones/${outcome.subscriptionId}/editar`,
-    );
+  revalidatePath("/renovaciones");
+  revalidatePath("/suscripciones");
+  revalidatePath(`/clientes/${payment.clientId}`);
+  revalidatePath(`/clientes/${payment.clientId}/editar`);
+  if (payment.subscriptionId) {
+    revalidatePath(`/suscripciones/${payment.subscriptionId}/editar`);
   }
 
-  if (outcome.isTest) {
-    redirect(
-      "/pagos?resultado=pagado-prueba",
-    );
-  }
-
-  if (
-    outcome.nextRenewalCreated
-  ) {
-    redirect(
-      "/pagos?resultado=pagado-renovacion-creada",
-    );
-  }
-
-  if (
-    outcome.nextRenewalAlreadyExists
-  ) {
-    redirect(
-      "/pagos?resultado=pagado-renovacion-existente",
-    );
-  }
-
-  if (
-    outcome.paidWithoutRenewing
-  ) {
-    redirect(
-      "/pagos?resultado=pagado-sin-renovar",
-    );
-  }
-
-  redirect(
-    "/pagos?resultado=pagado",
-  );
+  redirect(`/pagos?resultado=${outcome.result}${delivery ? "&correo=" + delivery : ""}`);
 }
 
 export async function cancelPayment(
   paymentId: string,
 ) {
+  await requireUser();
   const payment =
     await prisma.payment.findUnique({
       where: {
@@ -2160,9 +1433,10 @@ export async function cancelPayment(
     );
   }
 
-  await prisma.payment.update({
+  const cancelled = await prisma.payment.updateMany({
     where: {
       id: payment.id,
+      status: { in: ["PENDING", "OVERDUE"] },
     },
     data: {
       status:
@@ -2176,6 +1450,7 @@ export async function cancelPayment(
     },
   });
 
+  if (!cancelled.count) redirect("/pagos?resultado=cobro-modificado");
   revalidatePath("/");
   revalidatePath("/pagos");
   revalidatePath(
@@ -2205,6 +1480,7 @@ export async function sendPaymentReceipt(
   paymentId: string,
   formData: FormData,
 ) {
+  await requireUser();
   let result:
     | "comprobante-enviado"
     | "comprobante-error";
@@ -2242,6 +1518,7 @@ export async function sendPaymentReceipt(
 export async function resendPaymentReceipt(
   paymentId: string,
 ) {
+  await requireUser();
   let result:
     | "comprobante-reenviado"
     | "comprobante-error";
@@ -2284,6 +1561,7 @@ export async function uploadAndSendPaymentInvoice(
   paymentId: string,
   formData: FormData,
 ) {
+  await requireUser();
   let result:
     | "factura-enviada"
     | "factura-guardada-envio-fallido"
@@ -2332,6 +1610,7 @@ export async function uploadAndSendPaymentInvoice(
 export async function resendPaymentInvoice(
   paymentId: string,
 ) {
+  await requireUser();
   let result:
     | "factura-reenviada"
     | "factura-error";

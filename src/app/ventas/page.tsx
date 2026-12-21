@@ -1,10 +1,16 @@
+import Link from "next/link";
 import SalesManager, {
   type SaleListItem,
 } from "./SalesManager";
 import { getCurrentUser } from "@/lib/auth";
 import {
+  createFinancialDateOnly,
   financialSummaryFingerprint,
+  getFinancialMonthRange,
+  getSalesTrend,
+  grossFromNet,
   getMonthlyFinancials,
+  parseFinancialPeriod,
   parseClosedFinancialSummary,
 } from "@/lib/monthly-financials";
 import { prisma } from "@/lib/prisma";
@@ -43,69 +49,12 @@ function getChileDateKey(date = new Date()) {
   }).format(date);
 }
 
-function getCurrentYearAndMonth() {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    year: "numeric",
-    month: "2-digit",
-    timeZone: CHILE_TIME_ZONE,
-  }).formatToParts(new Date());
-
-  return {
-    year: Number(parts.find((part) => part.type === "year")?.value),
-    month: Number(parts.find((part) => part.type === "month")?.value),
-  };
-}
-
-function getSelectedPeriod(
-  value?: string,
-) {
-  const current =
-    getCurrentYearAndMonth();
-
-  const match =
-    /^(\d{4})-(\d{2})$/.exec(
-      value ?? "",
-    );
-
-  if (!match) {
-    return current;
-  }
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-
-  if (
-    year < 2020 ||
-    year > 2100 ||
-    month < 1 ||
-    month > 12
-  ) {
-    return current;
-  }
-
-  return {
-    year,
-    month,
-  };
-}
-
-function createDateOnly(year: number, month: number, day = 1) {
-  return new Date(Date.UTC(year, month - 1, day));
-}
-
-function getMonthRange(year: number, month: number) {
-  return {
-    start: createDateOnly(year, month),
-    end: createDateOnly(year, month + 1),
-  };
-}
-
 function getMonthLabel(year: number, month: number, long = false) {
   const label = new Intl.DateTimeFormat("es-CL", {
     month: long ? "long" : "short",
     year: long ? "numeric" : undefined,
     timeZone: "UTC",
-  }).format(createDateOnly(year, month));
+  }).format(createFinancialDateOnly(year, month));
 
   return label.charAt(0).toUpperCase() + label.slice(1).replace(".", "");
 }
@@ -136,81 +85,22 @@ function getPaymentMethodLabel(method: string) {
   return labels[method] ?? method;
 }
 
-function grossFromNet(netAmount: number) {
-  return netAmount + Math.round(netAmount * 0.19);
-}
-
-function netFromGross(grossAmount: number) {
-  return Math.round(grossAmount / 1.19);
-}
-
-type HostingPaymentCandidate = {
-  description: string;
-  notes: string | null;
-  reference: string | null;
-  subscription: {
-    plan: {
-      name: string;
-      description: string | null;
-    };
-  } | null;
-};
-
-function isHostingPayment(
-  payment: HostingPaymentCandidate,
-  hostingRenewalIds: Set<string>,
-) {
-  const renewalMatch = /^renewal:(.+)$/i.exec(
-    payment.reference?.trim() ?? "",
-  );
-
-  if (renewalMatch) {
-    return hostingRenewalIds.has(renewalMatch[1]);
-  }
-
-  const searchableText = [
-    payment.description,
-    payment.notes,
-    payment.subscription?.plan.name,
-    payment.subscription?.plan.description,
-  ]
-    .filter((value): value is string => Boolean(value))
-    .join(" ")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
-
-  return /\b(hosting|alojamiento web|servidor web)\b/.test(
-    searchableText,
-  );
-}
-
-export default async function SalesPage({
-  searchParams,
-}: SalesPageProps) {
-  const resolvedSearchParams =
-    await searchParams;
-
-  const { year, month } =
-    getSelectedPeriod(
-      resolvedSearchParams.periodo,
-    );
-
-  const period = `${year}-${String(
-    month,
-  ).padStart(2, "0")}`;
-
-  const currentMonth = getMonthRange(year, month);
-  const firstChartMonthDate = createDateOnly(year, month - 11);
-  const firstChartYear = firstChartMonthDate.getUTCFullYear();
-  const firstChartMonth = firstChartMonthDate.getUTCMonth() + 1;
+export default async function SalesPage({ searchParams }: SalesPageProps) {
+  const { periodo, cliente } = await searchParams;
+  const today = getChileDateKey();
+  const thisPeriod = today.slice(0, 7);
+  const { year, month, period } =
+    parseFinancialPeriod(periodo ?? "") ?? parseFinancialPeriod(thisPeriod)!;
+  const currentMonth = getFinancialMonthRange(year, month);
+  const previousPeriod = createFinancialDateOnly(year, month - 1).toISOString().slice(0, 7);
+  const nextPeriod = currentMonth.end.toISOString().slice(0, 7);
+  const monthLabel = getMonthLabel(year, month, true);
+  const chartStart = createFinancialDateOnly(year, month - 11);
 
   const [
     clients,
     financials,
-    chartSales,
-    chartPaidPayments,
-    chartSynchronizedPayments,
+    previousTotals,
     recentSales,
     monthlyGoal,
     latestMonthEvent,
@@ -230,63 +120,7 @@ export default async function SalesPage({
       },
     }),
     getMonthlyFinancials(year, month),
-    prisma.sale.findMany({
-      where: {
-        status: "ACTIVE",
-        saleDate: {
-          gte: createDateOnly(firstChartYear, firstChartMonth),
-          lt: currentMonth.end,
-        },
-      },
-      select: {
-        saleDate: true,
-        netAmount: true,
-      },
-    }),
-    prisma.payment.findMany({
-      where: {
-        status: "PAID",
-        paidAt: {
-          gte: createDateOnly(firstChartYear, firstChartMonth),
-          lt: currentMonth.end,
-        },
-      },
-      select: {
-        id: true,
-        paidAt: true,
-        amount: true,
-        description: true,
-        notes: true,
-        reference: true,
-        subscription: {
-          select: {
-            plan: {
-              select: {
-                name: true,
-                description: true,
-              },
-            },
-          },
-        },
-      },
-    }),
-    prisma.salePayment.findMany({
-      where: {
-        paidAt: {
-          gte: createDateOnly(firstChartYear, firstChartMonth),
-          lt: currentMonth.end,
-        },
-        reference: {
-          startsWith: "payment:",
-        },
-        sale: {
-          status: "ACTIVE",
-        },
-      },
-      select: {
-        reference: true,
-      },
-    }),
+    getSalesTrend(chartStart, currentMonth.start),
     prisma.sale.findMany({
       where: {
         saleDate: {
@@ -302,7 +136,6 @@ export default async function SalesPage({
           createdAt: "desc",
         },
       ],
-      take: 100,
       include: {
         client: {
           select: {
@@ -351,28 +184,7 @@ export default async function SalesPage({
     getCurrentUser(),
   ]);
 
-  const monthlySales = financials.manualSales;
-  const monthlyHostingPayments = financials.hostingPayments;
-  const hostingRenewalIds = new Set(financials.hostingRenewalIds);
-
-  const chartSynchronizedPaymentIds = new Set(
-    chartSynchronizedPayments
-      .map((payment) =>
-        /^payment:(.+)$/.exec(
-          payment.reference?.trim() ?? "",
-        )?.[1],
-      )
-      .filter((id): id is string => Boolean(id)),
-  );
-
-  const chartHostingPayments = chartPaidPayments.filter(
-    (payment) =>
-      !chartSynchronizedPaymentIds.has(payment.id) &&
-      isHostingPayment(payment, hostingRenewalIds),
-  );
-
-  const { summary } = financials;
-  const hostingSalesTotal = summary.hostingSalesNet;
+  const { summary, recurringSales, linkedSales } = financials;
   const monthlyTotal = summary.netSales;
   const monthlyVat = summary.outputVat;
   const monthlyGross = summary.grossSales;
@@ -403,42 +215,14 @@ export default async function SalesPage({
     : "";
 
   const chartData = Array.from({ length: 12 }, (_, index) => {
-    const date = createDateOnly(firstChartYear, firstChartMonth + index);
-    const itemYear = date.getUTCFullYear();
-    const itemMonth = date.getUTCMonth() + 1;
-    const manualTotal = chartSales
-      .filter(
-        (sale) =>
-          sale.saleDate.getUTCFullYear() === itemYear &&
-          sale.saleDate.getUTCMonth() + 1 === itemMonth,
-      )
-      .reduce((sum, sale) => sum + Number(sale.netAmount), 0);
-
-    const hostingTotal =
-      chartHostingPayments
-        .filter(
-          (payment) =>
-            payment.paidAt &&
-            payment.paidAt.getUTCFullYear() === itemYear &&
-            payment.paidAt.getUTCMonth() + 1 === itemMonth,
-        )
-        .reduce(
-          (sum, payment) =>
-            sum +
-            netFromGross(
-              Number(payment.amount),
-            ),
-          0,
-        );
-
+    const date = createFinancialDateOnly(year, month - 11 + index);
+    const key = date.toISOString().slice(0, 7);
     return {
-      key: `${itemYear}-${String(itemMonth).padStart(2, "0")}`,
-      label: getMonthLabel(itemYear, itemMonth),
-      total:
-        manualTotal +
-        hostingTotal,
+      key,
+      label: getMonthLabel(date.getUTCFullYear(), date.getUTCMonth() + 1),
+      total: key === period ? monthlyTotal : previousTotals.get(key) ?? 0,
     };
-  });
+  }).filter(({ key }) => parseFinancialPeriod(key));
 
   const chartMaximum =
     Math.max(monthlyGoal, ...chartData.map((item) => item.total)) * 1.12;
@@ -462,6 +246,7 @@ export default async function SalesPage({
     return {
       id: sale.id,
       number: sale.number,
+      linkedKind: linkedSales.get(sale.id),
       clientId: sale.clientId,
       clientName: sale.client.tradeName || sale.client.businessName,
       contactName: sale.client.mainContactName ?? "",
@@ -511,109 +296,107 @@ export default async function SalesPage({
       })),
     };
   });
-  const defaultClientId = clients.some(
-    (client) => client.id === resolvedSearchParams.cliente,
-  )
-    ? resolvedSearchParams.cliente
-    : undefined;
+  const defaultClientId = clients.some((client) => client.id === cliente) ? cliente : undefined;
 
   return (
     <main className={styles.content}>
       <header className={styles.pageHeader}>
         <div>
-          <span className={styles.eyebrow}>Gestión comercial</span>
           <h1>Ventas</h1>
-          <p>
-            Control de ventas cerradas y avance de la meta comercial mensual.
-          </p>
+          <p>{monthLabel} · {summary.saleCount} operaciones</p>
         </div>
-
-        <div className={styles.periodTools}>
-          <form
-            className={styles.periodForm}
-            method="get"
-          >
-            <label>
-              <span>Mes de análisis</span>
-              <input
-                defaultValue={period}
-                name="periodo"
-                type="month"
-              />
-            </label>
-
-            <button type="submit">
-              Ver mes
-            </button>
-          </form>
-
-          <form
-            action={updateMonthlyGoal}
-            className={styles.periodForm}
-          >
+        <nav className={styles.periodTools} aria-label="Mes de ventas">
+          {parseFinancialPeriod(previousPeriod) && (
+            <Link href={`/ventas?periodo=${previousPeriod}`} prefetch={false}>
+              ‹ Anterior
+            </Link>
+          )}
+          <form className={styles.periodForm} method="get" key={period}>
             <input
-              name="period"
-              type="hidden"
-              value={period}
+              aria-label="Mes de ventas"
+              defaultValue={period}
+              max="2100-12"
+              min="2020-01"
+              name="periodo"
+              required
+              type="month"
             />
-
-            <label>
-              <span>Meta del mes</span>
-              <input
-                defaultValue={monthlyGoal}
-                min="1"
-                name="goal"
-                step="1"
-                type="number"
-              />
-            </label>
-
-            <button type="submit">
-              Guardar meta
-            </button>
+            <button type="submit">Ver mes</button>
           </form>
-        </div>
+          {parseFinancialPeriod(nextPeriod) && (
+            <Link href={`/ventas?periodo=${nextPeriod}`} prefetch={false}>
+              Siguiente ›
+            </Link>
+          )}
+          {period !== thisPeriod && <Link href="/ventas">Mes actual</Link>}
+        </nav>
       </header>
 
-      <section className={styles.metrics}>
+      <section className={styles.metrics} aria-label="Resumen de ventas">
         <article className={styles.metricCard}>
-          <span>Venta neta · {getMonthLabel(year, month, true)}</span>
+          <span>Venta neta</span>
           <strong>{formatCurrency(monthlyTotal)}</strong>
-          <small>
-            {monthlySales.length} ventas y {monthlyHostingPayments.length} pagos de hosting
-          </small>
+          <small>Promedio {formatCurrency(averageSale)}</small>
         </article>
-
         <article className={styles.metricCard}>
-          <span>IVA débito acumulado</span>
+          <span>IVA débito</span>
           <strong>{formatCurrency(monthlyVat)}</strong>
-          <small>Total facturado: {formatCurrency(monthlyGross)}</small>
+          <small>IVA neto estimado {formatCurrency(summary.estimatedVatPayable)}</small>
         </article>
+        <article className={styles.metricCard}>
+          <span>Total con IVA</span>
+          <strong>{formatCurrency(monthlyGross)}</strong>
+          <small>Por cobrar {formatCurrency(summary.accountsReceivable)}</small>
+        </article>
+        <article className={styles.metricCard}>
+          <span>Caja cobrada</span>
+          <strong>{formatCurrency(summary.cashCollected)}</strong>
+          <small>Incluye abonos de ventas anteriores</small>
+        </article>
+      </section>
 
+      <section className={styles.listPanel}>
+        <SalesManager
+          clients={clients.map((client) => ({
+            id: client.id,
+            name: client.tradeName || client.businessName,
+          }))}
+          defaultClientId={defaultClientId}
+          key={`sales-${period}-${defaultClientId ?? "all"}`}
+          monthLabel={monthLabel}
+          recurringSales={recurringSales.map((payment) => ({
+            id: payment.id,
+            source: payment.kind === "HOSTING" ? "Hosting" : "Plan",
+            clientId: payment.clientId,
+            clientName: payment.clientName,
+            service: payment.description,
+            saleDate: payment.date,
+            displayDate: formatDateOnly(new Date(payment.date)),
+            method: payment.method ? getPaymentMethodLabel(payment.method) : "",
+            formattedAmount: formatCurrency(payment.net),
+            formattedVatAmount: formatCurrency(payment.gross - payment.net),
+            formattedGrossAmount: formatCurrency(payment.gross),
+          }))}
+          sales={saleItems}
+          today={today}
+        />
+      </section>
+
+      <section className={styles.metrics} aria-label="Resultado del mes">
+        <article className={styles.metricCard}>
+          <span>Hosting · neto</span>
+          <strong>{formatCurrency(summary.hostingSalesNet)}</strong>
+          <small>Incluye ventas vinculadas a hosting</small>
+        </article>
+        <article className={styles.metricCard}>
+          <span>Planes · neto</span>
+          <strong>{formatCurrency(summary.subscriptionSalesNet)}</strong>
+          <small>Incluye ventas vinculadas a planes</small>
+        </article>
         <article className={styles.metricCard}>
           <span>IVA crédito registrado</span>
           <strong>{formatCurrency(summary.operatingExpenseVat)}</strong>
           <small>{summary.paidExpenseCount} gastos Vialoop pagados</small>
-        </article>
-
-        <article className={styles.metricCard}>
-          <span>IVA neto estimado</span>
-          <strong>{formatCurrency(summary.estimatedVatPayable)}</strong>
-          <small>Débito menos crédito fiscal informado</small>
-        </article>
-
-        <article className={styles.metricCard}>
-          <span>Caja cobrada en el mes</span>
-          <strong>{formatCurrency(summary.cashCollected)}</strong>
-          <small>
-            Cobranza {summary.collectionRate.toFixed(1).replace(".", ",")}% del total facturado
-          </small>
-        </article>
-
-        <article className={styles.metricCard}>
-          <span>Cuentas por cobrar</span>
-          <strong>{formatCurrency(summary.accountsReceivable)}</strong>
-          <small>Saldo pendiente de ventas del periodo</small>
         </article>
 
         <article className={styles.metricCard}>
@@ -623,24 +406,6 @@ export default async function SalesPage({
             Margen {summary.operatingMargin.toFixed(1).replace(".", ",")}% · gastos netos {formatCurrency(summary.operatingExpenseNet)}
           </small>
         </article>
-
-        <article className={styles.metricCard}>
-          <span>Avance de la meta</span>
-          <strong>{progress.toFixed(1).replace(".", ",")}%</strong>
-          <small>
-            {remaining > 0
-              ? `Faltan ${formatCurrency(remaining)}`
-              : `Meta superada por ${formatCurrency(
-                  monthlyTotal - monthlyGoal,
-                )}`}
-          </small>
-        </article>
-
-        <article className={styles.metricCard}>
-          <span>Venta promedio</span>
-          <strong>{formatCurrency(averageSale)}</strong>
-          <small>Meta neta: {formatCurrency(monthlyGoal)}</small>
-        </article>
       </section>
 
       <MonthCloseControl
@@ -648,7 +413,8 @@ export default async function SalesPage({
         closed={monthClosed}
         closedAt={closedAt}
         closedBy={latestMonthEvent?.user?.name ?? ""}
-        monthLabel={getMonthLabel(year, month, true)}
+        monthLabel={monthLabel}
+        key={period}
         needsReview={closeNeedsReview}
         period={period}
         summary={summary}
@@ -658,13 +424,21 @@ export default async function SalesPage({
         <div className={styles.goalTopline}>
           <div>
             <span>Progreso mensual</span>
-            <strong>{Math.min(progress, 100).toFixed(1).replace(".", ",")}%</strong>
+            <strong>{progress.toFixed(1).replace(".", ",")}%</strong>
           </div>
           <p>
             {monthlyTotal >= monthlyGoal
               ? "Meta mensual cumplida"
               : `${formatCurrency(remaining)} para alcanzar la meta`}
           </p>
+          <form action={updateMonthlyGoal} className={styles.periodForm} key={period}>
+            <input name="period" type="hidden" value={period} />
+            <label>
+              <span>Meta neta</span>
+              <input defaultValue={monthlyGoal} min="1" name="goal" required step="1" type="number" />
+            </label>
+            <button type="submit">Guardar meta</button>
+          </form>
         </div>
         <div className={styles.progressTrack}>
           <span
@@ -679,7 +453,7 @@ export default async function SalesPage({
           <div>
             <span className={styles.eyebrow}>Últimos 12 meses</span>
             <h2>Evolución de ventas</h2>
-            <p>Comparación mensual de ventas netas contra la meta comercial.</p>
+            <p>Selecciona un mes para ver sus ventas.</p>
           </div>
           <div className={styles.chartLegend}>
             <span>
@@ -706,7 +480,14 @@ export default async function SalesPage({
               const height = (item.total / chartMaximum) * 100;
 
               return (
-                <div className={styles.chartColumn} key={item.key}>
+                <Link
+                  aria-current={item.key === period ? "page" : undefined}
+                  aria-label={`${item.key} · ${formatCurrency(item.total)} netos`}
+                  className={styles.chartColumn}
+                  href={`/ventas?periodo=${item.key}`}
+                  key={item.key}
+                  prefetch={false}
+                >
                   <div className={styles.barArea}>
                     {item.total > 0 ? (
                       <span className={styles.barValue}>
@@ -719,100 +500,11 @@ export default async function SalesPage({
                     />
                   </div>
                   <span className={styles.monthLabel}>{item.label}</span>
-                </div>
+                </Link>
               );
             })}
           </div>
         </div>
-      </section>
-
-      <section className={styles.listPanel}>
-        <div className={styles.listHeader}>
-          <div>
-            <span className={styles.eyebrow}>
-              Ingresos recurrentes
-            </span>
-            <h2>Pagos de hosting confirmados</h2>
-            <p>
-              Estos pagos se incorporan automáticamente al total comercial del mes.
-            </p>
-          </div>
-
-          <strong className={styles.hostingTotal}>
-            {formatCurrency(hostingSalesTotal)} netos
-          </strong>
-        </div>
-
-        {monthlyHostingPayments.length === 0 ? (
-          <div className={styles.emptyState}>
-            <strong>No hay pagos de hosting confirmados en este mes</strong>
-            <p>Cuando un pago pase a pagado aparecerá aquí y sumará en los indicadores.</p>
-          </div>
-        ) : (
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>Fecha</th>
-                  <th>Cliente</th>
-                  <th>Servicio</th>
-                  <th>Medio</th>
-                  <th>Total pagado</th>
-                  <th>Neto comercial</th>
-                </tr>
-              </thead>
-              <tbody>
-                {monthlyHostingPayments.map((payment) => (
-                  <tr key={payment.id}>
-                    <td>
-                      {payment.paidAt
-                        ? formatDateOnly(payment.paidAt)
-                        : "Sin fecha"}
-                    </td>
-                    <td>
-                      <strong>
-                        {payment.client.tradeName ||
-                          payment.client.businessName}
-                      </strong>
-                    </td>
-                    <td>
-                      <strong>{payment.description}</strong>
-                      {payment.reference ? (
-                        <small>{payment.reference}</small>
-                      ) : null}
-                    </td>
-                    <td>
-                      {payment.method
-                        ? getPaymentMethodLabel(payment.method)
-                        : "Sin informar"}
-                    </td>
-                    <td className={styles.amountCell}>
-                      {formatCurrency(Number(payment.amount))}
-                    </td>
-                    <td className={styles.amountCell}>
-                      {formatCurrency(
-                        netFromGross(Number(payment.amount)),
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section className={styles.listPanel}>
-        <SalesManager
-          clients={clients.map((client) => ({
-            id: client.id,
-            name: client.tradeName || client.businessName,
-          }))}
-          defaultClientId={defaultClientId}
-          key={`sales-${defaultClientId ?? "all"}`}
-          sales={saleItems}
-          today={getChileDateKey()}
-        />
       </section>
     </main>
   );

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { openSubscriptionCycle, possibleManualPayment } from "@/lib/subscription-renewals";
 import { updateSubscription } from "../../actions";
 import CreateRenewalModal from "../../CreateRenewalModal";
 import SubscriptionForm from "../../SubscriptionForm";
@@ -129,9 +130,8 @@ export default async function EditSubscriptionPage({
         project: true,
         plan: true,
         renewals: {
-          orderBy: {
-            createdAt: "desc",
-          },
+          where: openSubscriptionCycle,
+          orderBy: { dueDate: "asc" },
           take: 1,
         },
         _count: {
@@ -225,15 +225,20 @@ export default async function EditSubscriptionPage({
       subscription.id,
     );
 
-  const latestRenewal =
-    subscription.renewals[0] ??
-    null;
-
-  const canCreateRenewal =
-    subscription.status !==
-      "CANCELLED" &&
-    subscription.status !==
-      "EXPIRED";
+  const openRenewal = subscription.renewals[0];
+  const active = subscription.status === "ACTIVE" && subscription.client.status === "ACTIVE";
+  const possiblePayment = openRenewal && active
+    ? await possibleManualPayment(prisma, openRenewal)
+    : null;
+  const cycleErrors: Record<string, string> = {
+    "sin-fecha": "Indica la fecha de la próxima cuota antes de activar el plan.",
+    "fuera-de-vigencia": "Elige un vencimiento dentro de la vigencia del plan.",
+    "desactualizada": "El plan cambió durante la edición. Revisa los datos actuales antes de guardar.",
+    "inactiva": "Activa el cliente y la suscripción para programar la renovación.",
+    "ciclo-emitido": "La cuota ya está en cobro o tiene avisos enviados. Revisa el vencimiento antes de cambiar las condiciones.",
+    "renovacion-duplicada": "El período ya está registrado. Revisa la cuota vigente o selecciona un vencimiento posterior.",
+  };
+  const cycleError = cycleErrors[resolvedSearchParams.error ?? ""];
 
   const projectReference =
     subscription.project?.domain ??
@@ -322,9 +327,7 @@ export default async function EditSubscriptionPage({
             styles.successMessage
           }
         >
-          La renovación fue creada
-          correctamente. No se generó ningún
-          cobro ni pago.
+          La renovación quedó programada.
         </div>
       )}
 
@@ -342,19 +345,7 @@ export default async function EditSubscriptionPage({
         </div>
       )}
 
-      {resolvedSearchParams.error ===
-        "renovacion-duplicada" && (
-        <div
-          className={
-            styles.warningMessage
-          }
-        >
-          Ya existe una renovación no
-          cancelada para esta suscripción en
-          la fecha seleccionada. No se creó
-          un registro duplicado.
-        </div>
-      )}
+      {cycleError && <div className={styles.warningMessage}>{cycleError}</div>}
 
       <section
         className={
@@ -406,75 +397,33 @@ export default async function EditSubscriptionPage({
         </div>
       </section>
 
-      <section
-        className={
-          styles.renewalActionPanel
-        }
-      >
-        <div
-          className={
-            styles.renewalActionInfo
-          }
-        >
-          <span
-            className={
-              styles.panelEyebrow
-            }
-          >
-            Renovación vinculada
-          </span>
-
-          <h2>
-            Crear renovación desde esta
-            suscripción
-          </h2>
-
-          <p>
-            Utiliza el precio acordado y la
-            próxima fecha de renovación como
-            valores iniciales. Podrás
-            revisarlos antes de confirmar.
-          </p>
-
-          <div
-            className={
-              styles.renewalMeta
-            }
-          >
-            <span>
-              Renovaciones registradas:{" "}
-              <strong>
-                {
-                  subscription._count
-                    .renewals
-                }
-              </strong>
-            </span>
-
-            {latestRenewal && (
-              <>
-                <span>
-                  Último vencimiento:{" "}
-                  <strong>
-                    {formatDate(
-                      latestRenewal.dueDate,
-                    )}
-                  </strong>
-                </span>
-
-                <span>
-                  Estado:{" "}
-                  <strong>
-                    {getRenewalStatusLabel(
-                      latestRenewal.status,
-                    )}
-                  </strong>
-                </span>
-              </>
-            )}
-          </div>
+      <section className={styles.renewalActionPanel} id="vencimiento">
+        <div className={styles.renewalActionInfo}>
+          <span className={styles.panelEyebrow}>Próxima cuota</span>
+          {openRenewal ? (
+            <>
+              <h2>{formatDate(openRenewal.dueDate)} · {formatCurrency(openRenewal.amount)} con IVA</h2>
+              <p>{getRenewalStatusLabel(openRenewal.status)}
+                {openRenewal.notifiedAt && ` · Último aviso el ${formatDate(openRenewal.notifiedAt)}`}</p>
+              {possiblePayment && (
+                <p>Hay una venta pagada por el mismo monto (#{possiblePayment.sale.number}).
+                  El aviso automático queda en pausa hasta conciliar el pago.</p>
+              )}
+            </>
+          ) : (
+            <>
+              <h2>{active ? "Programar vencimiento" : "Avisos en pausa"}</h2>
+              <p>{active
+                ? "Elige la próxima cuota pendiente. Si ya la ingresaste en Ventas, podrás vincular el pago."
+                : "Los avisos requieren un cliente y una suscripción activos."}</p>
+            </>
+          )}
         </div>
-
+        {openRenewal ? (
+          <Link className={styles.primaryButton} href={`/renovaciones?renovacion=${openRenewal.id}#renewal-${openRenewal.id}`}>
+            {possiblePayment ? "Conciliar pago" : "Registrar pago"}
+          </Link>
+        ) : active && (
         <CreateRenewalModal
           billingCycle={getCycleLabel(
             subscription.billingCycle,
@@ -491,14 +440,6 @@ export default async function EditSubscriptionPage({
               subscription.agreedPrice,
             ),
           )}
-          disabled={
-            !canCreateRenewal
-          }
-          disabledReason={
-            !canCreateRenewal
-              ? "La suscripción está cancelada o vencida."
-              : undefined
-          }
           planName={
             subscription.plan.name
           }
@@ -509,12 +450,14 @@ export default async function EditSubscriptionPage({
             subscription.id
           }
         />
+        )}
       </section>
 
       <form
         action={action}
         className={styles.formPanel}
       >
+        <input type="hidden" name="version" value={subscription.updatedAt.toISOString()} />
         <section
           className={
             styles.formSection
@@ -591,19 +534,9 @@ export default async function EditSubscriptionPage({
           </strong>
 
           <p>
-            Esta suscripción posee{" "}
-            {
-              subscription._count
-                .renewals
-            }{" "}
-            renovaciones y{" "}
-            {
-              subscription._count
-                .payments
-            }{" "}
-            pagos relacionados. Editarla no
-            modifica esos registros
-            automáticamente.
+            {subscription._count.renewals} {subscription._count.renewals === 1 ? "renovación" : "renovaciones"} y{" "}
+            {subscription._count.payments} {subscription._count.payments === 1 ? "pago" : "pagos"}.
+            Los cambios de precio y fecha se aplican a la próxima cuota pendiente de emisión.
           </p>
         </section>
 

@@ -1,8 +1,8 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
-import { Prisma } from "@/generated/prisma/client";
 import { requireUser } from "@/lib/auth";
+import { hostingSendStatus } from "@/lib/mail-history";
+import { expireHostingRetries, sendClientMail, type ClientSendResult } from "@/lib/client-mail";
 import {
   buildHostingEmail,
   hasUnfilledHostingFields,
@@ -12,37 +12,25 @@ import {
   HOSTING_EMAIL_SUBJECT_LIMIT,
   isHostingEmailTemplate,
 } from "@/lib/hosting-email";
-import { connectionFailedBeforeSending, sendEmail } from "@/lib/mail";
 import { prisma } from "@/lib/prisma";
-
-export type HostingSendResult = {
-  status: "sent" | "failed" | "pending";
-  message: string;
-  retryable?: boolean;
-};
 
 function field(data: FormData, name: string) {
   const value = data.get(name);
   return typeof value === "string" ? value.trim() : "";
 }
 
-const sent = (recipient: string): HostingSendResult => ({
-  status: "sent",
-  message: `Correo enviado a ${recipient}.`,
-});
+function failed(message: string): ClientSendResult {
+  return { status: "failed", message };
+}
 
-const failed = (message: string, retryable = true): HostingSendResult => ({
-  status: "failed",
-  message,
-  retryable,
-});
+export async function resolveHostingRetry(id: string) {
+  const user = await requireUser();
+  if (typeof id !== "string" || !id || id.length > 256) return null;
+  await expireHostingRetries({ id, userId: user.id });
+  return hostingSendStatus(id);
+}
 
-const pending: HostingSendResult = {
-  status: "pending",
-  message: "El envío ya está registrado y su estado aún está por confirmar. Revisa el historial antes de repetirlo.",
-};
-
-export async function sendHostingEmail(data: FormData): Promise<HostingSendResult> {
+export async function sendHostingEmail(data: FormData): Promise<ClientSendResult> {
   const user = await requireUser();
   const id = field(data, "sendId");
   const clientId = field(data, "clientId");
@@ -63,7 +51,7 @@ export async function sendHostingEmail(data: FormData): Promise<HostingSendResul
     return failed("Revisa el asunto del correo.");
   }
 
-  if (!message || message.length > HOSTING_EMAIL_BODY_LIMIT || hasUnfilledHostingFields(message)) {
+  if (!message || message.length > HOSTING_EMAIL_BODY_LIMIT || hasUnfilledHostingFields(message) || hasUnfilledHostingFields(subject)) {
     return failed("Completa el mensaje y reemplaza los campos de la plantilla antes de enviar.");
   }
 
@@ -72,41 +60,13 @@ export async function sendHostingEmail(data: FormData): Promise<HostingSendResul
     if (!client) return failed("El cliente ya no existe. Actualiza la selección.");
   }
 
-  const metadata = { recipient, subject, template };
-
-  try {
-    await prisma.activityLog.create({
-      data: {
-        id,
-        userId: user.id,
-        clientId: clientId || null,
-        entityType: "HostingEmail",
-        entityId: id,
-        action: "HOSTING_EMAIL_STARTED",
-        description: subject,
-        metadata,
-      },
-    });
-  } catch (error) {
-    if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) throw error;
-
-    const previous = await prisma.activityLog.findFirst({
-      where: { id, userId: user.id, entityType: "HostingEmail" },
-      select: { action: true, metadata: true },
-    });
-    if (previous?.action === "HOSTING_EMAIL_SENT") {
-      const values = previous.metadata as { recipient?: string } | null;
-      return sent(values?.recipient ?? recipient);
-    }
-    if (previous?.action === "HOSTING_EMAIL_FAILED") {
-      return failed("El envío anterior no se completó. Puedes volver a intentarlo.");
-    }
-    return pending;
-  }
-
-  let smtpMessageId: string;
-  try {
-    const result = await sendEmail({
+  return sendClientMail({
+    id,
+    userId: user.id,
+    clientId: clientId || null,
+    entityType: "HostingEmail",
+    metadata: { template, messageLength: String(message.length) },
+    mail: {
       ...buildHostingEmail({ subject, message }),
       to: recipient,
       subject,
@@ -114,48 +74,6 @@ export async function sendHostingEmail(data: FormData): Promise<HostingSendResul
       fromEmail: HOSTING_EMAIL_ADDRESS,
       replyTo: HOSTING_EMAIL_ADDRESS,
       mailAccount: "default",
-      retryOnSmtpConnectionFailure: true,
-      signal: AbortSignal.timeout(25_000),
-    });
-    if (result.accepted.length === 0) throw new Error("El destinatario no fue aceptado.");
-    smtpMessageId = result.messageId;
-  } catch (error) {
-    const failure = error as { code?: string; responseCode?: number } | null;
-    const code = failure?.code;
-    const responseCode = failure?.responseCode ?? 0;
-    const connectionFailed = connectionFailedBeforeSending(error) || code === "EDNS";
-    const wasRejected =
-      connectionFailed ||
-      !code ||
-      (responseCode >= 400 && responseCode < 600) ||
-      ["EAUTH", "EDNS", "EENVELOPE", "ETLS"].includes(code);
-    console.error("Envío de Hosting sin confirmación", { id, code });
-
-    if (wasRejected) {
-      await prisma.activityLog.update({
-        where: { id },
-        data: { action: "HOSTING_EMAIL_FAILED" },
-      });
-    }
-    revalidatePath("/hosting/correos");
-    return wasRejected
-      ? failed(connectionFailed
-          ? "La conexión con el servidor de correo falló antes del envío. El borrador sigue disponible."
-          : "El servidor rechazó el envío. El borrador sigue disponible.")
-      : pending;
-  }
-
-  try {
-    await prisma.activityLog.update({
-      where: { id },
-      data: { action: "HOSTING_EMAIL_SENT", metadata: { ...metadata, smtpMessageId } },
-    });
-  } catch {
-    console.error("Correo aceptado por SMTP con historial pendiente", { id });
-    revalidatePath("/hosting/correos");
-    return { status: "sent", message: "El servidor aceptó el correo. El estado del historial quedó por verificar." };
-  }
-
-  revalidatePath("/hosting/correos");
-  return sent(recipient);
+    },
+  });
 }

@@ -1,14 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { requireUser } from "@/lib/auth";
+import { openRenewals, serviceLabels } from "../../client-view";
 import { parseHostingAccessMetadata } from "@/lib/hosting-access";
 import { prisma } from "@/lib/prisma";
 import { updateClient } from "../../actions";
 import styles from "../../clientes.module.css";
 
 type EditClientPageProps = {
-  params: Promise<{
-    id: string;
-  }>;
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ proyecto?: string; renovacion?: string }>;
 };
 
 function formatDateForInput(date: Date | null | undefined) {
@@ -34,55 +35,34 @@ function formatAmountForInput(value: unknown) {
 }
 
 export default async function EditClientPage({
-  params,
+  params, searchParams,
 }: EditClientPageProps) {
-  const { id } = await params;
-
+  await requireUser();
+  const [{ id }, { proyecto, renovacion }] = await Promise.all([params, searchParams]);
   const client = await prisma.client.findUnique({
-    where: {
-      id,
+    where: { id },
+    include: {
+      projects: { orderBy: { createdAt: "desc" } },
+      renewals: {
+        where: { status: { in: openRenewals }, subscriptionId: null },
+        orderBy: { dueDate: "asc" },
+      },
     },
   });
+  if (!client) notFound();
 
-  if (!client) {
-    notFound();
-  }
+  const requested = client.renewals.find((item) => item.id === renovacion);
+  if (renovacion && renovacion !== "nueva" && !requested) notFound();
+  const projectId = requested ? requested.projectId : proyecto ?? client.projects[0]?.id;
+  const mainProject = client.projects.find((project) => project.id === projectId);
+  if (projectId && projectId !== "nuevo" && !mainProject) notFound();
 
-  const [mainProject, clientRenewals] = await Promise.all([
-    prisma.project.findFirst({
-      where: {
-        clientId: client.id,
-      },
-      orderBy: {
-        createdAt: "desc",
-      },
-    }),
-    prisma.renewal.findMany({
-      where: {
-        clientId: client.id,
-      },
-      orderBy: {
-        dueDate: "asc",
-      },
-    }),
-  ]);
-
-  const projectRenewals = mainProject
-    ? clientRenewals.filter(
-        (renewal) => renewal.projectId === mainProject.id,
-      )
-    : [];
-
-  const mainRenewal =
-    projectRenewals.find(
-      (renewal) =>
-        renewal.status === "UPCOMING" ||
-        renewal.status === "NOTIFIED" ||
-        renewal.status === "EXPIRED",
-    ) ??
-    projectRenewals[0] ??
-    clientRenewals[0] ??
-    null;
+  const projectRenewals = client.renewals.filter((item) =>
+    projectId !== "nuevo" && item.projectId === (mainProject?.id ?? null),
+  );
+  const hosting = projectRenewals.find((item) => item.type === "HOSTING");
+  const mainRenewal = renovacion === "nueva" ? null : requested ?? hosting;
+  const defaultHosting = mainRenewal?.type === "HOSTING" || (!mainRenewal && !hosting);
   const hostingAccessLog = mainProject
     ? await prisma.activityLog.findFirst({
         where: {
@@ -134,6 +114,8 @@ export default async function EditClientPage({
           name="renewalId"
           value={mainRenewal?.id ?? ""}
         />
+
+        <input type="hidden" name="renewalVersion" value={mainRenewal?.updatedAt.toISOString() ?? ""} />
 
         <input
           type="hidden"
@@ -258,18 +240,18 @@ export default async function EditClientPage({
           </div>
         </section>
 
-        <section className={styles.formSection}>
+        <section className={styles.formSection} id="servicio">
           <div className={styles.sectionHeader}>
-            <h2>Proyecto, sitio web y hosting</h2>
+            <h2>Servicio, sitio web y hosting</h2>
 
             <p>
-              Información técnica del proyecto principal asociado al cliente.
+              {mainProject?.name || "Completa estos datos si el servicio incluye sitio web o hosting."}
             </p>
           </div>
 
           <div className={styles.formGrid}>
             <label className={styles.field}>
-              <span>Nombre del proyecto</span>
+              <span>Nombre del servicio</span>
 
               <input
                 type="text"
@@ -345,29 +327,18 @@ export default async function EditClientPage({
               />
             </label>
 
-            <label className={styles.field}>
-              <span>Fecha de renovación del hosting</span>
 
-              <input
-                type="date"
-                name="hostingRenewalDate"
-                defaultValue={formatDateForInput(
-                  mainProject?.hostingRenewalDate,
-                )}
-              />
-            </label>
 
-            <label className={styles.field}>
-              <span>Fecha de renovación del dominio</span>
-
-              <input
-                type="date"
-                name="domainRenewalDate"
-                defaultValue={formatDateForInput(
-                  mainProject?.domainRenewalDate,
-                )}
-              />
-            </label>
+            {mainRenewal?.type !== "DOMAIN" && !projectRenewals.some((item) => item.type === "DOMAIN") && (
+              <label className={styles.field}>
+                <span>Fecha de renovación del dominio</span>
+                <input
+                  type="date"
+                  name="domainRenewalDate"
+                  defaultValue={formatDateForInput(mainProject?.domainRenewalDate)}
+                />
+              </label>
+            )}
 
             <label className={styles.field}>
               <span>Correo de formularios</span>
@@ -407,7 +378,7 @@ export default async function EditClientPage({
             </label>
           </div>
 
-          <div className={styles.accessBlock}>
+          <div className={styles.accessBlock} id="acceso">
             <div className={styles.accessHeader}>
               <div>
                 <span>Acceso técnico</span>
@@ -495,51 +466,48 @@ export default async function EditClientPage({
           </div>
         </section>
 
-        <section className={styles.formSection}>
+        <section className={styles.formSection} id="renovacion">
           <div className={styles.sectionHeader}>
-            <h2>Próxima renovación y cobro</h2>
-
-            <p>
-              Fecha, monto y estado del próximo vencimiento del servicio.
-            </p>
+            <h2>{mainRenewal ? "Próxima renovación" : "Agregar renovación"}</h2>
+            <p>Registra el pago desde Renovaciones para actualizar la vigencia y notificar al cliente.</p>
+            {renovacion === "nueva" && client.projects.length > 1 && (
+              <div className={styles.rowActions}>
+                {client.projects.map((project) => (
+                  <Link
+                    className={project.id === mainProject?.id ? styles.viewButton : styles.textLink}
+                    key={project.id}
+                    href={`/clientes/${id}/editar?proyecto=${project.id}&renovacion=nueva#renovacion`}
+                  >
+                    {project.domain || project.name}
+                  </Link>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className={styles.formGrid}>
             <label className={styles.field}>
               <span>Tipo de renovación</span>
-
-              <select
-                name="renewalType"
-                defaultValue={mainRenewal?.type ?? "HOSTING"}
-              >
-                <option value="HOSTING">Hosting</option>
-                <option value="DOMAIN">Dominio</option>
-                <option value="EMAIL">Correo</option>
-                <option value="SSL">Certificado SSL</option>
-                <option value="SUBSCRIPTION">
-                  Suscripción recurrente
-                </option>
-                <option value="ADDITIONAL_SERVICE">
-                  Servicio adicional
-                </option>
+              <select name="renewalType" defaultValue={mainRenewal?.type ?? (defaultHosting ? "HOSTING" : "ADDITIONAL_SERVICE")}>
+                {Object.entries(serviceLabels)
+                  .filter(([type]) => mainRenewal ? type === mainRenewal.type : (
+                    type !== "SUBSCRIPTION" &&
+                    !(mainProject && (type === "HOSTING" || type === "DOMAIN") && projectRenewals.some((item) => item.type === type))
+                  ))
+                  .map(([type, label]) => <option key={type} value={type}>{label}</option>)}
               </select>
             </label>
-
-            <label className={styles.field}>
-              <span>Estado de la renovación</span>
-
-              <select
-                name="renewalStatus"
-                defaultValue={mainRenewal?.status ?? "UPCOMING"}
-              >
-                <option value="UPCOMING">Próxima</option>
-                <option value="NOTIFIED">Notificada</option>
-                <option value="PAID">Pagada</option>
-                <option value="RENEWED">Renovada</option>
-                <option value="EXPIRED">Vencida</option>
-                <option value="CANCELLED">Cancelada</option>
-              </select>
-            </label>
+            {mainRenewal && (
+              <label className={styles.field}>
+                <span>Estado de la renovación</span>
+                <select name="renewalStatus" defaultValue={mainRenewal.status}>
+                  <option value="UPCOMING">Próxima</option>
+                  {mainRenewal.status === "NOTIFIED" && <option value="NOTIFIED">Notificada</option>}
+                  <option value="EXPIRED">Vencida</option>
+                  <option value="CANCELLED">Cancelada</option>
+                </select>
+              </label>
+            )}
 
             <label className={`${styles.field} ${styles.fullWidth}`}>
               <span>Descripción</span>
@@ -547,10 +515,8 @@ export default async function EditClientPage({
               <input
                 type="text"
                 name="renewalDescription"
-                defaultValue={
-                  mainRenewal?.description ??
-                  "Renovación de hosting"
-                }
+                defaultValue={mainRenewal?.description ?? ""}
+                placeholder="Ej. Renovación de hosting 8 GB"
               />
             </label>
 
@@ -560,15 +526,15 @@ export default async function EditClientPage({
               <input
                 type="date"
                 name="renewalDueDate"
+                required={Boolean(mainRenewal) || renovacion === "nueva"}
                 defaultValue={formatDateForInput(
-                  mainRenewal?.dueDate ??
-                    mainProject?.hostingRenewalDate,
+                  mainRenewal?.dueDate ?? (defaultHosting && renovacion === "nueva" ? mainProject?.hostingRenewalDate : null),
                 )}
               />
             </label>
 
             <label className={styles.field}>
-              <span>Monto a cobrar</span>
+              <span>Monto total con IVA</span>
 
               <input
                 type="number"

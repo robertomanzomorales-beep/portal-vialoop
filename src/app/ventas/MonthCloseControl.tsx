@@ -112,7 +112,7 @@ export default function MonthCloseControl({
           ) : (
             <p>
               Antes de cerrar, revisa gastos con IVA, cobros pendientes y pagos
-              de hosting confirmados.
+              de hosting y planes confirmados.
             </p>
           )}
           {feedback.message ? (

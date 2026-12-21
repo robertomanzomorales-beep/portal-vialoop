@@ -18,6 +18,7 @@ type CreateFlowPaymentInput = {
   email: string;
   urlConfirmation: string;
   urlReturn: string;
+  signal?: AbortSignal;
   optional?: Record<
     string,
     unknown
@@ -207,6 +208,7 @@ export async function createFlowPayment({
   urlConfirmation,
   urlReturn,
   optional,
+  signal,
 }: CreateFlowPaymentInput): Promise<CreateFlowPaymentResponse> {
   const configuration =
     getFlowConfiguration();
@@ -286,6 +288,7 @@ export async function createFlowPayment({
 
         body,
 
+        signal,
         cache: "no-store",
       },
     );
@@ -338,7 +341,7 @@ export async function getFlowPaymentStatus(
   const normalizedToken =
     token.trim();
 
-  if (!normalizedToken) {
+  if (!normalizedToken || normalizedToken.length > 512) {
     throw new Error(
       "Flow no entregó un token válido.",
     );
@@ -372,6 +375,7 @@ export async function getFlowPaymentStatus(
       `${configuration.apiUrl}/payment/getStatus?${query.toString()}`,
       {
         method: "GET",
+        signal: AbortSignal.timeout(8_000),
         cache: "no-store",
       },
     );
@@ -397,10 +401,12 @@ export async function getFlowPaymentStatus(
       : "";
 
   if (
-    !Number.isInteger(flowOrder) ||
+    !Number.isSafeInteger(flowOrder) || flowOrder <= 0 ||
     !commerceOrder ||
     !isValidFlowStatus(status) ||
-    !Number.isFinite(amount)
+    result.currency !== "CLP" ||
+    (typeof result.amount !== "number" && !(typeof result.amount === "string" && /^\d+(?:\.0+)?$/.test(result.amount))) ||
+    !Number.isSafeInteger(amount) || amount <= 0
   ) {
     throw new Error(
       "Flow devolvió un estado de pago incompleto o inválido.",
@@ -430,11 +436,7 @@ export async function getFlowPaymentStatus(
         ? result.subject
         : "",
 
-    currency:
-      typeof result.currency ===
-      "string"
-        ? result.currency
-        : "CLP",
+    currency: result.currency,
 
     payer:
       typeof result.payer ===
@@ -460,4 +462,30 @@ export async function getFlowPaymentStatus(
         ? result.merchantId
         : null,
   };
+}
+const chileTime = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "America/Santiago",
+  year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+
+export function parseFlowPaidAt(status: FlowPaymentStatusResponse): Date {
+  const raw = status.paymentData?.date;
+  const invalid = new Error("Flow no confirmó una fecha de pago válida.");
+  if (typeof raw !== "string") throw invalid;
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/.exec(raw.trim());
+  if (!match) throw invalid;
+  const [, day, time, milliseconds = "", zone] = match;
+  const iso = `${day}T${time}${milliseconds}`;
+  const date = new Date(iso + (zone || "Z"));
+  if (!Number.isFinite(date.getTime()) || new Date(iso + "Z").toISOString().slice(0, 10) !== day) throw invalid;
+  if (zone) return date;
+
+  // Flow Chile also returns a local wall time without an offset. Verify the
+  // candidate against Santiago's calendar, including daylight-saving changes.
+  for (const offset of ["-03:00", "-04:00"]) {
+    const candidate = new Date(iso + offset);
+    if (chileTime.format(candidate) === `${day} ${time}`) return candidate;
+  }
+  throw invalid;
 }

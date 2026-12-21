@@ -66,11 +66,11 @@ export default async function RootLayout({
   const isLoginPage =
     pathname === "/login";
 
-  const user =
-    await getCurrentUser();
+  const publicResult = pathname === "/pagos/resultado" || pathname === "/cobros/resultado";
+  const user = publicResult ? null : await getCurrentUser();
 
   if (
-    !isLoginPage &&
+    !isLoginPage && !publicResult &&
     !user
   ) {
     redirect(
@@ -102,9 +102,9 @@ export default async function RootLayout({
     user && !isLoginPage
       ? await getPortalAlerts().catch((error) => {
           console.error("No fue posible cargar los avisos del portal:", error);
-          return { items: [], total: 0, critical: 0 };
+          return { items: [], total: 0, critical: 0, timestamp: 0 };
         })
-      : { items: [], total: 0, critical: 0 };
+      : { items: [], total: 0, critical: 0, timestamp: 0 };
 
   return (
     <html
@@ -121,7 +121,7 @@ export default async function RootLayout({
       </head>
 
       <body>
-        {isLoginPage ? (
+        {isLoginPage || publicResult ? (
           children
         ) : (
           <PortalLayout

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
   cancelPayment,
@@ -12,6 +13,7 @@ type PaymentsPageProps = {
   searchParams: Promise<{
     filtro?: string;
     resultado?: string;
+    correo?: string;
     cobro?: string;
     comprobante?: string;
   }>;
@@ -280,6 +282,7 @@ function isVisibleByFilter(
 export default async function PaymentsPage({
   searchParams,
 }: PaymentsPageProps) {
+  await requireUser();
   const resolvedSearchParams =
     await searchParams;
 
@@ -661,6 +664,21 @@ export default async function PaymentsPage({
           no fue posible conectarse.
           Revisa las credenciales y la
           terminal del proyecto.
+        </div>
+      )}
+
+      {resolvedSearchParams.resultado === "cobro-modificado" && (
+        <div className={styles.noticeMessage}>
+          Otro registro actualizó el cobro. Consulta el estado vigente en la lista.
+        </div>
+      )}
+
+      {resolvedSearchParams.correo && (
+        <div className={resolvedSearchParams.correo === "sent" ? styles.successMessage : styles.noticeMessage}>
+          {resolvedSearchParams.correo === "sent" && "El servidor aceptó la confirmación de pago."}
+          {resolvedSearchParams.correo === "queued" && "Pago registrado. El envío se reintentará automáticamente."}
+          {resolvedSearchParams.correo === "unknown" && "Pago registrado. El envío está pendiente de verificación."}
+          {resolvedSearchParams.correo === "failed" && "Pago registrado. Falló el envío de la confirmación al cliente."}
         </div>
       )}
 
@@ -1046,41 +1064,13 @@ export default async function PaymentsPage({
             >
               <thead>
                 <tr>
-                  <th>
-                    Cliente
-                  </th>
-
-                  <th>
-                    Descripción
-                  </th>
-
-                  <th>
-                    Registro
-                  </th>
-
-                  <th>
-                    Vencimiento
-                  </th>
-
-                  <th>
-                    Monto
-                  </th>
-
-                  <th>
-                    Estado
-                  </th>
-
-                  <th>
-                    Medio
-                  </th>
-
-                  <th>
-                    Fecha de pago
-                  </th>
-
-                  <th
-                    aria-label="Acciones"
-                  />
+                  <th>Cliente</th>
+                  <th>Descripción</th>
+                  <th>Vencimiento</th>
+                  <th>Monto</th>
+                  <th>Estado</th>
+                  <th>Pago</th>
+                  <th aria-label="Acciones" />
                 </tr>
               </thead>
 
@@ -1120,11 +1110,10 @@ export default async function PaymentsPage({
 
                     return (
                       <tr
-                        key={
-                          payment.id
-                        }
+                        id={`pago-${payment.id}`}
+                        key={payment.id}
                       >
-                        <td>
+                        <td data-label="Cliente">
                           <Link
                             className={
                               styles.clientLink
@@ -1146,7 +1135,7 @@ export default async function PaymentsPage({
                           </Link>
                         </td>
 
-                        <td>
+                        <td data-label="Descripción">
                           <strong
                             className={
                               styles.description
@@ -1186,29 +1175,13 @@ export default async function PaymentsPage({
                           )}
                         </td>
 
-                        <td>
-                          <span
-                            className={`${
-                              styles.recordBadge
-                            } ${
-                              isTest
-                                ? styles.recordTest
-                                : styles.recordReal
-                            }`}
-                          >
-                            {isTest
-                              ? "Prueba"
-                              : "Real"}
-                          </span>
-                        </td>
-
-                        <td>
+                        <td data-label="Vencimiento">
                           {formatDate(
                             payment.dueDate,
                           )}
                         </td>
 
-                        <td>
+                        <td data-label="Monto">
                           <strong
                             className={
                               styles.price
@@ -1220,7 +1193,7 @@ export default async function PaymentsPage({
                           </strong>
                         </td>
 
-                        <td>
+                        <td data-label="Estado">
                           <span
                             className={`${
                               styles.status
@@ -1238,27 +1211,15 @@ export default async function PaymentsPage({
                               ] ?? ""
                             }`}
                           >
-                            {getPaymentStatusLabel(
-                              payment.status,
-                            )}
+                            {getPaymentStatusLabel(payment.status)}
                           </span>
+                          {isTest && <span className={styles.recordBadge}>Prueba</span>}
                         </td>
 
-                        <td>
-                          {payment.method
-                            ? getPaymentMethodLabel(
-                                payment.method,
-                              )
-                            : latestFlowOrder
-                              ? `Flow · ${getFlowStatusLabel(
-                                  latestFlowOrder.status,
-                                )}`
-                              : "Sin registrar"}
-                        </td>
-
-                        <td>
-                          {formatDate(
-                            payment.paidAt,
+                        <td data-label="Pago">
+                          {payment.paidAt ? formatDate(payment.paidAt) : "—"}
+                          {payment.method && (
+                            <span className={styles.secondaryText}>{getPaymentMethodLabel(payment.method)}</span>
                           )}
                         </td>
 
@@ -1294,6 +1255,8 @@ export default async function PaymentsPage({
                                 )}
 
                                 <PaymentForm
+                                  renewalId={payment.reference?.startsWith("renewal:") ? payment.reference.slice("renewal:".length) : null}
+                                  recipient={payment.client.email}
                                   amount={Number(
                                     payment.amount,
                                   )}

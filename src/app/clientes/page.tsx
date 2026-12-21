@@ -1,5 +1,10 @@
 import Link from "next/link";
+import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import ClientTasks from "./ClientTasks";
+import {
+  chileDateKey, clientLabels, closedRequests, formatDate, openRenewals, serviceLabels,
+} from "./client-view";
 import styles from "./clientes.module.css";
 
 type ClientsPageProps = {
@@ -7,289 +12,171 @@ type ClientsPageProps = {
     q?: string;
     resultado?: string;
     cliente?: string;
+    vista?: string;
   }>;
 };
 
-function getStatusLabel(status: string) {
-  switch (status) {
-    case "ACTIVE":
-      return "Activo";
-    case "SUSPENDED":
-      return "Suspendido";
-    case "FINISHED":
-      return "Finalizado";
-    default:
-      return status;
-  }
+export default async function ClientsPage({ searchParams }: ClientsPageProps) {
+  await requireUser();
+  const { q, resultado, cliente, vista } = await searchParams;
+  const showTasks = vista === "tareas";
+  return (
+    <main className={styles.page}>
+      {resultado === "eliminado" && (
+        <p className={styles.successMessage} role="status">
+          {cliente || "El cliente"} fue eliminado correctamente.
+        </p>
+      )}
+      <header className={styles.clientWorkspaceHeader}>
+        <h1>Clientes</h1>
+        <div className={styles.headerActions}>
+          <Link className={styles.secondaryButton} href="/hosting/correos">Enviar correo</Link>
+          <Link className={styles.primaryButton} href="/clientes/nuevo">Nuevo cliente</Link>
+        </div>
+      </header>
+      <nav aria-label="Clientes" className={styles.workspaceNav}>
+        <Link aria-current={!showTasks ? "page" : undefined} href="/clientes">Directorio</Link>
+        <Link href="/hosting/correos#historial">Correos de hosting</Link>
+        <Link href="/solicitudes">Solicitudes</Link>
+        <Link aria-current={showTasks ? "page" : undefined} href="/clientes?vista=tareas">Tareas</Link>
+      </nav>
+      {showTasks ? <ClientTasks /> : <ClientDirectory query={q?.trim() ?? ""} />}
+    </main>
+  );
 }
 
-export default async function ClientsPage({
-  searchParams,
-}: ClientsPageProps) {
-  const resolvedSearchParams =
-    await searchParams;
-
-  const query =
-    resolvedSearchParams.q?.trim() ?? "";
-
+async function ClientDirectory({ query }: { query: string }) {
+  const contains = { contains: query, mode: "insensitive" as const };
   const clients = await prisma.client.findMany({
-    where: query
-      ? {
-          OR: [
-            {
-              businessName: {
-                contains: query,
-                mode: "insensitive",
-              },
-            },
-            {
-              tradeName: {
-                contains: query,
-                mode: "insensitive",
-              },
-            },
-            {
-              rut: {
-                contains: query,
-                mode: "insensitive",
-              },
-            },
-            {
-              mainContactName: {
-                contains: query,
-                mode: "insensitive",
-              },
-            },
-            {
-              email: {
-                contains: query,
-                mode: "insensitive",
-              },
-            },
-          ],
-        }
-      : undefined,
-    orderBy: {
-      createdAt: "desc",
-    },
-    include: {
+    where: query ? {
+      OR: [
+        { businessName: contains },
+        { tradeName: contains },
+        { rut: contains },
+        { mainContactName: contains },
+        { email: contains },
+        { projects: { some: { domain: contains } } },
+      ],
+    } : undefined,
+    orderBy: { businessName: "asc" },
+    select: {
+      id: true,
+      businessName: true,
+      tradeName: true,
+      rut: true,
+      mainContactName: true,
+      email: true,
+      status: true,
+      renewals: {
+        where: { status: { in: openRenewals } },
+        orderBy: { dueDate: "asc" },
+        take: 1,
+        select: { dueDate: true, type: true },
+      },
       _count: {
         select: {
-          projects: true,
-          supportRequests: true,
-          subscriptions: true,
+          supportRequests: { where: { status: { notIn: closedRequests } } },
         },
       },
     },
   });
-
-  const activeClients = clients.filter(
-    (client) => client.status === "ACTIVE",
-  ).length;
-
-  const totalProjects = clients.reduce(
-    (total, client) => total + client._count.projects,
-    0,
-  );
+  const today = chileDateKey();
+  const activeCount = clients.filter(({ status }) => status === "ACTIVE").length;
 
   return (
-    <main className={styles.page}>
-      {resolvedSearchParams.resultado ===
-        "eliminado" && (
-        <div className={styles.successMessage}>
-          {resolvedSearchParams.cliente
-            ? `${resolvedSearchParams.cliente} fue eliminado correctamente.`
-            : "El cliente fue eliminado correctamente."}
-        </div>
-      )}
-
-      <header className={styles.header}>
+    <section className={styles.panel}>
+      <div className={styles.panelHeader}>
         <div>
-          <span className={styles.eyebrow}>Gestión comercial</span>
-
-          <h1>Clientes</h1>
-
-          <p>
-            Ficha maestra de empresas, contactos, servicios, renovaciones y
-            operación. Los demás módulos reutilizan estos datos sin pedirlos de nuevo.
-          </p>
+          <h2>{query ? "Resultados de búsqueda" : "Directorio"}</h2>
+          <p>{clients.length} en total · {activeCount} activos</p>
         </div>
-
-        <Link className={styles.primaryButton} href="/clientes/nuevo">
-          Nuevo cliente
-        </Link>
-      </header>
-
-      <section className={styles.summary}>
-        <article>
-          <span>Total de clientes</span>
-          <strong>{clients.length}</strong>
-        </article>
-
-        <article>
-          <span>Clientes activos</span>
-          <strong>{activeClients}</strong>
-        </article>
-
-        <article>
-          <span>Proyectos registrados</span>
-          <strong>{totalProjects}</strong>
-        </article>
-      </section>
-
-      <section className={styles.panel}>
-        <div className={styles.panelHeader}>
-          <div>
-            <h2>Directorio de clientes</h2>
-
-            <p>
-              Selecciona una empresa para revisar toda su relación con Vialoop
-              desde un único lugar.
-            </p>
-          </div>
-
-          <form
-            className={styles.searchForm}
-            method="get"
-          >
-            <label>
-              <span className={styles.srOnly}>
-                Buscar cliente
-              </span>
-
-              <input
-                defaultValue={query}
-                name="q"
-                placeholder="Empresa, RUT, contacto o correo"
-                type="search"
-              />
-            </label>
-
-            <button type="submit">Buscar</button>
-
-            {query && (
-              <Link
-                className={styles.clearSearch}
-                href="/clientes"
-              >
-                Limpiar
-              </Link>
-            )}
-          </form>
+        <form className={styles.searchForm} method="get">
+          <label>
+            <span className={styles.srOnly}>Buscar cliente</span>
+            <input
+              defaultValue={query}
+              key={query}
+              name="q"
+              placeholder="Empresa, dominio, RUT, contacto o correo"
+              type="search"
+            />
+          </label>
+          <button type="submit">Buscar</button>
+          {query && <Link className={styles.clearSearch} href="/clientes">Limpiar</Link>}
+        </form>
+      </div>
+      {clients.length === 0 ? (
+        <div className={styles.emptyState}>
+          <h3>{query ? "Sin resultados para esta búsqueda" : "Todavía no hay clientes registrados"}</h3>
+          <Link className={styles.secondaryButton} href={query ? "/clientes" : "/clientes/nuevo"}>
+            {query ? "Ver todos" : "Crear primer cliente"}
+          </Link>
         </div>
-
-        {clients.length === 0 ? (
-          <div className={styles.emptyState}>
-            <div className={styles.emptyIcon}>+</div>
-
-            <h3>
-              {query
-                ? "No encontramos clientes con ese criterio"
-                : "Todavía no existen clientes registrados"}
-            </h3>
-
-            <p>
-              {query
-                ? "Prueba con otro nombre, RUT, contacto o correo electrónico."
-                : "Crea el primer cliente para comenzar a asociar proyectos, planes, renovaciones y solicitudes."}
-            </p>
-
-            {query ? (
-              <Link
-                className={styles.secondaryButton}
-                href="/clientes"
-              >
-                Ver todos
-              </Link>
-            ) : (
-              <Link className={styles.primaryButton} href="/clientes/nuevo">
-                Crear primer cliente
-              </Link>
-            )}
-          </div>
-        ) : (
-          <div className={styles.tableWrapper}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>Empresa</th>
-                  <th>Contacto</th>
-                  <th>Ciudad</th>
-                  <th>Proyectos</th>
-                  <th>Solicitudes</th>
-                  <th>Estado</th>
-                  <th aria-label="Acciones" />
-                </tr>
-              </thead>
-
-              <tbody>
-                {clients.map((client) => (
+      ) : (
+        <div className={styles.tableWrapper}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>Empresa</th>
+                <th>Contacto</th>
+                <th>Próximo vencimiento</th>
+                <th>Solicitudes abiertas</th>
+                <th>Estado</th>
+                <th aria-label="Acciones" />
+              </tr>
+            </thead>
+            <tbody>
+              {clients.map((client) => {
+                const ficha = `/clientes/${client.id}`;
+                const renewal = client.renewals[0];
+                const overdue = renewal && renewal.dueDate.toISOString().slice(0, 10) < today;
+                return (
                   <tr key={client.id}>
                     <td>
-                      <Link
-                        className={styles.companyLink}
-                        href={`/clientes/${client.id}`}
-                        aria-label={`Abrir ficha de ${client.businessName}`}
-                      >
+                      <Link className={styles.companyLink} href={ficha}>
                         <div className={styles.companyCell}>
-                          <div className={styles.companyMark}>
-                            {client.businessName.charAt(0).toUpperCase()}
-                          </div>
-
                           <div>
-                            <strong>{client.businessName}</strong>
-
-                            <span>
-                              {client.rut ?? "Sin RUT registrado"}
-                            </span>
+                            <strong>{client.tradeName || client.businessName}</strong>
+                            <span>{client.tradeName ? client.businessName : client.rut}</span>
                           </div>
                         </div>
                       </Link>
                     </td>
-
                     <td>
-                      <strong className={styles.contactName}>
-                        {client.mainContactName ?? "Sin contacto"}
-                      </strong>
-
-                      <span className={styles.secondaryText}>
-                        {client.email ?? "Sin correo"}
-                      </span>
+                      <strong className={styles.contactName}>{client.mainContactName ?? "Sin contacto"}</strong>
+                      <span className={styles.secondaryText}>{client.email ?? "Sin correo"}</span>
                     </td>
-
-                    <td>{client.city ?? "Sin ciudad"}</td>
-
-                    <td>{client._count.projects}</td>
-
-                    <td>{client._count.supportRequests}</td>
-
                     <td>
-                      <span
-                        className={`${styles.status} ${
-                          client.status === "ACTIVE"
-                            ? styles.statusActive
-                            : styles.statusInactive
-                        }`}
-                      >
-                        {getStatusLabel(client.status)}
-                      </span>
+                      {renewal ? (
+                        <Link href={`${ficha}#renovaciones`} className={overdue ? styles.overdue : styles.textLink}>
+                          {overdue ? "Vencido · " : ""}{formatDate(renewal.dueDate)}
+                          <span className={styles.secondaryText}>{serviceLabels[renewal.type]}</span>
+                        </Link>
+                      ) : "—"}
                     </td>
-
                     <td>
-                      <Link
-                        className={styles.viewButton}
-                        href={`/clientes/${client.id}`}
-                      >
-                        Ver ficha
+                      <Link className={styles.textLink} href={`${ficha}?vista=solicitudes`}>
+                        {client._count.supportRequests}
                       </Link>
                     </td>
+                    <td>
+                      <span className={`${styles.status} ${client.status === "ACTIVE" ? styles.statusActive : styles.statusInactive}`}>
+                        {clientLabels[client.status]}
+                      </span>
+                    </td>
+                    <td>
+                      <div className={styles.rowActions}>
+                        <Link className={styles.textLink} href={`/hosting/correos?cliente=${client.id}`}>Enviar correo</Link>
+                        <Link className={styles.viewButton} href={ficha}>Ver ficha</Link>
+                      </div>
+                    </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-    </main>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

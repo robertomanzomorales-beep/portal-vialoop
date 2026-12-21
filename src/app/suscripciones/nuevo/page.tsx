@@ -200,8 +200,7 @@ export default async function NewSubscriptionPage({
             </h2>
 
             <p>
-              El plan es reutilizable; esta suscripción conserva sus
-              propias condiciones comerciales y fechas de vigencia.
+              Define el precio neto y la fecha de la primera cuota pendiente.
             </p>
           </div>
 
@@ -224,7 +223,7 @@ export default async function NewSubscriptionPage({
                 formatDateInput(
                   new Date(),
                 ),
-              renewsAt: "",
+              renewsAt: formatDateInput(new Date()),
               endsAt: "",
               notes: "",
             }}
@@ -239,13 +238,12 @@ export default async function NewSubscriptionPage({
           }
         >
           <strong>
-            Sin movimiento financiero
+            Renovación por ciclo
           </strong>
 
           <p>
-            Guardar esta suscripción no genera
-            cobros, pagos ni renovaciones.
-            Solo crea el registro comercial.
+            Al activar el plan podrás registrar el primer pago. Cada pago confirmado
+            se refleja en Ventas y programa el siguiente vencimiento según el ciclo acordado.
           </p>
         </section>
 

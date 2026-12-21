@@ -3,6 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import type { Prisma } from "@/generated/prisma/client";
+import { CycleConflict, syncSubscriptionCycle } from "@/lib/subscription-renewals";
 
 type SubscriptionStatus =
   | "ACTIVE"
@@ -130,10 +133,10 @@ function parseRequiredDate(
   );
 
   const date = new Date(
-    `${value}T12:00:00`,
+    `${value}T12:00:00.000Z`,
   );
 
-  if (Number.isNaN(date.getTime())) {
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
     throw new Error(
       `${label} no es una fecha válida.`,
     );
@@ -156,10 +159,10 @@ function parseOptionalDate(
   }
 
   const date = new Date(
-    `${value}T12:00:00`,
+    `${value}T12:00:00.000Z`,
   );
 
-  if (Number.isNaN(date.getTime())) {
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
     throw new Error(
       "Una de las fechas ingresadas no es válida.",
     );
@@ -346,6 +349,8 @@ async function validateRelations({
     );
   }
 
+  if (projectId && !project) throw new Error("No se encontró el proyecto seleccionado.");
+
   if (
     project &&
     project.clientId !== client.id
@@ -362,9 +367,36 @@ async function validateRelations({
   };
 }
 
+async function preventDuplicateSubscription(
+  tx: Prisma.TransactionClient,
+  clientId: string,
+  projectId: string | null,
+  planId: string,
+  subscriptionId?: string,
+) {
+  await tx.$queryRaw`SELECT id FROM "Client" WHERE id = ${clientId} FOR UPDATE`;
+  const duplicate = await tx.subscription.findFirst({
+    where: {
+      id: subscriptionId ? { not: subscriptionId } : undefined,
+      clientId, projectId, planId,
+      status: { in: ["ACTIVE", "PENDING", "SUSPENDED"] },
+    },
+    select: { id: true },
+  });
+  if (duplicate) throw new CycleConflict("duplicada");
+}
+
+function handleCycleError(error: unknown, url: string): never {
+  if (error instanceof CycleConflict) {
+    redirect(`${url}?error=${encodeURIComponent(error.message)}`);
+  }
+  throw error;
+}
+
 export async function createSubscription(
   formData: FormData,
 ) {
+  const user = await requireUser();
   const clientId = getRequiredString(
     formData,
     "clientId",
@@ -406,10 +438,7 @@ export async function createSubscription(
     "La fecha de inicio",
   );
 
-  const renewsAt = parseOptionalDate(
-    formData,
-    "renewsAt",
-  );
+  const renewsAt = parseOptionalDate(formData, "renewsAt") ?? (status === "ACTIVE" ? startsAt : null);
 
   const endsAt = parseOptionalDate(
     formData,
@@ -438,34 +467,10 @@ export async function createSubscription(
     requireActivePlan: true,
   });
 
-  const duplicatedSubscription =
-    await prisma.subscription.findFirst({
-      where: {
-        clientId,
-        projectId,
-        planId,
-        status: {
-          in: [
-            "ACTIVE",
-            "PENDING",
-            "SUSPENDED",
-          ],
-        },
-      },
-      select: {
-        id: true,
-      },
-    });
-
-  if (duplicatedSubscription) {
-    redirect(
-      `/suscripciones/nuevo?error=duplicada&plan=${encodeURIComponent(planId)}&cliente=${encodeURIComponent(clientId)}`,
-    );
-  }
-
   const subscription =
     await prisma.$transaction(
       async (transaction) => {
+        await preventDuplicateSubscription(transaction, clientId, projectId, planId);
         const createdSubscription =
           await transaction.subscription.create({
             data: {
@@ -487,6 +492,7 @@ export async function createSubscription(
           data: {
             clientId,
             projectId,
+            userId: user.id,
             action: "SUBSCRIPTION_CREATED",
             entityType: "Subscription",
             entityId:
@@ -516,12 +522,19 @@ export async function createSubscription(
           },
         });
 
+        await syncSubscriptionCycle(transaction, createdSubscription.id, { userId: user.id });
         return createdSubscription;
       },
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof CycleConflict && error.message === "duplicada") {
+        redirect(`/suscripciones/nuevo?error=duplicada&plan=${encodeURIComponent(planId)}&cliente=${encodeURIComponent(clientId)}`);
+      }
+      throw error;
+    });
 
   revalidatePath("/");
   revalidatePath("/planes");
+  revalidatePath("/renovaciones");
   revalidatePath("/suscripciones");
   revalidatePath(
     `/clientes/${clientId}`,
@@ -536,6 +549,7 @@ export async function updateSubscription(
   subscriptionId: string,
   formData: FormData,
 ) {
+  const user = await requireUser();
   const existingSubscription =
     await prisma.subscription.findUnique({
       where: {
@@ -627,35 +641,18 @@ export async function updateSubscription(
     requireActivePlan: false,
   });
 
-  const duplicatedSubscription =
-    await prisma.subscription.findFirst({
-      where: {
-        id: {
-          not: subscriptionId,
-        },
-        clientId,
-        projectId,
-        planId,
-        status: {
-          in: [
-            "ACTIVE",
-            "PENDING",
-            "SUSPENDED",
-          ],
-        },
-      },
-      select: {
-        id: true,
-      },
-    });
-
-  if (duplicatedSubscription) {
-    redirect(
-      `/suscripciones/${subscriptionId}/editar?error=duplicada`,
-    );
+  if (status === "ACTIVE" && !renewsAt && (existingSubscription.renewsAt || existingSubscription.status !== "ACTIVE")) {
+    redirect(`/suscripciones/${subscriptionId}/editar?error=sin-fecha`);
+  }
+  const version = getOptionalString(formData, "version");
+  if (version && version !== existingSubscription.updatedAt.toISOString()) {
+    redirect(`/suscripciones/${subscriptionId}/editar?error=desactualizada`);
   }
 
   const changes: string[] = [];
+  if (renewsAt?.getTime() !== existingSubscription.renewsAt?.getTime()) {
+    changes.push("Vencimiento actualizado");
+  }
 
   if (
     existingSubscription.clientId !==
@@ -747,10 +744,9 @@ export async function updateSubscription(
 
   await prisma.$transaction(
     async (transaction) => {
-      await transaction.subscription.update({
-        where: {
-          id: subscriptionId,
-        },
+      await preventDuplicateSubscription(transaction, clientId, projectId, planId, subscriptionId);
+      const updated = await transaction.subscription.updateMany({
+        where: { id: subscriptionId, updatedAt: existingSubscription.updatedAt },
         data: {
           clientId,
           projectId,
@@ -766,8 +762,15 @@ export async function updateSubscription(
         },
       });
 
+      if (!updated.count) throw new CycleConflict("desactualizada");
+      await syncSubscriptionCycle(transaction, subscriptionId, {
+        previous: existingSubscription,
+        userId: user.id,
+      });
+
       await transaction.activityLog.create({
         data: {
+          userId: user.id,
           clientId,
           projectId,
           action: "SUBSCRIPTION_UPDATED",
@@ -797,10 +800,11 @@ export async function updateSubscription(
         },
       });
     },
-  );
+  ).catch((error: unknown) => handleCycleError(error, `/suscripciones/${subscriptionId}/editar`));
 
   revalidatePath("/");
   revalidatePath("/planes");
+  revalidatePath("/renovaciones");
   revalidatePath("/suscripciones");
   revalidatePath(
     `/suscripciones/${subscriptionId}/editar`,
@@ -827,213 +831,23 @@ export async function createRenewalFromSubscription(
   subscriptionId: string,
   formData: FormData,
 ) {
-  const confirmed =
-    formData.get("confirmation") ===
-    "on";
-
-  if (!confirmed) {
-    throw new Error(
-      "Debes confirmar la creación de la renovación.",
-    );
+  const user = await requireUser();
+  const path = `/suscripciones/${subscriptionId}/editar`;
+  if (formData.get("confirmation") !== "on") {
+    throw new Error("Debes confirmar la creación de la renovación.");
   }
 
-  const subscription =
-    await prisma.subscription.findUnique({
-      where: {
-        id: subscriptionId,
-      },
-      include: {
-        client: true,
-        project: true,
-        plan: true,
-      },
-    });
-
-  if (!subscription) {
-    throw new Error(
-      "La suscripción seleccionada no existe.",
-    );
-  }
-
-  if (
-    subscription.status ===
-      "CANCELLED" ||
-    subscription.status ===
-      "EXPIRED"
-  ) {
-    throw new Error(
-      "No se puede crear una renovación desde una suscripción cancelada o vencida.",
-    );
-  }
-
-  const dueDate = parseRequiredDate(
-    formData,
-    "dueDate",
-    "La fecha de vencimiento",
-  );
-
-  const netAmount = parseAmount(
-    formData,
-    "netAmount",
-    "El monto neto",
-  );
-
-  const vatAmount = Math.round(
-    netAmount * 0.19,
-  );
-
-  const totalWithVat =
-    netAmount + vatAmount;
-
-  const dueDateStart =
-    new Date(dueDate);
-
-  dueDateStart.setHours(
-    0,
-    0,
-    0,
-    0,
-  );
-
-  const dueDateEnd =
-    new Date(dueDate);
-
-  dueDateEnd.setHours(
-    23,
-    59,
-    59,
-    999,
-  );
-
-  const existingRenewal =
-    await prisma.renewal.findFirst({
-      where: {
-        subscriptionId:
-          subscription.id,
-        type: "SUBSCRIPTION",
-        dueDate: {
-          gte: dueDateStart,
-          lte: dueDateEnd,
-        },
-        status: {
-          not: "CANCELLED",
-        },
-      },
-      select: {
-        id: true,
-      },
-    });
-
-  if (existingRenewal) {
-    redirect(
-      `/suscripciones/${subscription.id}/editar?error=renovacion-duplicada`,
-    );
-  }
-
-  const today = new Date();
-
-  today.setHours(
-    0,
-    0,
-    0,
-    0,
-  );
-
-  const renewalStatus =
-    dueDate < today
-      ? "EXPIRED"
-      : "UPCOMING";
-
-  const projectReference =
-    subscription.project?.domain ??
-    subscription.project?.name ??
-    subscription.client.businessName;
-
-  const description =
-    `Renovación de suscripción ${subscription.plan.name} · ${projectReference}`;
-
-  const renewal =
-    await prisma.$transaction(
-      async (transaction) => {
-        const createdRenewal =
-          await transaction.renewal.create({
-            data: {
-              clientId:
-                subscription.clientId,
-              projectId:
-                subscription.projectId,
-              subscriptionId:
-                subscription.id,
-              type: "SUBSCRIPTION",
-              description,
-              dueDate,
-              amount: totalWithVat,
-              status: renewalStatus,
-              notes: [
-                `Renovación creada desde la suscripción ${subscription.id}.`,
-                `Plan: ${subscription.plan.name}.`,
-                `Ciclo: ${getBillingCycleLabel(
-                  subscription.billingCycle,
-                )}.`,
-                `Monto neto: ${netAmount}.`,
-                `IVA 19%: ${vatAmount}.`,
-                `Total con IVA: ${totalWithVat}.`,
-                subscription.notes
-                  ? `Notas de la suscripción: ${subscription.notes}`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join("\n"),
-            },
-          });
-
-        await transaction.activityLog.create({
-          data: {
-            clientId:
-              subscription.clientId,
-            projectId:
-              subscription.projectId,
-            action:
-              "SUBSCRIPTION_RENEWAL_CREATED",
-            entityType: "Renewal",
-            entityId:
-              createdRenewal.id,
-            description: `Se creó una renovación desde la suscripción de ${subscription.client.businessName} al plan ${subscription.plan.name}.`,
-            metadata: {
-              subscriptionId:
-                subscription.id,
-              renewalId:
-                createdRenewal.id,
-              planId:
-                subscription.planId,
-              billingCycle:
-                subscription.billingCycle,
-              dueDate:
-                dueDate.toISOString(),
-              netAmount,
-              vatAmount,
-              totalWithVat,
-              status:
-                renewalStatus,
-            },
-          },
-        });
-
-        return createdRenewal;
-      },
-    );
+  const dueDate = parseRequiredDate(formData, "dueDate", "La fecha de vencimiento");
+  const netAmount = parseAmount(formData, "netAmount", "El monto neto");
+  const renewal = await prisma.$transaction((tx) =>
+    syncSubscriptionCycle(tx, subscriptionId, { manual: { dueDate, netAmount }, userId: user.id }),
+  ).catch((error: unknown) => handleCycleError(error, path));
+  if (!renewal) redirect(`${path}?error=renovacion-duplicada`);
 
   revalidatePath("/");
   revalidatePath("/renovaciones");
   revalidatePath("/suscripciones");
-  revalidatePath(
-    `/suscripciones/${subscription.id}/editar`,
-  );
-  revalidatePath(
-    `/clientes/${subscription.clientId}`,
-  );
-
-  redirect(
-    `/suscripciones/${subscription.id}/editar?resultado=renovacion-creada&renovacion=${renewal.id}`,
-  );
+  revalidatePath(path);
+  revalidatePath(`/clientes/${renewal.clientId}`);
+  redirect(`${path}?resultado=renovacion-creada&renovacion=${renewal.id}`);
 }

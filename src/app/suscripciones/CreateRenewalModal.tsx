@@ -229,10 +229,8 @@ export default function CreateRenewalModal({
                 styles.modalIntro
               }
             >
-              Revisa cuidadosamente los
-              datos. Esta acción creará una
-              renovación, pero no generará un
-              cobro ni registrará un pago.
+              Elige la primera cuota pendiente. Los avisos y el registro del pago
+              quedarán asociados a ese vencimiento.
             </p>
 
             <div
@@ -388,9 +386,7 @@ export default function CreateRenewalModal({
                 <span>
                   Confirmo que revisé el
                   cliente, el vencimiento y
-                  el total con IVA. Entiendo
-                  que se creará solamente la
-                  renovación y no un cobro.
+                  el total con IVA.
                 </span>
               </label>
 

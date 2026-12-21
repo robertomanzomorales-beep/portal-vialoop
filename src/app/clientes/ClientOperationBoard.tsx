@@ -153,8 +153,7 @@ export default function ClientOperationBoard({
           <span className={styles.eyebrow}>Control operativo</span>
           <h2>Activa un flujo de implementación</h2>
           <p>
-            Este cliente todavía no tiene un proceso controlado. Al activarlo,
-            los hitos aparecerán aquí, en la Agenda operativa y en Seguimiento.
+            Indica el responsable y la fecha de entrega para crear las tareas del servicio.
           </p>
         </div>
 
@@ -292,11 +291,10 @@ export default function ClientOperationBoard({
             {feedback ? ` · ${feedback}` : ""}
           </span>
         </div>
-        <Link className={styles.secondaryButton} href={`/planificacion?cliente=${clientId}`}>
-          Abrir Agenda operativa
+        <Link className={styles.secondaryButton} href="#task-editor">
+          Programar tarea
         </Link>
       </footer>
     </section>
   );
 }
-
