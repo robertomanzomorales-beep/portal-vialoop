@@ -36,6 +36,7 @@ export type SaleListItem = SaleFinancialItem & {
   netAmount: number;
   formattedAmount: string;
   formattedVatAmount: string;
+  closingBalance?: string;
   notes: string;
   status: "ACTIVE" | "CANCELLED";
   payments: SalePaymentItem[];
@@ -266,6 +267,7 @@ export default function SalesManager({
   sales,
   today,
 }: SalesManagerProps) {
+  const [cancelError, setCancelError] = useState<{ id: string; message: string } | null>(null);
   const [editorOpen, setEditorOpen] = useState(Boolean(defaultClientId));
   const [selectedSale, setSelectedSale] =
     useState<SaleListItem | null>(null);
@@ -390,7 +392,7 @@ export default function SalesManager({
                 <th>Cliente</th>
                 <th>Servicio</th>
                 <th>Neto / IVA / total</th>
-                <th>Estado</th>
+                <th>Estado actual</th>
                 <th>Acciones</th>
               </tr>
             </thead>
@@ -441,6 +443,9 @@ export default function SalesManager({
                     {"balanceAmount" in sale && sale.status === "ACTIVE" && sale.balanceAmount > 0 && (
                       <small className={styles.balanceLabel}>Saldo {sale.formattedBalanceAmount}</small>
                     )}
+                    {"closingBalance" in sale && sale.status === "ACTIVE" && sale.closingBalance && (
+                      <small>Saldo al fin de mes {sale.closingBalance}</small>
+                    )}
                   </td>
                   <td>
                     {"source" in sale ? (
@@ -475,11 +480,14 @@ export default function SalesManager({
 
                         {sale.payments.length === 0 && !sale.openCharges.length ? (
                           <form
-                            action={cancelSale}
+                            action={async data => {
+                              const result = await cancelSale(data);
+                              setCancelError(result.ok ? null : { id: sale.id, message: result.message });
+                            }}
                             onSubmit={(event) => {
                               if (
                                 !window.confirm(
-                                  "¿Seguro que deseas anular esta venta? Dejará de sumar en los indicadores.",
+                                  "¿Anular la venta y su cobro pendiente de cotización, si corresponde? Dejará de sumar en los indicadores.",
                                 )
                               ) {
                                 event.preventDefault();
@@ -497,6 +505,9 @@ export default function SalesManager({
                             >
                               Anular
                             </button>
+                            {cancelError?.id === sale.id && (
+                              <span role="alert" className={styles.formError}>{cancelError.message}</span>
+                            )}
                           </form>
                         ) : null}
                       </div>

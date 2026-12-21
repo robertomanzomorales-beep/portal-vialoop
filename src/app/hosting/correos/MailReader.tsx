@@ -1,9 +1,15 @@
 "use client";
 
+import Link from "next/link";
 import { useId, useRef, useState } from "react";
 import styles from "./correos.module.css";
 
-type MailDetail = { text?: string; notice?: string; failure?: string };
+type MailDetail = {
+  text?: string;
+  notice?: string;
+  failure?: string;
+  related?: { href: string; label: string };
+};
 
 export default function MailReader({
   query, subject, recoverUrl,
@@ -59,6 +65,9 @@ export default function MailReader({
           {!detail && <p>Cargando correo…</p>}
           {detail?.failure && <p className={styles.pending}>{detail.failure}</p>}
           {detail?.notice && <p>{detail.notice}</p>}
+          {detail?.related && (
+            <p><Link className={styles.textLink} href={detail.related.href} prefetch={false}>{detail.related.label}</Link></p>
+          )}
           {detail?.text && (
             <>
               <div className={styles.mailBody}>{detail.text}</div>

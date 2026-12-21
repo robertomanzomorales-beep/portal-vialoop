@@ -1,5 +1,7 @@
 "use server";
 
+import { collectionFields, reviewOpenCharges } from "@/lib/payment-review";
+import { getQuotationBalances } from "@/lib/quotation-balances";
 import { requireUser } from "@/lib/auth";
 
 import {
@@ -86,6 +88,8 @@ export async function createFlowOrderForPayment(
 
       include: {
         client: true,
+        subscription: collectionFields.subscription,
+        _count: collectionFields._count,
 
         flowOrders: {
           where: {
@@ -120,8 +124,25 @@ export async function createFlowOrderForPayment(
     );
   }
 
-  const existingFlowOrder =
-    payment.flowOrders[0];
+  const review = await reviewOpenCharges([payment]);
+  const duplicate = payment.reference?.startsWith("renewal:") && await prisma.payment.findFirst({
+    where: {
+      id: { not: payment.id }, clientId: payment.clientId, reference: payment.reference,
+      status: { in: ["PENDING", "OVERDUE"] },
+      OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
+    },
+    select: { id: true },
+  });
+  if (review.has(payment.id) || duplicate) {
+    redirect(`/pagos?resultado=revisar-vigencia&cobro=${payment.id}#pago-${payment.id}`);
+  }
+
+  const linked = (await getQuotationBalances(prisma, [payment])).get(payment.id);
+  const existingFlowOrder = payment.flowOrders[0];
+  if (linked && (linked.available !== Number(payment.amount) || linked.remaining !== linked.available ||
+      (existingFlowOrder && Number(existingFlowOrder.amount) !== linked.remaining))) {
+    redirect(`/pagos?resultado=saldo-cotizacion&cobro=${payment.id}`);
+  }
 
   if (
     existingFlowOrder
@@ -250,8 +271,25 @@ export async function createFlowOrderForPayment(
     );
   }
 
-  const flowOrder =
-    await prisma.flowOrder.create({
+  // The external request may have raced a manual transfer. Only publish a
+  // link after verifying the current balance under the same lock as Ventas.
+  const created = await prisma.$transaction(async tx => {
+    if (linked) {
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE id = ${linked.saleId} FOR UPDATE`;
+      const balance = (await getQuotationBalances(tx, [payment])).get(payment.id);
+      if (!balance || balance.saleId !== linked.saleId || balance.available !== amount || balance.remaining !== amount) return false;
+    }
+    await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`;
+    const current = await tx.payment.findFirst({
+      where: {
+        id: payment.id, updatedAt: payment.updatedAt, amount: payment.amount,
+        status: { in: ["PENDING", "OVERDUE"] },
+        flowOrders: { none: { status: { in: ["PAID", "PENDING"] } } },
+      },
+      select: { id: true },
+    });
+    if (!current) return false;
+    const flowOrder = await tx.flowOrder.create({
       data: {
         paymentId:
           payment.id,
@@ -289,42 +327,44 @@ export async function createFlowOrderForPayment(
       },
     });
 
-  await prisma.activityLog.create({
-    data: {
-      clientId:
-        payment.clientId,
+    await tx.activityLog.create({
+      data: {
+        clientId:
+          payment.clientId,
 
-      action:
-        "FLOW_ORDER_CREATED",
+        action:
+          "FLOW_ORDER_CREATED",
 
-      entityType:
-        "FlowOrder",
+        entityType:
+          "FlowOrder",
 
-      entityId:
-        flowOrder.id,
+        entityId:
+          flowOrder.id,
 
-      description:
-        `Orden Flow ${flowResult.flowOrder} creada para el cobro ${payment.id}.`,
+        description:
+          `Orden Flow ${flowResult.flowOrder} creada para el cobro ${payment.id}.`,
 
-      metadata: {
-        paymentId:
-          payment.id,
+        metadata: {
+          paymentId:
+            payment.id,
 
-        commerceOrder,
+          commerceOrder,
 
-        flowOrder:
-          flowResult.flowOrder,
+          flowOrder:
+            flowResult.flowOrder,
 
-        payerEmail,
+          payerEmail,
 
-        amount,
+          amount,
+        },
       },
-    },
-  });
+    });
 
-  revalidatePath(
-    "/pagos",
-  );
+    return true;
+  });
+  if (!created) redirect(`/pagos?resultado=cobro-modificado&cobro=${payment.id}`);
+  revalidatePath("/cotizaciones");
+  revalidatePath("/pagos");
 
   revalidatePath(
     `/clientes/${payment.clientId}`,

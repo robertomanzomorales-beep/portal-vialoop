@@ -17,17 +17,20 @@ export async function subscriptionSales(db: Prisma.TransactionClient, plan: Subs
   const end = plan.endsAt && subscriptionTermEnded(plan.endsAt, today) ? serviceDay(plan.endsAt).slice(0, 7) : today.slice(0, 7);
   const netAmount = Number(plan.agreedPrice);
   const paidThrough = new Date(today);
-  const [payments, cycles] = await Promise.all([
-    db.payment.findMany({
-      where: { subscriptionId: plan.id, status: { not: "CANCELLED" } },
-      select: { id: true, amount: true, paidAt: true, dueDate: true, description: true, status: true },
-      orderBy: { paidAt: "desc" },
-    }),
-    db.renewal.findMany({
-      where: { subscriptionId: plan.id, status: { not: "CANCELLED" } },
-      select: { dueDate: true },
-    }),
-  ]);
+  const payments = await db.payment.findMany({
+    where: {
+      clientId: plan.clientId,
+      subscriptionId: plan.id,
+      status: { not: "CANCELLED" },
+      OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
+    },
+    select: { id: true, amount: true, paidAt: true, dueDate: true, description: true, status: true },
+    orderBy: { paidAt: "desc" },
+  });
+  const cycles = await db.renewal.findMany({
+    where: { clientId: plan.clientId, subscriptionId: plan.id, status: { not: "CANCELLED" } },
+    select: { dueDate: true },
+  });
   const paid = payments.filter(payment => payment.status === "PAID" && payment.paidAt);
   const canClose = plan.status === "ACTIVE" && subscriptionTermEnded(plan.endsAt, today)
     && !payments.some(payment => payment.status === "PENDING" || payment.status === "OVERDUE");

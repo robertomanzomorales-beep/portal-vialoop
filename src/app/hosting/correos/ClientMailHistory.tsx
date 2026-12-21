@@ -1,6 +1,6 @@
 import Form from "next/form";
 import Link from "next/link";
-import { getMailHistory, type MailFilter } from "@/lib/mail-history";
+import { getMailHistory, mailClasses, type MailClass, type MailFilter } from "@/lib/mail-history";
 import MailReader from "./MailReader";
 import styles from "./correos.module.css";
 
@@ -17,25 +17,27 @@ const labels = {
   queued: "En espera",
 } as const;
 
-function historyUrl(clientId?: string, filter?: MailFilter, search?: string, before?: string) {
+function historyUrl(clientId?: string, filter?: MailFilter, search?: string, mailClass?: MailClass, before?: string) {
   const params = new URLSearchParams();
   if (clientId) params.set("cliente", clientId);
   if (filter) params.set("estado", filter);
   if (search) params.set("buscar", search);
+  if (mailClass) params.set("clase", mailClass);
   if (before) params.set("antes", before);
   return `/hosting/correos${params.size ? `?${params}` : ""}#historial`;
 }
 
 export default async function ClientMailHistory({
-  clientId, full = false, filter, before, search,
+  clientId, full = false, filter, before, search, mailClass,
 }: {
   clientId?: string;
   full?: boolean;
   filter?: MailFilter;
+  mailClass?: MailClass;
   before?: string;
   search?: string;
 }) {
-  const { rows, next } = await getMailHistory({ clientId, filter, before, search, limit: full ? 25 : 8 });
+  const { rows, next } = await getMailHistory({ clientId, filter, before, search, mailClass, limit: full ? 25 : 8 });
 
   return (
     <section aria-labelledby="hosting-history-title" className={styles.history} id="historial">
@@ -43,10 +45,10 @@ export default async function ClientMailHistory({
         <h2 id="hosting-history-title">Historial de envíos</h2>
         {full ? (
           <nav className={styles.historyLinks} aria-label="Filtrar correos">
-            <Link aria-current={!filter ? "page" : undefined} href={historyUrl(clientId, undefined, search)}>Todos</Link>
-            <Link aria-current={filter === "enviados" ? "page" : undefined} href={historyUrl(clientId, "enviados", search)}>Enviados</Link>
-            <Link aria-current={filter === "fallidos" ? "page" : undefined} href={historyUrl(clientId, "fallidos", search)}>No enviados</Link>
-            <Link aria-current={filter === "pendientes" ? "page" : undefined} href={historyUrl(clientId, "pendientes", search)}>Pendientes</Link>
+            <Link aria-current={!filter ? "page" : undefined} href={historyUrl(clientId, undefined, search, mailClass)}>Todos</Link>
+            <Link aria-current={filter === "enviados" ? "page" : undefined} href={historyUrl(clientId, "enviados", search, mailClass)}>Enviados</Link>
+            <Link aria-current={filter === "fallidos" ? "page" : undefined} href={historyUrl(clientId, "fallidos", search, mailClass)}>No enviados</Link>
+            <Link aria-current={filter === "pendientes" ? "page" : undefined} href={historyUrl(clientId, "pendientes", search, mailClass)}>Pendientes</Link>
           </nav>
         ) : (
           <Link className={styles.textLink} href={historyUrl(clientId)}>Ver historial completo</Link>
@@ -58,8 +60,12 @@ export default async function ClientMailHistory({
           {filter && <input type="hidden" name="estado" value={filter} />}
           <input key={search} type="search" name="buscar" defaultValue={search} maxLength={150}
             placeholder="Asunto, destinatario o cliente" aria-label="Buscar en el historial" />
+          <select key={mailClass || "todos"} name="clase" aria-label="Tipo de correo" defaultValue={mailClass || ""}>
+            <option value="">Todos los tipos</option>
+            {Object.entries(mailClasses).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
+          </select>
           <button type="submit">Buscar</button>
-          {search && <Link href={historyUrl(clientId, filter)} className={styles.textLink}>Limpiar</Link>}
+          {(search || mailClass) && <Link href={historyUrl(clientId, filter)} className={styles.textLink}>Limpiar</Link>}
         </Form>
       )}
       {rows.length ? (
@@ -87,7 +93,9 @@ export default async function ClientMailHistory({
                   <time dateTime={row.date.toISOString()}>{dateFormat.format(row.date)}</time>
                   {row.author && <span>{row.author}</span>}
                 </div>
-                <span className={`${styles.status} ${styles[row.status]}`}>{labels[row.status]}</span>
+                <span className={`${styles.status} ${row.retried ? styles.retried : styles[row.status]}`}>
+                  {row.retried ? "Reintentado" : labels[row.status]}
+                </span>
                 <MailReader
                   query={query.toString()}
                   subject={row.subject}
@@ -100,9 +108,9 @@ export default async function ClientMailHistory({
       ) : <p className={styles.empty}>Sin registros de envío para esta vista.</p>}
       {full && (next || before || clientId) && (
         <footer className={styles.historyLinks}>
-          {clientId && <Link href={historyUrl(undefined, filter, search)}>Todos los clientes</Link>}
-          {before && <Link href={historyUrl(clientId, filter, search)}>Más recientes</Link>}
-          {next && <Link href={historyUrl(clientId, filter, search, next)}>Ver anteriores</Link>}
+          {clientId && <Link href={historyUrl(undefined, filter, search, mailClass)}>Todos los clientes</Link>}
+          {before && <Link href={historyUrl(clientId, filter, search, mailClass)}>Más recientes</Link>}
+          {next && <Link href={historyUrl(clientId, filter, search, mailClass, next)}>Ver anteriores</Link>}
         </footer>
       )}
     </section>

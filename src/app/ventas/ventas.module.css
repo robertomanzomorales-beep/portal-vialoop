@@ -264,6 +264,75 @@
   gap: 7px;
 }
 
+.closeChanges {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--portal-font-label);
+  text-align: right;
+}
+
+.closeChanges th,
+.closeChanges td {
+  border-bottom: 1px solid var(--portal-border);
+  padding: 10px 4px;
+}
+
+.closeChanges th {
+  color: var(--portal-muted);
+  font-weight: var(--portal-weight-label);
+}
+
+.closeChanges th:first-child {
+  text-align: left;
+}
+
+.closeChanges td:last-child {
+  font-weight: var(--portal-weight-heading);
+}
+
+.cashLedger {
+  max-height: 60vh;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  font-size: var(--portal-font-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.cashLedger li {
+  display: grid;
+  grid-template-columns: 138px minmax(0, 1fr) 174px 142px;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--portal-border);
+  overflow-wrap: anywhere;
+}
+
+.cashLedger li > div:last-child {
+  text-align: right;
+}
+
+.cashLedger small {
+  display: block;
+  margin-top: 3px;
+  color: var(--portal-muted);
+}
+
+.cashLedger li > div:last-child small {
+  color: var(--portal-warning);
+}
+
+.cashLedger a {
+  font-weight: var(--portal-weight-label);
+  color: var(--portal-accent);
+}
+
+.cashLedger a:hover,
+.metricCard a:hover {
+  text-decoration: underline;
+}
+
 .closeFeedbackOk,
 .closeFeedbackError {
   font-size: 0.76rem;
@@ -1006,6 +1075,25 @@
 }
 
 @media (max-width: 1100px) {
+  .cashLedger li {
+    grid-template-columns: minmax(0, 1fr) minmax(100px, 40%);
+    gap: 8px 12px;
+    align-items: start;
+    padding: 14px 16px;
+  }
+
+  .cashLedger li > div:nth-child(2) {
+    grid-area: 1 / 1;
+  }
+
+  .cashLedger li > div:last-child {
+    grid-area: 1 / 2;
+  }
+
+  .cashLedger a {
+    text-align: right;
+  }
+
   .metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

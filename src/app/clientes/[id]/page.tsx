@@ -2,16 +2,15 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import ClientMailHistory from "@/app/hosting/correos/ClientMailHistory";
 import { requireUser } from "@/lib/auth";
-import { grossFromNet, netFromGross } from "@/lib/monthly-financials";
 import { prisma } from "@/lib/prisma";
-import { parseQuotationMetadata } from "@/lib/quotation";
 import { parseScheduledTaskMetadata } from "@/lib/scheduled-task";
 import ClientTasks from "../ClientTasks";
 import DeleteClientButton from "../DeleteClientButton";
 import WelcomeEmailComposer from "../WelcomeEmailComposer";
-import { chileDateKey, clientLabels, closedRequests, formatDate } from "../client-view";
+import { clientLabels, closedRequests, formatDate } from "../client-view";
 import styles from "../clientes.module.css";
 import ClientProfile from "./ClientProfile";
+import ClientSales from "./ClientSales";
 
 type ClientDetailPageProps = {
   params: Promise<{ id: string }>;
@@ -92,8 +91,8 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
           Solicitudes{requestCount ? ` (${requestCount})` : ""}
         </Link>
         <Link aria-current={view === "tareas" ? "page" : undefined} href={`${ficha}?vista=tareas`}>Tareas</Link>
-        <Link aria-current={view === "movimientos" ? "page" : undefined} href={`${ficha}?vista=movimientos`}>
-          Ventas y cotizaciones
+        <Link aria-label="Ventas y cotizaciones" aria-current={view === "movimientos" ? "page" : undefined} href={`${ficha}?vista=movimientos`}>
+          Ventas<span className={styles.extraTabLabel}> y cotizaciones</span>
         </Link>
       </nav>
 
@@ -193,135 +192,5 @@ async function ClientRequests({ clientId }: { clientId: string }) {
         </Link>
       ))}
     </section>
-  );
-}
-
-const paymentLabels = {
-  PENDING: "Pendiente", PAID: "Pagado", OVERDUE: "Vencido", CANCELLED: "Cancelado", REFUNDED: "Reembolsado",
-};
-
-const money = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
-
-async function ClientSales({ clientId }: { clientId: string }) {
-  const [sales, payments, quotations] = await Promise.all([
-    prisma.sale.findMany({
-      where: { clientId },
-      orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }],
-      select: {
-        id: true, number: true, service: true, saleDate: true, status: true, netAmount: true,
-        payments: { select: { amount: true, reference: true } },
-      },
-    }),
-    prisma.payment.findMany({
-      where: { clientId },
-      orderBy: { createdAt: "desc" },
-      select: { id: true, description: true, amount: true, paidAt: true, dueDate: true, status: true, notes: true, reference: true },
-    }),
-    prisma.activityLog.findMany({
-      where: { clientId, entityType: "Quotation" },
-      orderBy: { createdAt: "desc" },
-      select: { id: true, metadata: true },
-    }),
-  ]);
-  const today = chileDateKey();
-  const references = new Set(sales
-    .filter((sale) => sale.status === "ACTIVE")
-    .flatMap((sale) => sale.payments.map((payment) => payment.reference)),
-  );
-  const servicePayments = payments.filter((payment) =>
-    !references.has(`payment:${payment.id}`) && !payment.notes?.includes("[PRUEBA]"),
-  );
-
-  const movements = [
-    ...sales.map((sale) => {
-      const net = Number(sale.netAmount);
-      const total = grossFromNet(net);
-      const paid = sale.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
-      const balance = total - paid;
-      return {
-        id: sale.id,
-        date: sale.saleDate,
-        name: `Venta ${sale.number} · ${sale.service}`,
-        href: `/ventas?periodo=${sale.saleDate.toISOString().slice(0, 7)}#venta-${sale.id}`,
-        net, total,
-        status: sale.status === "CANCELLED" ? "Anulada" : balance < 0 ? `Excedente ${money.format(-balance)}` :
-          balance === 0 ? "Pagada" : `Saldo ${money.format(balance)}`,
-      };
-    }),
-    ...servicePayments.map((payment) => {
-      const total = Number(payment.amount);
-      return {
-        id: payment.id,
-        date: payment.paidAt || payment.dueDate,
-        name: payment.description,
-        href: `/pagos?cobro=${payment.id}#pago-${payment.id}`,
-        net: netFromGross(total),
-        total,
-        status: payment.dueDate && ["PENDING", "OVERDUE"].includes(payment.status)
-          ? (payment.dueDate.toISOString().slice(0, 10) < today ? "Vencido" : "Pendiente")
-          : paymentLabels[payment.status],
-      };
-    }),
-  ].sort((a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0));
-
-  return (
-    <div className={styles.detailGrid}>
-      <section className={styles.detailPanel}>
-        <h2>Ventas y pagos</h2>
-        {!movements.length && <p className={styles.inlineEmpty}>Sin movimientos registrados.</p>}
-        {movements.map((movement) => (
-          <Link className={styles.serviceRow} key={movement.id} href={movement.href}>
-            <div>
-              <strong>{movement.name}</strong>
-              <small>
-                {formatDate(movement.date)} · Neto {money.format(movement.net)} · IVA {money.format(movement.total - movement.net)}
-              </small>
-            </div>
-            <div>
-              <strong>{money.format(movement.total)}</strong>
-              <small>{movement.status}</small>
-            </div>
-          </Link>
-        ))}
-      </section>
-      <section className={styles.detailPanel}>
-        <h2>Cotizaciones</h2>
-        {!quotations.length && <p className={styles.inlineEmpty}>Sin cotizaciones registradas.</p>}
-        {quotations.map((log) => {
-          const quotation = parseQuotationMetadata(log.metadata);
-          if (!quotation) return null;
-          const paid = quotation.commercialStatus === "PAID" || payments.some((payment) =>
-            payment.status === "PAID" && (payment.reference === `quotation:${log.id}` || payment.id === quotation.flowPaymentId),
-          );
-          const edit = `/cotizaciones?editar=${log.id}#envio`;
-          const view = `/cotizaciones?folio=${log.id}#cotizacion-${log.id}`;
-          const failed = !paid && quotation.commercialStatus !== "ACCEPTED" && quotation.emailStatus === "FAILED";
-          let state = "Por confirmar";
-          if (paid) state = "Pagada";
-          else if (quotation.commercialStatus === "ACCEPTED") state = "Aceptada · pago pendiente";
-          else if (quotation.commercialStatus === "REJECTED") state = "Rechazada";
-          else if (failed) state = "Revisar envío";
-          else if (quotation.emailStatus === "SENT") {
-            state = quotation.validUntil && quotation.validUntil < today ? "Vencida" : "Por aceptar";
-          }
-          return (
-            <div className={styles.serviceRow} key={log.id}>
-              <div>
-                <strong>
-                  <Link className={styles.textLink} href={view}>{quotation.number}</Link>
-                  {" · "}
-                  <a href={`/api/cotizaciones/${log.id}/pdf`} target="_blank" rel="noreferrer">Ver PDF</a>
-                </strong>
-                <small>{quotation.referenceName || quotation.projectName}</small>
-              </div>
-              <div>
-                <strong>{money.format(quotation.totalAmount)}</strong>
-                <small><Link className={failed ? styles.overdue : styles.textLink} href={failed ? edit : view}>{state}</Link></small>
-              </div>
-            </div>
-          );
-        })}
-      </section>
-    </div>
   );
 }

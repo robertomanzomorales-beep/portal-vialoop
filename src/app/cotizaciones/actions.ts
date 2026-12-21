@@ -18,6 +18,7 @@ import {
 import { buildQuotationEmail } from "@/lib/quotation-email";
 import {
   ensureQuotationSale,
+  updateQuotationFromSale,
   synchronizeQuotationPaymentToSale,
 } from "@/lib/quotation-sales";
 import {
@@ -805,6 +806,8 @@ async function completeAcceptance(
 ): Promise<AcceptQuotationResult> {
   const existingPayment = await prisma.payment.findFirst({
     where: {
+      clientId: quotation.clientId,
+      AND: [{ OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] }],
       status: {
         in: ["PENDING", "OVERDUE", "PAID"],
       },
@@ -826,6 +829,22 @@ async function completeAcceptance(
       },
     },
   });
+
+  if (quotation.saleId) {
+    const currentSale = await prisma.sale.findFirst({
+      where: { id: quotation.saleId, clientId: quotation.clientId },
+      select: { number: true, status: true, payments: { select: { id: true }, take: 1 } },
+    });
+    if (currentSale?.status === "CANCELLED") {
+      return { ok: false, message: "La venta está anulada. Duplica la propuesta para generar una nueva cotización." };
+    }
+    if (currentSale?.payments.length) {
+      return {
+        ok: true,
+        message: `La venta N.º ${currentSale.number} ya registra pagos. Gestiona el saldo desde Ventas.`,
+      };
+    }
+  }
 
   if (
     quotation.commercialStatus === "PAID" ||
@@ -1056,7 +1075,14 @@ async function completeAcceptance(
       });
     }
 
-    return sale;
+    // Legacy acceptances can match a sale that was already partly paid.
+    await transaction.$queryRaw`SELECT id FROM "Sale" WHERE id = ${sale.id} FOR UPDATE`;
+    const payments = await transaction.salePayment.aggregate({
+      where: { saleId: sale.id }, _sum: { amount: true },
+    });
+    const collected = Number(payments._sum.amount ?? 0);
+    if (collected) await updateQuotationFromSale(transaction, sale.id);
+    return { ...sale, collected };
   });
 
   revalidatePath("/");
@@ -1067,7 +1093,9 @@ async function completeAcceptance(
 
   return {
     ok: true,
-    message: newlyAccepted
+    message: acceptedSale.collected
+      ? `${quotation.number} vinculada a la venta N.º ${acceptedSale.number} con sus abonos registrados.`
+      : newlyAccepted
       ? `${quotation.number} quedó aceptada, registrada como venta N.º ${acceptedSale.number} y pendiente de pago.`
       : `${quotation.number} quedó vinculada con la venta N.º ${acceptedSale.number} y mantiene su cobro pendiente.`,
   };

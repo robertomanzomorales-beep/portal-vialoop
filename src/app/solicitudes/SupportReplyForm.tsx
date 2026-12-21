@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
+import { recipientAddress } from "@/lib/recipient-address";
 import { useRouter } from "next/navigation";
 import { checkSupportReply, recoverSupportReply, sendSupportReply, type SupportReplyState } from "./actions";
 import styles from "./solicitudes.module.css";
@@ -94,7 +95,7 @@ export default function SupportReplyForm({
           type="email"
           required
           value={recipient}
-          onChange={(event) => setRecipient(event.target.value)}
+          onChange={(event) => setRecipient(recipientAddress(event.target.value))}
           disabled={pending || blocked}
         />
       </label>

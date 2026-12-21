@@ -71,10 +71,10 @@ const chileCalendar = new Intl.DateTimeFormat("en-CA", {
   day: "2-digit",
 });
 
-function recurringKind(
+export function recurringKind(
   payment: { description: string; notes: string | null; reference: string | null; subscriptionId: string | null },
   renewalTypes: Map<string, string>,
-) {
+): ServiceKind | null {
   const reference = payment.reference?.trim() ?? "";
   if (/^quotation:/i.test(reference)) return null;
 
@@ -192,7 +192,68 @@ export async function getSalesTrend(start: Date, end: Date) {
   return totals;
 }
 
-export async function getMonthlyFinancials(year: number, month: number) {
+export type CashMovement = {
+  date: string;
+  clientName: string;
+  service: string;
+  method: string | null;
+  amount: number;
+  excess: number;
+  saleDate: string;
+  saleNumber?: number;
+  origin: "sale" | ServiceKind;
+  originId: string;
+  id: string;
+};
+
+async function loadCashSales(range: { start: Date; end: Date }, includeCash: boolean) {
+  const where = {
+    paidAt: { gte: range.start, lt: range.end },
+    sale: { status: "ACTIVE" as const },
+  };
+  const entries: CashMovement[] = [];
+  if (!includeCash) {
+    const result = await prisma.salePayment.aggregate({ where, _sum: { amount: true } });
+    return { entries, total: Number(result._sum.amount ?? 0) };
+  }
+
+  const payments = await prisma.salePayment.findMany({
+    where,
+    orderBy: [{ paidAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true, amount: true, method: true, paidAt: true,
+      sale: {
+        select: {
+          id: true, number: true, service: true, saleDate: true, netAmount: true,
+          client: { select: { tradeName: true, businessName: true } },
+          payments: {
+            where: { paidAt: { lt: range.start } },
+            select: { amount: true },
+          },
+        },
+      },
+    },
+  });
+  // Apply deposits chronologically before displaying the most recent ones first.
+  const paidBySale = new Map<string, number>();
+  let total = 0;
+  for (const { id, amount, method, paidAt, sale } of payments) {
+    const paid = paidBySale.get(sale.id) ?? sale.payments.reduce((sum, row) => sum + Number(row.amount), 0);
+    const remaining = Math.max(0, grossFromNet(Number(sale.netAmount)) - paid);
+    paidBySale.set(sale.id, paid + Number(amount));
+    total += Number(amount);
+    entries.push({
+      id, origin: "sale", originId: sale.id, saleNumber: sale.number,
+      date: paidAt.toISOString().slice(0, 10),
+      saleDate: sale.saleDate.toISOString().slice(0, 10),
+      service: sale.service, clientName: sale.client.tradeName || sale.client.businessName,
+      method, amount: Number(amount), excess: Math.max(0, Number(amount) - remaining),
+    });
+  }
+  return { entries, total };
+}
+
+export async function getMonthlyFinancials(year: number, month: number, includeCash = false) {
   const period = `${year}-${String(month).padStart(2, "0")}`;
   const range = getFinancialMonthRange(year, month);
   const startKey = range.start.toISOString().slice(0, 10);
@@ -200,7 +261,7 @@ export async function getMonthlyFinancials(year: number, month: number) {
 
   const [
     manualSales,
-    cashSalePayments,
+    cashSales,
     expenseLogs,
   ] = await Promise.all([
     prisma.sale.findMany({
@@ -211,18 +272,10 @@ export async function getMonthlyFinancials(year: number, month: number) {
       select: {
         id: true,
         netAmount: true,
-        payments: { select: { amount: true, reference: true } },
+        payments: { select: { amount: true, reference: true, paidAt: true } },
       },
     }),
-    prisma.salePayment.findMany({
-      where: {
-        paidAt: { gte: range.start, lt: range.end },
-        sale: { status: "ACTIVE" },
-      },
-      select: {
-        amount: true,
-      },
-    }),
+    loadCashSales(range, includeCash),
     prisma.activityLog.findMany({
       where: { entityType: "Expense" },
       select: { metadata: true },
@@ -268,16 +321,28 @@ export async function getMonthlyFinancials(year: number, month: number) {
     recurringGross,
   );
   const outputVat = grossSales - netSales;
+  // Later transfers settle the live sale but do not rewrite an earlier month.
   const accountsReceivable = manualSales.reduce((total, sale) => {
     const paid = sale.payments.reduce(
-      (sum, payment) => sum + Number(payment.amount),
+      (sum, payment) => payment.paidAt < range.end ? sum + Number(payment.amount) : sum,
       0,
     );
     return total + Math.max(grossFromNet(Number(sale.netAmount)) - paid, 0);
   }, 0);
-  const cashCollected =
-    cashSalePayments.reduce((total, payment) => total + Number(payment.amount), 0) +
-    recurringGross;
+  const cashCollected = cashSales.total + recurringGross;
+
+  const cashMovements = cashSales.entries;
+  if (includeCash) {
+    for (const payment of recurringSales) {
+      cashMovements.push({
+        id: payment.id, origin: payment.kind, originId: payment.id,
+        date: payment.date, saleDate: payment.date,
+        service: payment.description, clientName: payment.clientName,
+        method: payment.method, amount: payment.gross, excess: 0,
+      });
+    }
+    cashMovements.sort((a, b) => b.date.localeCompare(a.date));
+  }
 
   let operatingExpenseNet = 0;
   let operatingExpenseVat = 0;
@@ -321,7 +386,7 @@ export async function getMonthlyFinancials(year: number, month: number) {
     estimatedVatPayable: outputVat - operatingExpenseVat,
     operatingResult,
     operatingMargin: netSales > 0 ? (operatingResult / netSales) * 100 : 0,
-    collectionRate: grossSales > 0 ? (cashCollected / grossSales) * 100 : 0,
+    collectionRate: grossSales > 0 ? ((grossSales - accountsReceivable) / grossSales) * 100 : 0,
     expenseRatio: netSales > 0 ? (operatingExpenseNet / netSales) * 100 : 0,
     saleCount,
     averageTicket: saleCount > 0 ? netSales / saleCount : 0,
@@ -333,21 +398,38 @@ export async function getMonthlyFinancials(year: number, month: number) {
     manualSales,
     linkedSales,
     recurringSales,
+    cashMovements,
   };
 }
 
+// A later classification as hosting or plan is not a new financial movement.
+export const closingMetrics = [
+  ["saleCount", "Ventas"],
+  ["netSales", "Venta neta"],
+  ["outputVat", "IVA de ventas"],
+  ["grossSales", "Ventas con IVA"],
+  ["cashCollected", "Caja cobrada"],
+  ["accountsReceivable", "Saldo al fin de mes"],
+  ["paidExpenseCount", "Gastos pagados"],
+  ["operatingExpenseNet", "Gastos netos"],
+  ["operatingExpenseVat", "IVA de gastos"],
+  ["estimatedVatPayable", "IVA estimado"],
+  ["operatingResult", "Resultado operativo"],
+] as const;
+
 export function financialSummaryFingerprint(summary: MonthlyFinancialSummary) {
-  return JSON.stringify({
-    netSales: summary.netSales,
-    outputVat: summary.outputVat,
-    grossSales: summary.grossSales,
-    cashCollected: summary.cashCollected,
-    accountsReceivable: summary.accountsReceivable,
-    operatingExpenseNet: summary.operatingExpenseNet,
-    operatingExpenseVat: summary.operatingExpenseVat,
-    estimatedVatPayable: summary.estimatedVatPayable,
-    operatingResult: summary.operatingResult,
-  });
+  return JSON.stringify(closingMetrics.map(([key]) => summary[key]));
+}
+
+export function latestClosingQuery(period: string) {
+  return {
+    where: {
+      entityType: "FinancialMonth",
+      entityId: period,
+      action: { in: ["FINANCIAL_MONTH_CLOSED", "FINANCIAL_MONTH_REOPENED"] },
+    },
+    orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }],
+  };
 }
 
 export function parseClosedFinancialSummary(value: unknown) {

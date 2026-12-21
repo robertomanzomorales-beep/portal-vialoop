@@ -1671,11 +1671,12 @@ a.overdue:hover {
   .table td:nth-child(4) a::before { content: "Solicitudes"; display: block; }
   .clientTitleLine { flex-direction: row; align-items: center; }
   .workspaceNav {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: thin;
+    gap: 1px;
+    justify-content: space-between;
   }
-  .workspaceNav a { flex-shrink: 0; }
+  .workspaceNav a { padding: 14px 3px; }
+  .workspaceNav a::after { inset-inline: 2px; }
+  .extraTabLabel { display: none; }
 }
 
 .formPanel fieldset {

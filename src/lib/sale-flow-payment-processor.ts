@@ -1,3 +1,4 @@
+import { updateQuotationFromSale } from "@/lib/quotation-sales";
 import type { Prisma } from "@/generated/prisma/client";
 import {
   getFlowPaymentStatus,
@@ -149,6 +150,7 @@ async function applyStatus(
     where: { id: charge.id },
     data: { status: "PAID", lastError: null },
   });
+  if (!charge.payment) await updateQuotationFromSale(tx, charge.saleId);
   await tx.activityLog.create({
     data: {
       clientId: charge.sale.clientId,

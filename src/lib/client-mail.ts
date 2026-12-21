@@ -12,6 +12,8 @@ export type ClientSendResult = {
   status: "sent" | "failed" | "pending";
   message: string;
   queued?: boolean;
+  failedId?: string;
+  superseded?: boolean;
 };
 
 const retrying: ClientSendResult = {
@@ -61,6 +63,34 @@ type ClientMailInput = {
   mail: Parameters<typeof sendEmail>[0];
 };
 
+// The two operators may recover the same rejected email at the same time.
+// Only the first new attempt can claim it. An earlier copy stays readable.
+async function reserveDelivery(entry: Prisma.ActivityLogUncheckedCreateInput, retryOf?: string) {
+  if (!retryOf) {
+    await prisma.activityLog.create({ data: entry });
+    return true;
+  }
+  return prisma.$transaction(async (tx) => {
+    const where = {
+      id: retryOf, clientId: entry.clientId ?? null,
+      entityType: "HostingEmail", action: "HOSTING_EMAIL_FAILED",
+    };
+    const original = await tx.activityLog.findFirst({ where, select: { metadata: true } });
+    const metadata = original?.metadata;
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
+
+    // An HTTP replay with the same id must reach the existing idempotence check.
+    if (metadata.retryId && metadata.retryId !== entry.id) return false;
+    const claimed = await tx.activityLog.updateMany({
+      where: { ...where, metadata: { equals: metadata } },
+      data: { metadata: { ...metadata, retryId: entry.id } },
+    });
+    if (claimed.count !== 1) return false;
+    await tx.activityLog.create({ data: entry });
+    return true;
+  });
+}
+
 export async function sendClientMail({
   id, clientId, userId, entityType, metadata, mail,
 }: ClientMailInput): Promise<ClientSendResult> {
@@ -74,15 +104,21 @@ export async function sendClientMail({
   };
 
   try {
-    await prisma.activityLog.create({
-      data: {
-        id, userId, clientId, entityType,
-        entityId: welcome ? clientId : id,
-        action: `${prefix}_STARTED`,
-        description: mail.subject,
-        metadata: details,
-      },
-    });
+    const retryOf = !welcome && typeof metadata.retryOf === "string" ? metadata.retryOf : undefined;
+    const reserved = await reserveDelivery({
+      id, userId, clientId, entityType,
+      entityId: welcome ? clientId : id,
+      action: `${prefix}_STARTED`,
+      description: mail.subject,
+      metadata: details,
+    }, retryOf);
+    if (!reserved) {
+      refreshClientMail(clientId);
+      return {
+        status: "failed", superseded: true,
+        message: "Este borrador ya se reintentó o dejó de estar disponible. Consulta el último envío en el historial.",
+      };
+    }
   } catch (error) {
     if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) {
       return { status: "failed", message: "No se pudo registrar el intento. El correo sigue en el formulario." };
@@ -98,7 +134,7 @@ export async function sendClientMail({
     }
     if (previous?.action === "HOSTING_EMAIL_QUEUED") return retrying;
     if (previous?.action === `${prefix}_FAILED`) {
-      return { status: "failed", message: "El intento anterior falló. Puedes volver a enviarlo." };
+      return { status: "failed", failedId: id, message: "El intento anterior falló. Puedes volver a enviarlo." };
     }
     return pending;
   }
@@ -171,7 +207,7 @@ async function deliverClientMail(delivery: ClientDelivery, retry: boolean): Prom
       console.error("No se pudo registrar el resultado del envío", { id });
     }
     refreshClientMail(clientId);
-    return failure;
+    return failure.status === "failed" ? { ...failure, failedId: id } : failure;
   }
 
   try {

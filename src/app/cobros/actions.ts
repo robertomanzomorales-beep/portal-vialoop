@@ -1,5 +1,6 @@
 "use server";
 
+import { preventOverlappingFlow, updateQuotationFromSale } from "@/lib/quotation-sales";
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
@@ -109,6 +110,8 @@ function flowSubject(value: string) {
 function refreshCharge(clientId?: string) {
   revalidatePath("/");
   revalidatePath("/ventas");
+  revalidatePath("/cotizaciones");
+  revalidatePath("/pagos");
   revalidatePath("/cobros");
   if (clientId) refreshClientMail(clientId);
 }
@@ -389,6 +392,7 @@ export async function createAndSendManualCharge(
         throw new Error(`Disponible para cobrar $${available.toLocaleString("es-CL")}.` +
           (reserved ? " Revisa las solicitudes abiertas para esta venta." : ""));
       }
+      await preventOverlappingFlow(tx, saleId);
       return tx.manualCharge.create({
         data: {
           id, saleId, recipientName, recipientEmail, concept, amount,
@@ -556,6 +560,7 @@ export async function markManualChargeAsPaid(
         },
       });
 
+      await updateQuotationFromSale(transaction, charge.saleId);
       await transaction.activityLog.create({
         data: {
           userId: user.id,

@@ -175,8 +175,26 @@
   color: var(--portal-warning);
 }
 
+.matchClient {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--portal-accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--portal-font-label);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.matchClient:hover { text-decoration: underline; }
+
 .formFooter {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
   justify-content: flex-end;
   border-top: 1px solid var(--portal-border);
   padding: 12px 18px;
@@ -273,6 +291,7 @@
 }
 
 .historySearch input,
+.historySearch select,
 .historySearch button {
   min-width: 0;
   min-height: 34px;
@@ -285,6 +304,7 @@
 }
 
 .historySearch input { flex: 1 1 160px; max-width: 420px; }
+.historySearch select { min-width: 0; max-width: 100%; }
 .historySearch button { cursor: pointer; font-weight: var(--portal-weight-label); }
 .historySearch button:hover { background: var(--portal-surface-soft); }
 .historyRow:target { background: var(--portal-accent-soft); scroll-margin-top: 80px; }
@@ -325,6 +345,8 @@
 .historyContext a {
   color: var(--portal-accent);
 }
+
+.retried { color: var(--portal-muted); }
 
 .status {
   justify-self: start;
@@ -396,11 +418,12 @@
   font-size: 13px;
 }
 
+.formFooter [role="status"] { flex: 1 1 190px; min-width: 0; }
+.formFooter [role="status"]:empty { display: none; }
 .feedback {
-  margin: 0 0 14px;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-md);
-  background: var(--portal-surface);
+  margin: 0;
+  padding: 0;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 

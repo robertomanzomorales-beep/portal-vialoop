@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
+import { mailFailure } from "@/lib/client-mail";
 import { connectionFailedBeforeSending, sendEmail } from "@/lib/mail";
 import { protectMailText, openMailText } from "@/lib/mail-archive";
 import { prisma } from "@/lib/prisma";
@@ -250,6 +251,7 @@ async function deliverConfirmation(id: string, signal: AbortSignal): Promise<Con
       clientId: log.clientId,
       reference: `renewal:${log.entityId}`,
       client: { status: "ACTIVE" },
+      OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
     },
     select: { id: true },
   });
@@ -301,8 +303,8 @@ async function deliverConfirmation(id: string, signal: AbortSignal): Promise<Con
     const response = failure?.responseCode ?? 0;
     const temporary = connectionFailedBeforeSending(error) ||
       (response >= 400 && response < 500);
-    const rejected = temporary || (response >= 500 && response < 600) ||
-      ["EENVELOPE", "EAUTH", "ETLS"].includes(code);
+    const reason = mailFailure(error);
+    const rejected = reason.status === "failed";
     const retry = temporary && metadata.attempts < 3;
     const status = retry ? "QUEUED" : rejected ? "FAILED" : "UNCONFIRMED";
     await prisma.activityLog.update({
@@ -314,7 +316,10 @@ async function deliverConfirmation(id: string, signal: AbortSignal): Promise<Con
           : rejected
             ? "Pago registrado. Falló el envío de la confirmación."
             : "Pago registrado. Envío pendiente de verificación.",
-        metadata: { ...metadata, code, responseCode: response },
+        metadata: {
+          ...metadata, code, responseCode: response,
+          failure: retry ? "El servidor demoró en responder o rechazó temporalmente la confirmación. El sistema volverá a intentarlo." : reason.message,
+        },
       },
     });
     return retry ? "queued" : rejected ? "failed" : "unknown";
@@ -328,7 +333,10 @@ async function deliverConfirmation(id: string, signal: AbortSignal): Promise<Con
       description: accepted
         ? "Confirmación de pago aceptada por el servidor."
         : "El servidor rechazó el destinatario de la confirmación.",
-      metadata: { ...metadata, smtpMessageId: result.messageId },
+      metadata: {
+        ...metadata, smtpMessageId: result.messageId,
+        failure: accepted ? null : "El servidor rechazó el destinatario de la confirmación.",
+      },
     },
   });
   return accepted ? "sent" : "failed";

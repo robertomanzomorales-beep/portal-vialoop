@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
+import { collectionFields, reviewOpenCharges } from "@/lib/payment-review";
+import { getQuotationBalances } from "@/lib/quotation-balances";
 import { getMonthlySalesGoal } from "@/lib/sales-goal";
 import { getMonthlyFinancials, getSalesTrend } from "@/lib/monthly-financials";
 import { getPortalAlerts } from "@/lib/portal-alerts";
@@ -118,18 +120,12 @@ export default async function Home() {
         OR: [{ clientId: null }, { client: { status: "ACTIVE" } }],
       },
     }),
-    prisma.payment.aggregate({
+    prisma.payment.findMany({
       where: {
         status: { in: ["PENDING", "OVERDUE"] },
-        flowOrders: { none: { status: "PAID" } },
-        client: { status: "ACTIVE" },
-        AND: [
-          { OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] },
-          { OR: [{ subscriptionId: null }, { subscription: { status: "ACTIVE" } }] },
-        ],
+        OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
       },
-      _sum: { amount: true },
-      _count: true,
+      select: { ...collectionFields, amount: true },
     }),
     getPortalAlerts().catch(() => null),
     getMonthlyFinancials(year, month),
@@ -161,8 +157,15 @@ export default async function Home() {
   const renewals = alerts?.items.filter((item) => item.kind === "renewal") ?? [];
   const overdueRenewals = renewals.filter((item) => item.dateKey < todayKey).length;
   const otherAlerts = alerts?.items.filter((item) => item.kind !== "renewal") ?? [];
-  const pendingPaymentAmount = Number(pending._sum.amount ?? 0);
-  const pendingPaymentCount = pending._count;
+  const [quotationBalances, review] = await Promise.all([
+    getQuotationBalances(prisma, pending), reviewOpenCharges(pending),
+  ]);
+  const openAmounts = pending
+    .filter((payment) => !review.has(payment.id))
+    .map((payment) => quotationBalances.get(payment.id)?.remaining ?? Number(payment.amount))
+    .filter((amount) => amount > 0);
+  const pendingPaymentAmount = openAmounts.reduce((sum, amount) => sum + amount, 0);
+  const pendingPaymentCount = openAmounts.length;
   const monthlyDirectSalesAmount = summary.manualSalesNet;
   const monthlyHostingSalesAmount = summary.hostingSalesNet + summary.subscriptionSalesNet;
   const monthlySalesAmount = summary.netSales;
@@ -273,7 +276,7 @@ export default async function Home() {
       label: "Pagos de servicios pendientes",
       value: formatCurrency(pendingPaymentAmount),
       detail: `${pendingPaymentCount} cobro${pendingPaymentCount === 1 ? "" : "s"} activo${pendingPaymentCount === 1 ? "" : "s"}`,
-      href: "/pagos",
+      href: "/pagos?filtro=abiertos",
       alert: pendingPaymentCount > 0,
     },
   ];
@@ -399,7 +402,7 @@ export default async function Home() {
               <small>Ventas con IVA</small>
               <strong>{formatCurrency(summary.grossSales)}</strong>
             </Link>
-            <Link href="/ventas">
+            <Link href="/ventas?vista=caja#caja">
               <small>Caja cobrada</small>
               <strong>{formatCurrency(summary.cashCollected)}</strong>
             </Link>

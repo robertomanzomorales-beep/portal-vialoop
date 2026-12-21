@@ -4,12 +4,15 @@ import SalesManager, {
 } from "./SalesManager";
 import { getCurrentUser } from "@/lib/auth";
 import {
+  type CashMovement,
+  closingMetrics,
   createFinancialDateOnly,
   financialSummaryFingerprint,
   getFinancialMonthRange,
   getSalesTrend,
   grossFromNet,
   getMonthlyFinancials,
+  latestClosingQuery,
   parseFinancialPeriod,
   parseClosedFinancialSummary,
 } from "@/lib/monthly-financials";
@@ -31,6 +34,7 @@ type SalesPageProps = {
   searchParams: Promise<{
     cliente?: string;
     periodo?: string;
+    vista?: string;
   }>;
 };
 
@@ -87,8 +91,57 @@ function getPaymentMethodLabel(method: string) {
   return labels[method] ?? method;
 }
 
+function CashLedger({ entries, period }: { entries: CashMovement[]; period: string }) {
+  const priorSales = entries.reduce((sum, row) => row.saleDate.slice(0, 7) < period ? sum + row.amount : sum, 0);
+  const excess = entries.reduce((sum, row) => sum + row.excess, 0);
+  return (
+    <section className={styles.listPanel} id="caja" aria-labelledby="cash-title">
+      <header className={styles.listHeader}>
+        <div>
+          <h2 id="cash-title">Movimientos de caja</h2>
+          <p>
+            {entries.length ? "Ingresos por fecha de pago, con IVA." : "Sin ingresos registrados en este mes."}
+            {priorSales > 0 && ` De ventas anteriores, ${formatCurrency(priorSales)}.`}
+            {excess > 0 && ` Excedentes incluidos, ${formatCurrency(excess)}.`}
+          </p>
+        </div>
+        <Link href={`/ventas?periodo=${period}`} className={styles.textButton} prefetch={false}>Ocultar detalle</Link>
+      </header>
+      <ul className={styles.cashLedger}>
+        {entries.map((entry) => {
+          const origin = entry.origin === "sale"
+            ? `Venta #${entry.saleNumber} · ${formatDateOnly(new Date(entry.saleDate))}`
+            : entry.origin === "HOSTING" ? "Pago de hosting" : "Pago de plan";
+          const href = entry.origin === "sale"
+            ? `/ventas?periodo=${entry.saleDate.slice(0, 7)}#venta-${entry.originId}`
+            : `/pagos?cobro=${entry.originId}#pago-${entry.originId}`;
+          return (
+            <li key={entry.origin + entry.id}>
+              <div>
+                <time dateTime={entry.date}>{formatDateOnly(new Date(entry.date))}</time>
+                <small>{entry.method ? getPaymentMethodLabel(entry.method) : "Sin medio de pago"}</small>
+              </div>
+              <div>
+                <strong>{entry.clientName}</strong>
+                <small>{entry.service}</small>
+              </div>
+              <Link href={href} prefetch={false}>{origin}</Link>
+              <div>
+                <strong>{formatCurrency(entry.amount)}</strong>
+                {entry.excess > 0 && <small>Excedente {formatCurrency(entry.excess)}</small>}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 export default async function SalesPage({ searchParams }: SalesPageProps) {
-  const { periodo, cliente } = await searchParams;
+  const { periodo, cliente, vista } = await searchParams;
+  const showCash = vista === "caja";
+  const viewQuery = showCash ? "&vista=caja" : "";
   const today = getChileDateKey();
   const thisPeriod = today.slice(0, 7);
   const { year, month, period } =
@@ -121,7 +174,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         tradeName: true,
       },
     }),
-    getMonthlyFinancials(year, month),
+    getMonthlyFinancials(year, month, showCash),
     getSalesTrend(chartStart, currentMonth.start),
     prisma.sale.findMany({
       where: {
@@ -174,20 +227,14 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
       month,
     ),
     prisma.activityLog.findFirst({
-      where: {
-        entityType: "FinancialMonth",
-        entityId: period,
-        action: {
-          in: ["FINANCIAL_MONTH_CLOSED", "FINANCIAL_MONTH_REOPENED"],
-        },
-      },
+      ...latestClosingQuery(period),
       select: {
+        id: true,
         action: true,
         metadata: true,
         createdAt: true,
         user: { select: { name: true } },
       },
-      orderBy: { createdAt: "desc" },
     }),
     getCurrentUser(),
   ]);
@@ -204,11 +251,11 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
       ? parseClosedFinancialSummary(latestMonthEvent.metadata)
       : null;
   const monthClosed = Boolean(closedSummary);
-  const closeNeedsReview = Boolean(
-    closedSummary &&
-      financialSummaryFingerprint(closedSummary) !==
-        financialSummaryFingerprint(summary),
-  );
+  const differences = closedSummary ? closingMetrics.flatMap(([key, label]) => {
+    if (closedSummary[key] === summary[key]) return [];
+    const format = key === "saleCount" || key === "paidExpenseCount" ? String : formatCurrency;
+    return [{ label, before: format(closedSummary[key]), after: format(summary[key]) }];
+  }) : [];
   const closedAt = latestMonthEvent
     ? new Intl.DateTimeFormat("es-CL", {
         day: "2-digit",
@@ -245,6 +292,10 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
       0,
     );
     const balanceAmount = Math.max(grossAmount - paidAmount, 0);
+    const paidLater = sale.payments.reduce(
+      (sum, payment) => payment.paidAt >= currentMonth.end ? sum + Number(payment.amount) : sum, 0,
+    );
+    const balanceAtCutoff = Math.max(grossAmount - (paidAmount - paidLater), 0);
     const financialStatus =
       paidAmount <= 0
         ? ("UNPAID" as const)
@@ -272,6 +323,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
       formattedPaidAmount: formatCurrency(paidAmount),
       balanceAmount,
       formattedBalanceAmount: formatCurrency(balanceAmount),
+      closingBalance: balanceAtCutoff !== balanceAmount ? formatCurrency(balanceAtCutoff) : undefined,
       financialStatus,
       notes: sale.notes ?? "",
       status: sale.status,
@@ -321,11 +373,12 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         </div>
         <nav className={styles.periodTools} aria-label="Mes de ventas">
           {parseFinancialPeriod(previousPeriod) && (
-            <Link href={`/ventas?periodo=${previousPeriod}`} prefetch={false}>
+            <Link href={`/ventas?periodo=${previousPeriod}${viewQuery}`} prefetch={false}>
               ‹ Anterior
             </Link>
           )}
           <form className={styles.periodForm} method="get" key={period}>
+            {showCash && <input type="hidden" name="vista" value="caja" />}
             <input
               aria-label="Mes de ventas"
               defaultValue={period}
@@ -338,11 +391,11 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
             <button type="submit">Ver mes</button>
           </form>
           {parseFinancialPeriod(nextPeriod) && (
-            <Link href={`/ventas?periodo=${nextPeriod}`} prefetch={false}>
+            <Link href={`/ventas?periodo=${nextPeriod}${viewQuery}`} prefetch={false}>
               Siguiente ›
             </Link>
           )}
-          {period !== thisPeriod && <Link href="/ventas">Mes actual</Link>}
+          {period !== thisPeriod && <Link href={showCash ? "/ventas?vista=caja" : "/ventas"}>Mes actual</Link>}
         </nav>
       </header>
 
@@ -360,15 +413,18 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         <article className={styles.metricCard}>
           <span>Total con IVA</span>
           <strong>{formatCurrency(monthlyGross)}</strong>
-          <small>Por cobrar {formatCurrency(summary.accountsReceivable)}</small>
+          <small>{period < thisPeriod ? "Por cobrar al fin de mes" : "Por cobrar"} {formatCurrency(summary.accountsReceivable)}</small>
         </article>
         <article className={styles.metricCard}>
           <span>Caja cobrada</span>
           <strong>{formatCurrency(summary.cashCollected)}</strong>
-          <small>Incluye abonos de ventas anteriores</small>
+          <Link href={`/ventas?periodo=${period}&vista=caja#caja`} className={styles.textButton} prefetch={false}>
+            Ver movimientos de caja
+          </Link>
         </article>
       </section>
 
+      {showCash && <CashLedger entries={financials.cashMovements} period={period} />}
       <section className={styles.listPanel}>
         <SalesManager
           clients={clients.map((client) => ({
@@ -428,8 +484,10 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         closedAt={closedAt}
         closedBy={latestMonthEvent?.user?.name ?? ""}
         monthLabel={monthLabel}
-        key={period}
-        needsReview={closeNeedsReview}
+        key={`${period}:${latestMonthEvent?.id ?? "open"}`}
+        eventId={latestMonthEvent?.id ?? ""}
+        fingerprint={financialSummaryFingerprint(summary)}
+        differences={differences}
         period={period}
         summary={summary}
       />

@@ -1,5 +1,6 @@
 "use server";
 
+import { updateQuotationFromSale } from "@/lib/quotation-sales";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { Prisma, type SalePaymentInvoice } from "@/generated/prisma/client";
@@ -197,7 +198,7 @@ export async function registerSalePayment(
     const user = await getCurrentUser();
     if (!user) throw new Error("Vuelve a iniciar sesión para registrar el pago.");
 
-    await prisma.$transaction(async (tx) => {
+    const clientId = await prisma.$transaction(async (tx) => {
       const { sale, balance, available } = await saleBalance(tx, saleId);
       if (sale.status !== "ACTIVE") {
         throw new Error("No se pueden registrar pagos en una venta anulada.");
@@ -228,7 +229,12 @@ export async function registerSalePayment(
           metadata: { saleId, amount, method, reference },
         },
       });
+      await updateQuotationFromSale(tx, saleId);
+      return sale.clientId;
     });
+    revalidatePath("/pagos");
+    revalidatePath("/cotizaciones");
+    revalidatePath(`/clientes/${clientId}`);
 
     revalidatePath("/");
     revalidatePath("/ventas");

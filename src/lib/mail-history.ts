@@ -16,6 +16,18 @@ const documentTypes = {
 };
 const documentKeys = Object.keys(documentTypes);
 
+export const mailClasses = {
+  hosting: { label: "Hosting", prefixes: ["HOSTING_EMAIL_"] },
+  soporte: { label: "Soporte", prefixes: ["SUPPORT_REPLY_"] },
+  bienvenida: { label: "Bienvenidas", prefixes: ["CLIENT_WELCOME_EMAIL_"] },
+  cotizacion: { label: "Cotizaciones", prefixes: ["QUOTATION_EMAIL_"] },
+  cobro: { label: "Cobros", prefixes: ["MANUAL_SALE_CHARGE_"] },
+  factura: { label: "Facturas", prefixes: ["SALE_INVOICE_", "PAYMENT_INVOICE_"] },
+  comprobante: { label: "Comprobantes", prefixes: ["SALE_RECEIPT_", "PAYMENT_RECEIPT_"] },
+  renovacion: { label: "Renovaciones", prefixes: ["RENEWAL_", "AUTOMATIC_RENEWAL_", "MANUAL_RENEWAL_"] },
+};
+
+export type MailClass = keyof typeof mailClasses;
 export type MailFilter = "pendientes" | "fallidos" | "enviados";
 
 export const failedMailActions = [
@@ -83,6 +95,7 @@ type MailRow = {
   author: string | null;
   requestId: string | null;
   canRestore: boolean;
+  retried?: boolean;
 };
 
 function status(action: string): MailRow["status"] {
@@ -116,18 +129,22 @@ function parseCursor(cursor?: string) {
 }
 
 export async function getMailHistory({
-  clientId, filter, before, limit, search,
+  clientId, filter, before, limit, search, mailClass,
 }: {
   clientId?: string;
   filter?: MailFilter;
+  mailClass?: MailClass;
   search?: string;
   before?: string;
   limit: number;
 }) {
   await requireUser();
-  const actions = filter === "fallidos" ? failedMailActions :
+  const byStatus = filter === "fallidos" ? failedMailActions :
     filter === "pendientes" ? unresolvedMailActions :
     filter === "enviados" ? delivered : mailActions;
+  const actions = mailClass
+    ? byStatus.filter(action => mailClasses[mailClass].prefixes.some(prefix => action.startsWith(prefix)))
+    : byStatus;
   const term = search?.trim().slice(0, 150);
   const contains = { contains: term, mode: "insensitive" as const };
   const byName = { OR: [{ businessName: contains }, { tradeName: contains }] };
@@ -162,7 +179,8 @@ export async function getMailHistory({
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
     }),
-    filter && filter !== "enviados" ? [] : prisma.renewalNotification.findMany({
+    (filter && filter !== "enviados") || (mailClass && mailClass !== "renovacion")
+      ? [] : prisma.renewalNotification.findMany({
       where: {
         renewal: clientId ? { clientId } : undefined,
         AND: term ? [{
@@ -194,7 +212,9 @@ export async function getMailHistory({
     clientName: log.client?.tradeName || log.client?.businessName || null,
     author: log.user?.name ?? null,
     requestId: log.supportRequest?.id ?? null,
-    canRestore: log.action === "HOSTING_EMAIL_FAILED" && Boolean(field(log.metadata, "protectedText")),
+    retried: Boolean(field(log.metadata, "retryId")),
+    canRestore: log.action === "HOSTING_EMAIL_FAILED" && !field(log.metadata, "retryId") &&
+      Boolean(field(log.metadata, "protectedText")) && Boolean(field(log.metadata, "messageLength")) && isHostingEmailTemplate(field(log.metadata, "template")),
   }));
 
   for (const notice of notices) {
@@ -240,36 +260,108 @@ async function legacySupportReply(requestId: string, messageId: string) {
   return replies.length === 1 ? replies[0].message : "";
 }
 
+function renewalLink(id: string) {
+  return { href: `/renovaciones?renovacion=${id}#renewal-${id}`, label: "Ver renovación" };
+}
+
+export function mailRecordLink(record: {
+  action: string;
+  entityId: string | null;
+  supportRequestId: string | null;
+  paymentId?: string | null;
+  saleId?: string | null;
+  salePeriod?: string | null;
+  saleNumber?: number;
+}) {
+  const { action, entityId, supportRequestId, paymentId, saleId, salePeriod, saleNumber } = record;
+  if (supportRequestId) {
+    return { href: `/solicitudes/${supportRequestId}#respuesta`, label: "Abrir solicitud" };
+  }
+  if (!entityId) return;
+  if (action.startsWith("QUOTATION_EMAIL_")) {
+    return { href: `/cotizaciones?folio=${entityId}#cotizacion-${entityId}`, label: "Ver cotización" };
+  }
+  if (action.startsWith("MANUAL_SALE_CHARGE_")) {
+    return { href: `/cobros#cobro-${entityId}`, label: "Ver cobro" };
+  }
+  if (action.includes("RENEWAL_")) return renewalLink(entityId);
+  if (action.startsWith("PAYMENT_") && paymentId) {
+    return { href: `/pagos?cobro=${paymentId}#pago-${paymentId}`, label: "Ver pago" };
+  }
+  if (action.startsWith("SALE_") && saleId && salePeriod) {
+    return {
+      href: `/ventas?periodo=${salePeriod}#venta-${saleId}`,
+      label: saleNumber ? `Ver venta #${saleNumber}` : "Ver venta",
+    };
+  }
+}
+
+// Resolve the document only when opening the message, not for each history row.
+async function relatedRecord(log: {
+  action: string; entityId: string | null; metadata: unknown; supportRequestId: string | null;
+}, clientId: string | null) {
+  const saleId = field(log.metadata, "saleId");
+  if (log.action.startsWith("SALE_") && clientId && saleId) {
+    const sale = await prisma.sale.findFirst({
+      where: { clientId, id: saleId },
+      select: { saleDate: true, number: true },
+    });
+    if (!sale) return;
+    return mailRecordLink({
+      ...log, saleId, salePeriod: sale.saleDate.toISOString().slice(0, 7), saleNumber: sale.number,
+    });
+  }
+  return mailRecordLink({ ...log, paymentId: field(log.metadata, "paymentId") });
+}
+
+async function nextAttempt(id: string, clientId: string | null) {
+  const next = await prisma.activityLog.findFirst({
+    where: { id, clientId, entityType: "HostingEmail" },
+    select: { action: true, createdAt: true, metadata: true },
+  });
+  if (!next) return;
+  const params = new URLSearchParams({ antes: `${next.createdAt.getTime() + 1}~${id}` });
+  if (clientId) params.set("cliente", clientId);
+  const result = status(next.action);
+  const label = result === "sent" ? "Reintento enviado" : result === "failed" ? "Reintento fallido" : "Reintento por confirmar";
+  return {
+    href: `/hosting/correos?${params}#correo-${id}`,
+    label: `${label} · ${field(next.metadata, "recipient")}`,
+  };
+}
+
 export async function getMailDetail(id: string, source: "correo" | "aviso", clientId: string | null) {
   await requireUser();
   if (source === "aviso") {
     if (!clientId) return null;
     const notice = await prisma.renewalNotification.findFirst({
       where: { id, renewal: { clientId } },
-      select: { body: true },
+      select: { body: true, renewalId: true },
     });
-    return notice ? { text: maskMailCredentials(notice.body) } : null;
+    return notice ? { text: maskMailCredentials(notice.body), related: renewalLink(notice.renewalId) } : null;
   }
 
   const log = await prisma.activityLog.findFirst({
     where: { id, clientId, action: { in: mailActions } },
-    select: { metadata: true, supportRequestId: true, action: true },
+    select: { metadata: true, supportRequestId: true, action: true, entityId: true },
   });
   if (!log) return null;
 
+  const retryId = field(log.metadata, "retryId");
+  const related = retryId ? await nextAttempt(retryId, clientId) : await relatedRecord(log, clientId);
   const payload = field(log.metadata, "protectedText");
-  const failure = field(log.metadata, "failure");
+  const failure = maskMailCredentials(field(log.metadata, "failure"));
   let body = field(log.metadata, "body");
   if (payload) {
     const text = openMailText(id, payload);
-    if (text === null) return { notice: "No se pudo abrir la copia protegida de este correo.", failure };
+    if (text === null) return { notice: "No se pudo abrir la copia protegida de este correo.", failure, related };
     body = text;
   } else if (!body && log.action === "SUPPORT_REPLY_SENT" && log.supportRequestId) {
     const messageId = field(log.metadata, "messageId") || field(log.metadata, "smtpMessageId");
     if (messageId) body = await legacySupportReply(log.supportRequestId, messageId);
   }
-  if (!body) return { notice: "En este registro solo se conservaron los datos del envío.", failure };
-  return { text: maskMailCredentials(body), failure };
+  if (!body) return { notice: "En este registro solo se conservaron los datos del envío.", failure, related };
+  return { text: maskMailCredentials(body), failure, related };
 }
 
 export async function recoverHostingDraft(id: string, clientId: string | null) {
@@ -278,12 +370,13 @@ export async function recoverHostingDraft(id: string, clientId: string | null) {
     where: { id, clientId, action: "HOSTING_EMAIL_FAILED" },
     select: { metadata: true },
   });
-  if (!log) return null;
+  if (!log || field(log.metadata, "retryId")) return null;
   const body = openMailText(id, field(log.metadata, "protectedText"));
   const length = Number(field(log.metadata, "messageLength"));
   const template = field(log.metadata, "template");
   if (!body || !isHostingEmailTemplate(template) || !Number.isInteger(length) || length <= 0) return null;
   return {
+    id,
     recipient: field(log.metadata, "recipient"),
     subject: maskMailCredentials(field(log.metadata, "subject")),
     message: maskMailCredentials(body.slice(0, length)),
@@ -303,7 +396,7 @@ export async function hostingSendStatus(id: string): Promise<ClientSendResult | 
   }
   if (log.action === "HOSTING_EMAIL_FAILED") {
     return {
-      status: "failed",
+      status: "failed", failedId: id, superseded: Boolean(field(log.metadata, "retryId")),
       message: field(log.metadata, "failure") || "El envío falló. El borrador está disponible.",
     };
   }

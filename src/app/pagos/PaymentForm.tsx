@@ -196,6 +196,7 @@ export default function PaymentForm({
                 styles.paymentForm
               }
             >
+              <input type="hidden" name="expectedBalance" value={amount} />
               <div
                 className={
                   styles.formGrid

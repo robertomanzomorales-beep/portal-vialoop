@@ -1,3 +1,4 @@
+import { chargeBalances, balanceFields } from "@/app/cobros/balance";
 import Link from "next/link";
 import { deliveryInProgress } from "./delivery";
 import { prisma } from "@/lib/prisma";
@@ -144,11 +145,12 @@ export default async function QuotationsPage({
   const [sales, quotationPayments] = await Promise.all([
     saleIds.length ? prisma.sale.findMany({
       where: { id: { in: saleIds } },
-      select: { id: true, saleDate: true },
+      select: { id: true, clientId: true, saleDate: true, ...balanceFields },
     }) : [],
     paymentReferences.length > 0
       ? prisma.payment.findMany({
           where: {
+            AND: [{ OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] }],
             OR: [
               { reference: { in: paymentReferences } },
               ...(linkedPaymentIds.length > 0
@@ -158,10 +160,12 @@ export default async function QuotationsPage({
           },
           select: {
             id: true,
+            clientId: true,
             reference: true,
             status: true,
+            amount: true,
             flowOrders: {
-              select: { paymentUrl: true },
+              select: { paymentUrl: true, amount: true },
               where: { status: "PENDING" },
               orderBy: { createdAt: "desc" },
               take: 1,
@@ -171,7 +175,7 @@ export default async function QuotationsPage({
         })
       : [],
   ]);
-  const salePeriods = new Map(sales.map((sale) => [sale.id, sale.saleDate.toISOString().slice(0, 7)]));
+  const salesById = new Map(sales.map(sale => [sale.id, sale]));
   const paymentByQuotation = new Map<string, (typeof quotationPayments)[number]>();
 
   for (const payment of quotationPayments) {
@@ -183,10 +187,11 @@ export default async function QuotationsPage({
       ? paymentByQuotation.get(quotationId)
       : null;
 
+    const quote = quotations.find(row => row.log.id === quotationId)?.metadata;
     if (
-      quotationId &&
-      (!current ||
-        paymentPriority(payment.status) > paymentPriority(current.status))
+      quotationId && quote?.clientId === payment.clientId &&
+      (!current || quote.flowPaymentId === payment.id ||
+        (current.id !== quote.flowPaymentId && paymentPriority(payment.status) > paymentPriority(current.status)))
     ) {
       paymentByQuotation.set(quotationId, payment);
     }
@@ -308,13 +313,16 @@ export default async function QuotationsPage({
                 {quotations.map(
                   ({ log, metadata }) => {
                     const payment = paymentByQuotation.get(log.id);
-                    const salePeriod = metadata.saleId && salePeriods.get(metadata.saleId);
+                    const linked = metadata.saleId ? salesById.get(metadata.saleId) : undefined;
+                    const sale = linked?.clientId === metadata.clientId ? linked : undefined;
+                    const salePeriod = sale?.saleDate.toISOString().slice(0, 7);
+                    const balance = sale && chargeBalances(sale);
                     const sending = deliveryInProgress(metadata);
-                    const isPaid =
-                      metadata.commercialStatus === "PAID" ||
-                      payment?.status === "PAID";
+                    const isPaid = balance
+                      ? sale?.status === "ACTIVE" && balance.remaining === 0
+                      : metadata.commercialStatus === "PAID" || payment?.status === "PAID";
                     const isAccepted =
-                      !isPaid && metadata.commercialStatus === "ACCEPTED";
+                      !isPaid && accepted.has(log.id);
                     const canAccept =
                       metadata.commercialStatus === "SENT" &&
                       metadata.emailStatus === "SENT";
@@ -323,12 +331,13 @@ export default async function QuotationsPage({
                       ["PENDING", "OVERDUE", "PAID"].includes(
                         payment.status,
                       );
-                    const needsSaleRepair =
-                      (isAccepted || isPaid) &&
-                      (!metadata.saleId || !hasActivePayment);
-                    const flowUrl =
-                      payment?.flowOrders[0]?.paymentUrl ||
-                      metadata.flowPaymentUrl;
+                    const needsSaleRepair = sale?.status !== "CANCELLED" && (isAccepted || isPaid) &&
+                      (!sale || (!hasActivePayment && !isPaid && balance?.remaining === metadata.totalAmount));
+                    const order = payment?.flowOrders[0];
+                    const flowUrl = order && payment && ["PENDING", "OVERDUE"].includes(payment.status)
+                      && Number(order.amount) === Number(payment.amount)
+                      && (!balance || (balance.remaining === Number(order.amount) && !balance.reserved))
+                      ? order.paymentUrl : undefined;
 
                     return (
                     <tr key={log.id} id={"cotizacion-" + log.id}>
@@ -374,7 +383,9 @@ export default async function QuotationsPage({
                           {isPaid
                             ? "Pagada"
                             : isAccepted
-                              ? "Aceptada · pago pendiente"
+                              ? sale?.status === "CANCELLED" ? "Venta anulada" :
+                                balance && balance.remaining < metadata.totalAmount
+                                  ? `Saldo ${formatCurrency(balance.remaining)}` : "Aceptada · pago pendiente"
                               : metadata.emailStatus === "FAILED"
                               ? "No enviada"
                               : metadata.emailStatus === "SENT"
@@ -431,10 +442,10 @@ export default async function QuotationsPage({
                               Ver venta
                             </Link>
                           ) : null}
-                          {isAccepted || isPaid ? (
+                          {(isAccepted || isPaid) && payment ? (
                             <Link
                               className={styles.secondaryHistoryAction}
-                              href="/pagos"
+                              href={`/pagos?cobro=${payment.id}#pago-${payment.id}`}
                             >
                               Ver cobro
                             </Link>

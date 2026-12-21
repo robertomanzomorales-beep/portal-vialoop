@@ -12,7 +12,8 @@ import {
   buildInvoiceEmail,
   buildPaymentReceiptEmail,
 } from "@/lib/payment-email-templates";
-import { synchronizeQuotationPaymentToSale } from "@/lib/quotation-sales";
+import { getQuotationBalances } from "@/lib/quotation-balances";
+import { synchronizeQuotationPaymentToSale, updateQuotationFromSale } from "@/lib/quotation-sales";
 import { requireUser } from "@/lib/auth";
 import { lockRenewal, settleRenewal, settleRenewalInTransaction } from "@/lib/renewal-lifecycle";
 import { sendQueuedConfirmation } from "@/lib/renewal-confirmation-email";
@@ -761,6 +762,42 @@ export async function markPaymentAsPaid(
       });
       return { result: "pagado-prueba", testPaymentId: testPayment.id };
     }
+    if (!isTest && payment.reference?.startsWith("quotation:")) {
+      const current = (await getQuotationBalances(transaction, [payment], { lockSales: true })).get(payment.id);
+      if (current) {
+        const expected = getOptionalString(formData, "expectedBalance");
+        if (!current.active ||
+            (expected && Number(expected) !== current.remaining) ||
+            paidAmount > current.available || (externalReference?.startsWith("payment:"))) {
+          return { result: "saldo-cotizacion" };
+        }
+        const open = await transaction.payment.findFirst({
+          where: {
+            id: paymentId, updatedAt: payment.updatedAt, status: { in: ["PENDING", "OVERDUE"] },
+            flowOrders: { none: { status: "PAID" } },
+          },
+          select: { id: true },
+        });
+        if (!open) return { result: "cobro-modificado" };
+        const posted = await transaction.salePayment.create({
+          data: {
+            saleId: current.saleId, amount: paidAmount, paidAt: new Date(serviceDay(paidAt)),
+            method: paymentMethod, reference: externalReference, notes: additionalNotes,
+          },
+        });
+        await updateQuotationFromSale(transaction, current.saleId);
+        await transaction.activityLog.create({
+          data: {
+            userId: user.id, clientId: payment.clientId, entityType: "SalePayment",
+            entityId: posted.id, action: "SALE_PAYMENT_REGISTERED",
+            description: "Abono de cotización registrado desde Pagos y hosting.",
+            metadata: { paymentId, saleId: current.saleId, amount: paidAmount, method: paymentMethod },
+          },
+        });
+        return { result: paidAmount === current.remaining ? "pagado" : "abonado" };
+      }
+      if (paidAmount > Number(payment.amount)) return { result: "saldo-cotizacion" };
+    }
     if (renewalId) {
       await lockRenewal(transaction, renewalId);
       const otherPaid = await transaction.payment.findFirst({
@@ -782,6 +819,7 @@ export async function markPaymentAsPaid(
         status: { in: ["PENDING", "OVERDUE"] },
         reference: payment.reference,
         updatedAt: payment.updatedAt,
+        flowOrders: { none: { status: "PAID" } },
       },
       data: {
         status: "PAID",
@@ -832,6 +870,7 @@ export async function markPaymentAsPaid(
   revalidatePath("/pagos");
   revalidatePath("/cotizaciones");
   revalidatePath("/ventas");
+  revalidatePath("/cobros");
   revalidatePath("/renovaciones");
   revalidatePath("/suscripciones");
   revalidatePath(`/clientes/${payment.clientId}`);
@@ -866,14 +905,14 @@ export async function cancelPayment(
     payment.status !==
       "OVERDUE"
   ) {
-    throw new Error(
-      "Solo se pueden cancelar cobros pendientes o vencidos.",
-    );
+    redirect("/pagos?resultado=cobro-modificado");
   }
 
   const cancelled = await prisma.payment.updateMany({
     where: {
       id: payment.id,
+      updatedAt: payment.updatedAt,
+      flowOrders: { none: { status: "PAID" } },
       status: { in: ["PENDING", "OVERDUE"] },
     },
     data: {

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { saleQuotation } from "@/lib/quotation-sales";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getSalesGoalKey } from "@/lib/sales-goal";
@@ -115,24 +116,36 @@ export async function saveSale(
       };
     }
 
-    const updated = await prisma.sale.updateMany({
-      where: {
-        id: saleId,
-        status: "ACTIVE",
-        manualCharges: { none: pendingChargeWhere },
-        OR: [
-          { clientId },
-          { payments: { none: {} }, manualCharges: { none: {} } },
-        ],
-      },
-      data: {
-        clientId,
-        service,
-        saleDate,
-        netAmount,
-        notes: notes || null,
-      },
+    const updated = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE id = ${saleId} FOR UPDATE`;
+      const link = await saleQuotation(tx, saleId);
+      if (link && (link.quotation.clientId !== clientId || link.quotation.netAmount !== netAmount)) return null;
+      const paid = await tx.salePayment.aggregate({ where: { saleId }, _sum: { amount: true } });
+      if (Number(paid._sum.amount ?? 0) > totalWithVat) return { count: 0 };
+      const marker = link && `[quotation:${link.id}]`;
+      return tx.sale.updateMany({
+        where: {
+          id: saleId,
+          status: "ACTIVE",
+          manualCharges: { none: pendingChargeWhere },
+          OR: [
+            { clientId },
+            { payments: { none: {} }, manualCharges: { none: {} } },
+          ],
+        },
+        data: {
+          clientId,
+          service,
+          saleDate,
+          netAmount,
+          notes: marker && !notes.includes(marker) ? [notes, marker].filter(Boolean).join("\n") : notes || null,
+        },
+      });
     });
+    if (!updated) return {
+      ok: false,
+      message: "El cliente y el monto provienen de la cotización aceptada. Para modificar esas condiciones, anula la venta sin abonos y duplica la cotización.",
+    };
     if (!updated.count) {
       return {
         ok: false,
@@ -162,30 +175,48 @@ export async function saveSale(
   };
 }
 
-export async function cancelSale(formData: FormData) {
+export async function cancelSale(formData: FormData): Promise<SaleActionState> {
   await requireUser();
-
   const saleId = getText(formData, "saleId");
+  if (!saleId) return { ok: false, message: "Selecciona la venta que deseas anular." };
 
-  if (!saleId) {
-    return;
-  }
-
-  await prisma.sale.updateMany({
-    where: {
-      id: saleId,
-      status: "ACTIVE",
-      payments: { none: {} },
-      manualCharges: { none: pendingChargeWhere },
-    },
-    data: {
-      status: "CANCELLED",
-      cancelledAt: new Date(),
-    },
+  const result = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "Sale" WHERE id = ${saleId} FOR UPDATE`;
+    const link = await saleQuotation(tx, saleId);
+    if (link) {
+      const activeOrder = await tx.payment.findFirst({
+        where: { ...link.chargeWhere, flowOrders: { some: { status: { in: ["PAID", "PENDING"] } } } },
+        select: { id: true },
+      });
+      if (activeOrder) return { ok: false, message: "Verifica la orden Flow de la cotización en Pagos y hosting antes de anular la venta." };
+    }
+    const closed = await tx.sale.updateMany({
+      where: {
+        id: saleId, status: "ACTIVE", payments: { none: {} },
+        manualCharges: { none: pendingChargeWhere },
+      },
+      data: { status: "CANCELLED", cancelledAt: new Date() },
+    });
+    if (!closed.count) return { ok: false, message: "Revisa los abonos y cobros activos de la venta antes de anularla." };
+    if (link) {
+      await tx.payment.updateMany({ where: link.chargeWhere, data: { status: "CANCELLED" } });
+      await tx.activityLog.update({
+        where: { id: link.id },
+        data: {
+          action: "QUOTATION_SALE_CANCELLED",
+          description: `Venta anulada para ${link.quotation.number}.`,
+          metadata: { ...link.quotation, paymentStatus: "CANCELLED", flowPaymentUrl: undefined },
+        },
+      });
+    }
+    return { ok: true, message: "Venta anulada." };
   });
-
   revalidatePath("/");
   revalidatePath("/ventas");
+  revalidatePath("/pagos");
+  revalidatePath("/cotizaciones");
+  revalidatePath("/clientes", "layout");
+  return result;
 }
 
 export async function deleteSale(
@@ -221,21 +252,29 @@ export async function deleteSale(
   }
 
   try {
-    const deleted = await prisma.sale.deleteMany({
-      where: {
-        id: sale.id,
-        payments: {
-          none: {
-            OR: [
-              { reference: { startsWith: "payment:" } },
-              { invoice: { isNot: null } },
-              { receipt: { isNot: null } },
-            ],
+    const deleted = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Sale" WHERE id = ${sale.id} FOR UPDATE`;
+      if (await saleQuotation(tx, sale.id)) return null;
+      return tx.sale.deleteMany({
+        where: {
+          id: sale.id,
+          payments: {
+            none: {
+              OR: [
+                { reference: { startsWith: "payment:" } },
+                { invoice: { isNot: null } },
+                { receipt: { isNot: null } },
+              ],
+            },
           },
+          manualCharges: { none: {} },
         },
-        manualCharges: { none: {} },
-      },
+      });
     });
+    if (!deleted) return {
+      ok: false,
+      message: "Esta venta pertenece a una cotización. Puedes anularla desde el historial si aún no tiene abonos.",
+    };
     if (!deleted.count) {
       return {
         ok: false,

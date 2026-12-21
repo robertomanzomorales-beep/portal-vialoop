@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { recoverHostingDraft } from "@/lib/mail-history";
+import { mailClasses, recoverHostingDraft, type MailClass } from "@/lib/mail-history";
 import { prisma } from "@/lib/prisma";
 import ClientMailHistory from "./ClientMailHistory";
 import MailConnectionCheck from "./MailConnectionCheck";
@@ -18,9 +18,10 @@ export default async function HostingEmailsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
-  const { cliente, recuperar, estado, antes, buscar } = await searchParams;
+  const { cliente, recuperar, estado, antes, buscar, clase } = await searchParams;
   const clientId = typeof cliente === "string" && cliente ? cliente : undefined;
   const filter = estado === "fallidos" || estado === "pendientes" || estado === "enviados" ? estado : undefined;
+  const mailClass = typeof clase === "string" && Object.hasOwn(mailClasses, clase) ? clase as MailClass : undefined;
   const search = typeof buscar === "string" ? buscar.trim().slice(0, 150) : "";
   const before = typeof antes === "string" ? antes : undefined;
   const draftId = typeof recuperar === "string" ? recuperar : undefined;
@@ -59,18 +60,14 @@ export default async function HostingEmailsPage({
           <a className={styles.textLink} href="#historial">Ver historial</a>
         </div>
       </header>
-      {draftId && !draft && (
-        <p className={styles.feedback} data-status="failed" role="alert">
-          No se pudo recuperar el borrador de este intento. Consulta el historial.
-        </p>
-      )}
       <HostingEmailComposer
         key={`${clientId ?? "nuevo"}-${draftId ?? ""}`}
         clients={clients}
         initialClient={selectedClient}
         draft={draft}
+        recoveryRequested={Boolean(draftId)}
       />
-      <ClientMailHistory clientId={clientId} full filter={filter} before={before} search={search} />
+      <ClientMailHistory clientId={clientId} full filter={filter} mailClass={mailClass} before={before} search={search} />
     </main>
   );
 }

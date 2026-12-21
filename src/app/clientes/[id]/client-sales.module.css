@@ -1,0 +1,158 @@
+.summary,
+.columns {
+  display: grid;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  border: 1px solid var(--portal-border);
+  border-radius: var(--portal-radius-lg);
+  overflow: hidden;
+  background: var(--portal-border);
+}
+
+.summary > div {
+  background: var(--portal-surface);
+  padding: 16px 20px;
+}
+
+.summary dt,
+.summary small,
+.row small,
+.actions,
+.payments {
+  font-size: var(--portal-font-label);
+  font-weight: 450;
+  color: var(--portal-muted);
+}
+
+.summary dd {
+  margin: 7px 0 0;
+  font-size: clamp(18px, 1.6vw, 23px);
+  font-weight: var(--portal-weight-value);
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+.columns {
+  align-items: start;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.row {
+  padding: 15px 0;
+  font-size: var(--portal-font-body);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.row + .row {
+  border-top: 1px solid var(--portal-border);
+}
+
+.row:last-child {
+  padding-bottom: 0;
+}
+
+.line {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.line > :first-child {
+  min-width: 0;
+}
+
+.line > :last-child {
+  flex-shrink: 0;
+  max-width: 48%;
+  text-align: right;
+}
+
+.line strong {
+  font-weight: var(--portal-weight-value);
+}
+
+.row small,
+.summary small {
+  display: block;
+  margin-top: 3px;
+  letter-spacing: normal;
+}
+
+.row a,
+.payments summary {
+  cursor: pointer;
+  text-decoration: none;
+  color: var(--portal-accent);
+  font-weight: var(--portal-weight-label);
+}
+
+.row a:hover,
+.payments summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.row .attention {
+  color: var(--portal-warning);
+}
+
+.request,
+.payments,
+.actions {
+  margin-top: 9px;
+}
+
+.actions {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.request,
+.payments a {
+  display: block;
+  font-size: var(--portal-font-label);
+}
+
+.payments .line {
+  padding: 8px 12px;
+  background: var(--portal-surface-soft);
+  color: var(--portal-text-secondary);
+}
+
+.payments[open] summary {
+  margin-bottom: 8px;
+}
+
+.payments .line + .line {
+  border-top: 1px solid var(--portal-border);
+}
+
+@media (max-width: 1180px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .summary > div {
+    padding: 12px;
+  }
+
+  .summary dd {
+    font-size: 16px;
+  }
+}

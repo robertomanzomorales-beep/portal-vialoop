@@ -6,8 +6,9 @@ import { balanceFields, chargeBalances } from "@/app/cobros/balance";
 import { closedRequests } from "@/app/clientes/client-view";
 import { getPendingRenewalIds, operationalRenewalSelect, operationalRenewalWhere } from "@/lib/operational-renewals";
 import { serviceDay, subscriptionTermEnded } from "@/lib/subscription-renewals";
-import { failedMailActions, pendingMailActions, sentMailActions } from "@/lib/mail-history";
+import { failedMailActions, mailRecordLink, pendingMailActions, sentMailActions } from "@/lib/mail-history";
 import { maskMailCredentials } from "@/lib/mail-archive";
+import { getQuotationBalances } from "@/lib/quotation-balances";
 import { parseScheduledTaskMetadata } from "@/lib/scheduled-task";
 import { parseExpenseMetadata } from "@/lib/expense";
 import { prisma } from "@/lib/prisma";
@@ -100,6 +101,10 @@ type MailHeader = {
   action: string;
   subject: string;
   recipient: string;
+  retryOf: string | null;
+  paymentId: string | null;
+  saleId: string | null;
+  salePeriod: string | null;
 };
 
 function recentMail(since: Date) {
@@ -114,48 +119,79 @@ function recentMail(since: Date) {
     SELECT log.id, log."clientId", log."supportRequestId", log."entityId", log."createdAt", log.action,
            COALESCE(NULLIF(c."tradeName", ''), c."businessName") AS "clientName",
            COALESCE(NULLIF(log.metadata->>'subject', ''), log.description, 'Correo de cliente') AS subject,
-           COALESCE(log.metadata->>'recipient', log.metadata->>'recipientEmail', '') AS recipient
+           COALESCE(log.metadata->>'recipient', log.metadata->>'recipientEmail', '') AS recipient,
+           log.metadata->>'retryOf' AS "retryOf", p.id AS "paymentId",
+           s.id AS "saleId", to_char(s."saleDate", 'YYYY-MM') AS "salePeriod"
     FROM "ActivityLog" log
     LEFT JOIN "Client" c ON c.id = log."clientId"
+    LEFT JOIN "SupportRequest" r ON r.id = log."supportRequestId"
+    LEFT JOIN "Sale" s ON s.id = log.metadata->>'saleId' AND s."clientId" = log."clientId"
+    LEFT JOIN "Payment" p ON p.id = log.metadata->>'paymentId' AND p."clientId" = log."clientId"
     WHERE log."createdAt" >= ${since}
       AND log.action IN (${Prisma.join(actions)})
       AND (c.status = 'ACTIVE' OR log."clientId" IS NULL)
+      AND (log.action NOT LIKE 'SUPPORT_REPLY_%' OR (
+        r.id IS NOT NULL AND r."clientId" IS NOT DISTINCT FROM log."clientId"
+        AND (r.status::text NOT IN (${Prisma.join(closedRequests)}) OR r."updatedAt" < log."createdAt")
+      ))
+      AND (log.action NOT LIKE 'SALE_%' OR log.metadata->>'saleId' IS NULL OR s.status = 'ACTIVE')
+      AND (log.action NOT LIKE 'PAYMENT_%' OR log.metadata->>'paymentId' IS NULL OR p.status = 'PAID')
       AND (log.action NOT LIKE 'QUOTATION_EMAIL_%' OR EXISTS (
         SELECT 1 FROM "ActivityLog" q WHERE q.id = log."entityId" AND q."entityType" = 'Quotation'
+          AND q."clientId" IS NOT DISTINCT FROM log."clientId"
       ))
     ORDER BY log."createdAt" DESC, log.id DESC
   `;
 }
 
+function mailAlertHref(log: MailHeader, failed: boolean) {
+  // Only a definite rejection should lead directly to the sending controls.
+  if (failed && log.action !== "RENEWAL_CONFIRMATION_FAILED") {
+    const record = mailRecordLink(log);
+    if (record) return record.href;
+  }
+  const params = new URLSearchParams({ estado: failed ? "fallidos" : "pendientes" });
+  if (log.clientId) params.set("cliente", log.clientId);
+  // Position the attempt at the top even beyond the first page of history.
+  params.set("antes", `${log.createdAt.getTime() + 1}~${log.id}`);
+  return `/hosting/correos?${params}#correo-${log.id}`;
+}
+
 function getMailAlerts(logs: MailHeader[], pendingIds: Set<string>, chargeIds: Set<string>) {
   const items: PortalAlert[] = [];
   const requests = new Set<string>();
+  const answered = new Map<string, Date>();
   const charges = new Set<string>();
   const handled = new Set<string>();
+  // Keep every link of the retry chain, including attempts still in progress.
+  const retried = new Map(logs
+    .filter(log => log.action.startsWith("HOSTING_EMAIL_") && log.retryOf)
+    .map(log => [log.retryOf, log.clientId]));
   for (const log of logs) {
     const { subject, entityId } = log;
     const reminder = /^(?:AUTOMATIC_|MANUAL_)?RENEWAL_EMAIL_/.test(log.action);
     const charge = log.action.startsWith("MANUAL_SALE_CHARGE_");
     if (reminder && (!entityId || !pendingIds.has(entityId))) continue;
     if (charge && (!entityId || !chargeIds.has(entityId))) continue;
+    if (log.action === "HOSTING_EMAIL_FAILED" && retried.get(log.id) === log.clientId) continue;
 
     // A corrected recipient on the same document supersedes the failed
     // attempt. Separate free-form messages still belong to their addressee.
     const scope = reminder ? "reminder" : log.action.replace(/_[A-Z]+$/, "");
-    const topic = log.action.startsWith("HOSTING_EMAIL_") || !entityId
+    const documentId = log.supportRequestId ?? entityId;
+    const topic = log.action.startsWith("HOSTING_EMAIL_") || !documentId
       ? [subject, log.recipient.trim().toLowerCase()]
-      : entityId;
+      : documentId;
     const key = JSON.stringify([log.clientId, scope, topic]);
     if (handled.has(key)) continue;
     handled.add(key);
-    if (sentMailActions.includes(log.action)) continue;
+    if (sentMailActions.includes(log.action)) {
+      if (log.supportRequestId) answered.set(log.supportRequestId, log.createdAt);
+      continue;
+    }
     const failed = failedMailActions.includes(log.action);
     const queued = log.action.endsWith("_QUEUED");
     if (!failed && Date.now() - log.createdAt.getTime() < 60_000) continue;
-    const params = new URLSearchParams({ estado: failed ? "fallidos" : "pendientes" });
-    if (log.clientId) params.set("cliente", log.clientId);
-    // Position the selected attempt at the top even beyond the first page of history.
-    params.set("antes", `${log.createdAt.getTime() + 1}~${log.id}`);
     if (log.supportRequestId) requests.add(log.supportRequestId);
     if (charge && entityId) charges.add(entityId);
     const dateKey = serviceDay(log.createdAt);
@@ -166,10 +202,10 @@ function getMailAlerts(logs: MailHeader[], pendingIds: Set<string>, chargeIds: S
       detail: maskMailCredentials(subject),
       dateKey,
       dateLabel: formatDate(dateKey),
-      href: `/hosting/correos?${params}#correo-${log.id}`,
+      href: mailAlertHref(log, failed),
     });
   }
-  return { items, requests, charges };
+  return { items, requests, answered, charges };
 }
 
 export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
@@ -232,6 +268,8 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
       orderBy: { dueDate: "asc" },
       select: {
         id: true,
+        clientId: true,
+        reference: true,
         description: true,
         amount: true,
         dueDate: true,
@@ -287,7 +325,7 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
         status: "ACTIVE", client: { status: "ACTIVE" },
         manualCharges: { some: {
           status: { in: ["PENDING", "SENT", "ERROR"] }, payment: null,
-          OR: [{ dueDate: { lte: limitDate } }, { updatedAt: { gte: recent } }],
+          OR: [{ dueDate: { lte: limitDate } }, { updatedAt: { gte: recent } }, { status: "ERROR" }],
         } },
       },
       select: {
@@ -296,13 +334,18 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
         manualCharges: {
           ...balanceFields.manualCharges,
           where: { payment: null, flowOrders: { none: { status: "PAID" } } },
-          select: { ...balanceFields.manualCharges.select, number: true, dueDate: true, concept: true, emailStatus: true },
+          select: {
+            ...balanceFields.manualCharges.select, number: true, dueDate: true, concept: true,
+            emailStatus: true, lastAttemptAt: true, updatedAt: true,
+          },
         },
       },
     }),
   ]);
 
-  const pendingIds = await getPendingRenewalIds(renewals);
+  const [pendingIds, quotationBalances] = await Promise.all([
+    getPendingRenewalIds(renewals), getQuotationBalances(prisma, payments),
+  ]);
   const chargeIds = new Set(sales.flatMap(sale => [...chargeBalances(sale).openIds]));
   const mail = getMailAlerts(logs, pendingIds, chargeIds);
   const requestAlerts: PortalAlert[] = requests.flatMap((request) => {
@@ -310,8 +353,11 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
     const lastReply = request.comments[0];
     const deadlineKey = request.estimatedDelivery && serviceDay(request.estimatedDelivery);
     const due = deadlineKey && deadlineKey <= nextWeek ? deadlineKey : null;
-    const awaitingReply = lastReply?.authorType === "CLIENT";
-    if (!due && !awaitingReply && (request.status !== "RECEIVED" || lastReply)) return [];
+    const answered = mail.answered.get(request.id);
+    const alreadyReplied = answered && answered >= (lastReply?.createdAt ?? request.createdAt);
+    const awaitingReply = lastReply?.authorType === "CLIENT" && !alreadyReplied;
+    const newRequest = request.status === "RECEIVED" && !lastReply && !alreadyReplied;
+    if (!due && !awaitingReply && !newRequest) return [];
     const dateKey = due || serviceDay(lastReply?.createdAt || request.createdAt);
     const timing = due ? deadline(dateKey, today) : null;
     return [{
@@ -322,7 +368,7 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
       title: request.client?.tradeName || request.client?.businessName || request.requesterName || "Soporte",
       detail: `Solicitud #${request.number} · ${maskMailCredentials(request.subject)}`,
       dateKey, dateLabel: formatDate(dateKey),
-      href: `/solicitudes/${request.id}`,
+      href: `/solicitudes/${request.id}${awaitingReply || newRequest ? "#respuesta" : ""}`,
     }];
   });
 
@@ -402,6 +448,8 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
 
   const paymentAlerts: PortalAlert[] = payments.flatMap((payment) => {
     if (!payment.dueDate) return [];
+    const balance = quotationBalances.get(payment.id);
+    if (balance && balance.available <= 0) return [];
     const dateKey = serviceDay(payment.dueDate);
     const plan = payment.subscription;
     if (plan && (subscriptionTermEnded(plan.endsAt, today) || subscriptionTermEnded(plan.endsAt, dateKey) ||
@@ -415,23 +463,27 @@ export const getPortalAlerts = cache(async (): Promise<PortalAlertSummary> => {
       tone: timing.tone,
       label: timing.label,
       title: `${clientName} · ${payment.description}`,
-      detail: `Cobro pendiente · ${formatCurrency(payment.amount)}`,
+      detail: `Cobro pendiente · ${formatCurrency(balance?.available ?? payment.amount)}`,
       dateLabel: formatDate(dateKey),
-      href: `/pagos?filtro=todos#pago-${payment.id}`,
+      href: balance
+        ? `/ventas?periodo=${balance.period}#venta-${balance.saleId}`
+        : `/pagos?cobro=${payment.id}#pago-${payment.id}`,
       dateKey,
     }];
   });
 
   const chargeAlerts: PortalAlert[] = sales.flatMap((sale) => {
     return sale.manualCharges.flatMap((charge) => {
-      if (!charge.dueDate || charge.dueDate > limitDate || !chargeIds.has(charge.id) || mail.charges.has(charge.id)) return [];
-      const dateKey = charge.dueDate.toISOString().slice(0, 10);
-      const timing = deadline(dateKey, today);
+      if (!chargeIds.has(charge.id) || mail.charges.has(charge.id)) return [];
       const failed = charge.emailStatus === "FAILED" || charge.status === "ERROR";
+      const dateKey = failed
+        ? serviceDay(charge.lastAttemptAt ?? charge.updatedAt)
+        : charge.dueDate?.toISOString().slice(0, 10);
+      if (!dateKey || (!failed && dateKey > limit)) return [];
+      const timing = failed ? { tone: "critical" as const, label: "Revisar cobro" } : deadline(dateKey, today);
       return [{
         id: `charge-${charge.id}`, kind: "payment" as const,
-        tone: failed ? "critical" as const : timing.tone,
-        label: failed ? "Revisar cobro" : timing.label,
+        ...timing,
         title: `${sale.client.tradeName || sale.client.businessName} · Cobro #${charge.number}`,
         detail: `${charge.concept} · ${formatCurrency(charge.amount)}`,
         dateKey, dateLabel: formatDate(dateKey),

@@ -1,7 +1,6 @@
 "use client";
 
-import { useActionState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useActionState } from "react";
 import type { MonthlyFinancialSummary } from "@/lib/monthly-financials";
 import {
   closeFinancialMonth,
@@ -25,7 +24,9 @@ export default function MonthCloseControl({
   monthLabel,
   summary,
   closed,
-  needsReview,
+  differences,
+  eventId,
+  fingerprint,
   closedAt,
   closedBy,
   canManage,
@@ -34,25 +35,19 @@ export default function MonthCloseControl({
   monthLabel: string;
   summary: MonthlyFinancialSummary;
   closed: boolean;
-  needsReview: boolean;
+  differences: { label: string; before: string; after: string }[];
+  eventId: string;
+  fingerprint: string;
   closedAt: string;
   closedBy: string;
   canManage: boolean;
 }) {
-  const router = useRouter();
-  const [closeState, closeAction, closePending] = useActionState(
-    closeFinancialMonth,
+  const needsReview = differences.length > 0;
+  const reopening = closed && !needsReview;
+  const [feedback, action, pending] = useActionState(
+    reopening ? reopenFinancialMonth : closeFinancialMonth,
     initialState,
   );
-  const [reopenState, reopenAction, reopenPending] = useActionState(
-    reopenFinancialMonth,
-    initialState,
-  );
-  const feedback = closeState.message ? closeState : reopenState;
-
-  useEffect(() => {
-    if (closeState.ok || reopenState.ok) router.refresh();
-  }, [closeState.ok, reopenState.ok, router]);
 
   return (
     <section className={styles.closePanel}>
@@ -61,8 +56,7 @@ export default function MonthCloseControl({
           <span className={styles.eyebrow}>Control de fin de mes</span>
           <h2>Cierre financiero · {monthLabel}</h2>
           <p>
-            Consolida ventas, caja, gastos pagados e IVA sin mezclar venta
-            devengada con dinero efectivamente recibido.
+            Las ventas corresponden al mes de registro. Cada abono suma a caja en la fecha de pago.
           </p>
         </div>
         <span
@@ -97,17 +91,28 @@ export default function MonthCloseControl({
         </div>
       </div>
 
+      {needsReview && (
+        <table className={styles.closeChanges}>
+          <thead>
+            <tr><th>Indicador</th><th>Al cerrar</th><th>Actual</th></tr>
+          </thead>
+          <tbody>
+            {differences.map(({ label, before, after }) => (
+              <tr key={label}><th scope="row">{label}</th><td>{before}</td><td>{after}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       <div className={styles.closeFooter}>
         <div>
           {needsReview ? (
             <p>
-              Hubo movimientos después del cierre de {closedAt}. Revisa los
-              valores y registra un cierre actualizado.
+              Las cifras difieren del cierre del {closedAt}. Revisa los cambios antes de actualizarlo.
             </p>
           ) : closed ? (
             <p>
               Cierre registrado {closedAt}{closedBy ? ` por ${closedBy}` : ""}.
-              La fotografía del mes quedó guardada en el historial.
+              Los abonos de meses posteriores se reflejan en el estado actual de cada venta.
             </p>
           ) : (
             <p>
@@ -116,31 +121,32 @@ export default function MonthCloseControl({
             </p>
           )}
           {feedback.message ? (
-            <span className={feedback.ok ? styles.closeFeedbackOk : styles.closeFeedbackError}>
+            <span role="status" className={feedback.ok ? styles.closeFeedbackOk : styles.closeFeedbackError}>
               {feedback.message}
             </span>
           ) : null}
         </div>
 
         {canManage ? (
-          closed && !needsReview ? (
-            <form action={reopenAction}>
+          reopening ? (
+            <form action={action}>
               <input name="period" type="hidden" value={period} />
+              <input name="eventId" type="hidden" value={eventId} />
               <button
                 className={styles.secondaryButton}
-                disabled={reopenPending}
+                disabled={pending}
                 type="submit"
               >
-                {reopenPending ? "Reabriendo..." : "Reabrir mes"}
+                {pending ? "Reabriendo…" : "Reabrir mes"}
               </button>
             </form>
           ) : (
             <form
-              action={closeAction}
+              action={action}
               onSubmit={(event) => {
                 if (
                   !window.confirm(
-                    `¿Confirmas el cierre financiero de ${monthLabel}? Se guardará una fotografía de los valores actuales.`,
+                    `¿Confirmas el cierre financiero de ${monthLabel} con las cifras actuales?`,
                   )
                 ) {
                   event.preventDefault();
@@ -148,8 +154,10 @@ export default function MonthCloseControl({
               }}
             >
               <input name="period" type="hidden" value={period} />
-              <button className={styles.primaryButton} disabled={closePending} type="submit">
-                {closePending ? "Cerrando..." : needsReview ? "Actualizar cierre" : "Cerrar mes"}
+              <input name="eventId" type="hidden" value={eventId} />
+              <input name="fingerprint" type="hidden" value={fingerprint} />
+              <button className={styles.primaryButton} disabled={pending} type="submit">
+                {pending ? "Cerrando…" : needsReview ? "Actualizar cierre" : "Cerrar mes"}
               </button>
             </form>
           )

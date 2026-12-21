@@ -1,6 +1,7 @@
 "use client";
 
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
+import { recipientAddress } from "@/lib/recipient-address";
 import { useRouter } from "next/navigation";
 import {
   buildHostingEmail,
@@ -51,17 +52,31 @@ export default function HostingEmailComposer({
   clients,
   initialClient,
   draft,
+  recoveryRequested,
 }: {
   clients: ClientOption[];
   initialClient?: ClientOption;
-  draft?: { recipient: string; template: HostingEmailTemplate; subject: string; message: string } | null;
+  recoveryRequested?: boolean;
+  draft?: { id: string; recipient: string; template: HostingEmailTemplate; subject: string; message: string } | null;
 }) {
   const [clientId, setClientId] = useState(initialClient?.id ?? "");
   const [recipient, setRecipient] = useState(draft?.recipient ?? initialClient?.email ?? "");
   const [template, setTemplate] = useState<HostingEmailTemplate>(draft?.template ?? "libre");
   const [subject, setSubject] = useState(draft?.subject ?? "");
   const [message, setMessage] = useState(draft?.message ?? "");
-  const [feedback, setFeedback] = useState<ClientSendResult | null>(null);
+  const [feedback, setFeedback] = useState<ClientSendResult | null>(() =>
+    recoveryRequested && !draft ? {
+      status: "failed", superseded: true,
+      message: "Este borrador ya se reintentó o dejó de estar disponible. Consulta el historial de envíos.",
+    } : null,
+  );
+  const retryOf = useRef(draft?.id);
+  const pending = feedback?.status === "pending";
+  const blocked = pending || feedback?.superseded;
+  const matchedClients = !clientId && recipient.trim()
+    ? clients.filter((client) => client.email.trim().toLowerCase() === recipient.trim().toLowerCase())
+    : [];
+  const matchingClient = matchedClients.length === 1 ? matchedClients[0] : undefined;
   const [sending, startSending] = useTransition();
   const router = useRouter();
   const polling = useRef<AbortController | null>(null);
@@ -83,6 +98,7 @@ export default function HostingEmailComposer({
 
     const next = hostingEmailTemplates[value];
     const contact = clients.find((client) => client.id === clientId)?.contactName.trim();
+    retryOf.current = undefined;
     setTemplate(value);
     setSubject(next.subject);
     setMessage(next.body ? `${contact ? `Hola, ${contact}:` : "Hola:"}\n\n${next.body}` : "");
@@ -90,16 +106,50 @@ export default function HostingEmailComposer({
 
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (hasUnfilledFields || sending || feedback?.status === "pending") return;
+    if (hasUnfilledFields || sending || blocked) return;
     dialog.current?.showModal();
   }
 
-  function send() {
-    if (!form.current || sending) return;
-    const data = new FormData(form.current);
-    sendId.current ??= window.crypto.randomUUID();
+  function resetMessage() {
+    sendId.current = null;
+    retryOf.current = undefined;
+    setSubject("");
+    setMessage("");
+    setTemplate("libre");
+    if (recoveryRequested) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("recuperar");
+      window.history.replaceState(null, "", url);
+    }
+  }
+
+  function applyResult(result: ClientSendResult) {
+    setFeedback(result);
+    if (result.status === "sent") {
+      resetMessage();
+    } else if (result.status === "failed") {
+      sendId.current = null;
+      if (result.failedId) retryOf.current = result.failedId;
+    }
+  }
+
+  function checkStatus() {
     const id = sendId.current;
+    if (!id || sending) return;
+    startSending(async () => {
+      const result = await resolveHostingRetry(id).catch(() => null);
+      applyResult(result ?? uncertain);
+      router.refresh();
+    });
+  }
+
+  function send() {
+    if (!form.current || sending || polling.current || blocked) return;
+    const data = new FormData(form.current);
+    const id = window.crypto.randomUUID();
+    sendId.current = id;
     data.set("sendId", id);
+    if (retryOf.current) data.set("retryOf", retryOf.current);
     const controller = new AbortController();
     polling.current = controller;
 
@@ -114,23 +164,11 @@ export default function HostingEmailComposer({
           if (controller.signal.aborted) return;
           router.refresh();
         }
-        setFeedback(result);
-        if (result.status === "sent") {
-          if (draft) {
-            const url = new URL(window.location.href);
-            url.searchParams.delete("recuperar");
-            window.history.replaceState(null, "", url);
-          }
-          sendId.current = null;
-          setSubject("");
-          setMessage("");
-          setTemplate("libre");
-        } else if (result.status === "failed") {
-          sendId.current = null;
-        }
+        applyResult(result);
       } catch {
         setFeedback(uncertain);
       } finally {
+        polling.current = null;
         dialog.current?.close();
       }
     });
@@ -138,14 +176,9 @@ export default function HostingEmailComposer({
 
   return (
     <>
-      <div aria-live="polite">
-        {feedback ? (
-          <p className={styles.feedback} data-status={feedback.status}>{feedback.message}</p>
-        ) : null}
-      </div>
       <div className={styles.workspace}>
         <form className={styles.composer} onSubmit={review} ref={form} onChange={() => {
-          if (!sending && feedback) {
+          if (!sending && !blocked && feedback) {
             sendId.current = null;
             setFeedback(null);
           }
@@ -157,7 +190,7 @@ export default function HostingEmailComposer({
             </div>
           </div>
 
-          <fieldset className={styles.fields} disabled={sending}>
+          <fieldset className={styles.fields} disabled={sending || blocked}>
             <div className={styles.pairedFields}>
               <label>
                 <span>Cliente {!initialClient && <small>Opcional</small>}</span>
@@ -169,6 +202,11 @@ export default function HostingEmailComposer({
                 ) : (
                   <select name="clientId" value={clientId} onChange={(event) => {
                     const id = event.target.value;
+                    if (clientId && (message.trim() || subject.trim())) {
+                      if (!window.confirm("¿Cambiar de cliente y limpiar el mensaje actual?")) return;
+                      resetMessage();
+                    }
+                    retryOf.current = undefined;
                     setClientId(id);
                     setRecipient(clients.find((client) => client.id === id)?.email ?? "");
                   }}>
@@ -179,9 +217,16 @@ export default function HostingEmailComposer({
               </label>
               <label>
                 <span>Para</span>
-                <input autoComplete="off" maxLength={254} name="recipient" onChange={(event) => setRecipient(event.target.value)} placeholder="nombre@empresa.cl" required type="email" value={recipient} />
+                <input autoComplete="off" maxLength={254} name="recipient" onChange={(event) => setRecipient(recipientAddress(event.target.value))} placeholder="nombre@empresa.cl" required type="email" value={recipient} />
               </label>
             </div>
+            {matchingClient && (
+              <button className={styles.matchClient} type="button" onClick={() => {
+                retryOf.current = undefined;
+                setClientId(matchingClient.id);
+                setFeedback(null);
+              }}>Vincular a la ficha de {matchingClient.name}</button>
+            )}
             <label>
               <span>Plantilla</span>
               <select name="template" onChange={(event) => changeTemplate(event.target.value)} value={template}>
@@ -204,9 +249,29 @@ export default function HostingEmailComposer({
           </fieldset>
 
           <div className={styles.formFooter}>
-            <button className={styles.primaryButton} disabled={hasUnfilledFields || sending || feedback?.status === "pending"} type="submit">
-              {sending ? "Enviando…" : feedback?.status === "pending" ? "Envío por confirmar" : "Revisar envío"}
-            </button>
+            <div role="status" aria-atomic="true">
+              {feedback && <p className={styles.feedback} data-status={feedback.status}>{feedback.message}</p>}
+            </div>
+            {blocked ? (
+              <>
+                <a className={styles.textLink} href="#historial">Ver historial</a>
+                <button className={styles.secondaryButton} type="button" disabled={sending} onClick={() => {
+                  resetMessage();
+                  setRecipient(initialClient?.email ?? "");
+                  setClientId(initialClient?.id ?? "");
+                  setFeedback(null);
+                }}>Nuevo correo</button>
+                {pending && (
+                  <button className={styles.primaryButton} type="button" disabled={sending} onClick={checkStatus}>
+                    {sending ? "Comprobando…" : "Comprobar envío"}
+                  </button>
+                )}
+              </>
+            ) : (
+              <button className={styles.primaryButton} disabled={hasUnfilledFields || sending} type="submit">
+                {sending ? "Enviando…" : "Revisar envío"}
+              </button>
+            )}
           </div>
         </form>
 
@@ -229,6 +294,7 @@ export default function HostingEmailComposer({
           <dl>
             <div><dt>De</dt><dd>{HOSTING_EMAIL_ADDRESS}</dd></div>
             <div><dt>Para</dt><dd>{recipient.trim()}</dd></div>
+            <div><dt>Ficha</dt><dd>{clients.find((client) => client.id === clientId)?.name || "Sin vincular"}</dd></div>
             <div><dt>Asunto</dt><dd>{subject.trim()}</dd></div>
           </dl>
           <div className={styles.dialogActions}>

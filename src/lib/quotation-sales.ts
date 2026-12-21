@@ -1,5 +1,6 @@
 import "server-only";
 
+import { grossFromNet } from "@/lib/monthly-financials";
 import { Prisma } from "@/generated/prisma/client";
 import {
   parseQuotationMetadata,
@@ -112,6 +113,9 @@ export async function ensureQuotationSale(
       saleDate: saleDate(quotation),
       netAmount: quotation.netAmount,
       service: serviceName(quotation),
+      OR: [{ notes: null }, { notes: { not: { contains: "[quotation:" } } }],
+      payments: { none: { reference: { startsWith: "payment:" } } },
+      manualCharges: { none: {} },
     },
     orderBy: { createdAt: "desc" },
     take: 2,
@@ -144,6 +148,114 @@ export async function ensureQuotationSale(
   });
 }
 
+// Called after the caller locks the Sale row. The quotation, its open
+// Payment and the sale ledger must change in the same transaction.
+export async function saleQuotation(tx: Prisma.TransactionClient, saleId: string) {
+  const links = await tx.$queryRaw<{ id: string; metadata: Prisma.JsonValue; action: string }[]>`
+    SELECT q.id, q.metadata, q.action
+    FROM "Sale" s JOIN "ActivityLog" q ON q."entityType" = 'Quotation'
+      AND q.metadata->>'clientId' = s."clientId"
+      AND (q.metadata->>'saleId' = s.id OR
+           (COALESCE(q.metadata->>'saleId', '') = '' AND strpos(s.notes, '[quotation:' || q.id || ']') > 0))
+    WHERE s.id = ${saleId}
+    FOR UPDATE OF q
+  `;
+  if (!links.length) return null;
+  const [log] = links;
+  const quotation = parseQuotationMetadata(log.metadata);
+  if (links.length > 1 || !quotation || log.action === "QUOTATION_ACCEPTING") {
+    throw new Error("Revisa el vínculo de la venta en Cotizaciones antes de continuar.");
+  }
+  const chargeWhere = {
+    clientId: quotation.clientId,
+    status: { in: ["PENDING", "OVERDUE"] },
+    AND: [
+      { OR: [{ reference: `quotation:${log.id}` }, ...(quotation.flowPaymentId ? [{ id: quotation.flowPaymentId }] : [])] },
+      { OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }] },
+    ],
+  } satisfies Prisma.PaymentWhereInput;
+  return { id: log.id, quotation, chargeWhere };
+}
+
+export async function preventOverlappingFlow(tx: Prisma.TransactionClient, saleId: string) {
+  const link = await saleQuotation(tx, saleId);
+  if (!link) return;
+  const issued = await tx.payment.findFirst({
+    where: { ...link.chargeWhere, flowOrders: { some: { status: { in: ["PENDING", "PAID"] } } } },
+    select: { id: true },
+  });
+  if (issued) {
+    throw new Error("La cotización ya tiene una orden Flow. Revisa ese enlace en Pagos y hosting antes de emitir otro cobro.");
+  }
+}
+
+export async function updateQuotationFromSale(tx: Prisma.TransactionClient, saleId: string) {
+  const link = await saleQuotation(tx, saleId);
+  if (!link) return;
+  const { quotation, chargeWhere } = link;
+  const sale = await tx.sale.findUniqueOrThrow({
+    where: { id: saleId },
+    select: {
+      number: true, netAmount: true,
+      payments: { orderBy: { paidAt: "desc" }, select: { amount: true, paidAt: true, method: true, reference: true } },
+    },
+  });
+  const total = grossFromNet(Number(sale.netAmount));
+  if (quotation.totalAmount !== total) {
+    throw new Error("El total de la cotización difiere de su venta. Revisa ambos importes antes de registrar el pago.");
+  }
+  const pending = await tx.payment.findMany({
+    where: chargeWhere,
+    orderBy: { createdAt: "desc" },
+    select: { id: true, updatedAt: true, flowOrders: { where: { status: "PAID" }, select: { id: true } } },
+  });
+  if (pending.some(row => row.flowOrders.length)) {
+    throw new Error("Flow ya confirmó este cobro. Revisa el pago en Pagos y hosting.");
+  }
+  const charge = pending.find(row => row.id === quotation.flowPaymentId) ?? pending[0];
+  const outstanding = Math.max(0, total - sale.payments.reduce((sum, row) => sum + Number(row.amount), 0));
+  const paid = outstanding === 0;
+  const last = sale.payments[0];
+  if (!last) return;
+  const paidAt = new Date(last.paidAt.toISOString().slice(0, 10) + "T12:00:00Z");
+
+  if (charge) {
+    // Old forms allowed an individual installment to be marked paid in Pagos.
+    // Count that linked receipt once; preserve its original banking reference.
+    const previouslySettled = sale.payments.reduce((sum, row) =>
+      sum + (row.reference?.startsWith("payment:") ? Number(row.amount) : 0), 0);
+    const updated = await tx.payment.updateMany({
+      where: { ...chargeWhere, id: charge.id, updatedAt: charge.updatedAt },
+      data: paid ? {
+        amount: total - previouslySettled, status: "PAID", paidAt,
+        method: sale.payments.every(row => row.method === last.method) ? last.method : "OTHER",
+      } : { amount: outstanding },
+    });
+    if (!updated.count) throw new Error("El cobro cambió mientras se registraba el abono. Revisa el saldo en Ventas.");
+    await tx.payment.updateMany({
+      where: { ...chargeWhere, id: { not: charge.id } },
+      data: { status: "CANCELLED" },
+    });
+    await tx.flowOrder.updateMany({
+      where: { paymentId: { in: pending.map(row => row.id) }, status: "PENDING" },
+      data: { status: "CANCELLED" },
+    });
+  }
+  await tx.activityLog.update({
+    where: { id: link.id },
+    data: {
+      action: paid ? "QUOTATION_PAID" : "QUOTATION_PARTIALLY_PAID",
+      description: paid ? `${quotation.number} pagada en la venta N.º ${sale.number}.` :
+        `${quotation.number} con abono en la venta N.º ${sale.number}.`,
+      metadata: json({
+        ...quotation, saleId, flowPaymentId: charge?.id ?? quotation.flowPaymentId, flowPaymentUrl: undefined,
+        paymentStatus: paid ? "PAID" : "PENDING", commercialStatus: paid ? "PAID" : "ACCEPTED",
+        paidAt: paid ? paidAt.toISOString() : undefined,
+      } satisfies QuotationMetadata),
+    },
+  });
+}
+
 export async function synchronizeQuotationPaymentToSale(
   transaction: Prisma.TransactionClient,
   input: QuotationPaymentInput,
@@ -167,6 +279,7 @@ export async function synchronizeQuotationPaymentToSale(
     quotationLog.id,
     quotation,
   );
+  await transaction.$queryRaw`SELECT id FROM "Sale" WHERE id = ${sale.id} FOR UPDATE`;
   const paymentReference = `payment:${input.paymentId}`;
   const existingSalePayment = await transaction.salePayment.findFirst({
     where: {
@@ -175,6 +288,19 @@ export async function synchronizeQuotationPaymentToSale(
     },
   });
 
+  const previous = await transaction.salePayment.aggregate({
+    where: { saleId: sale.id },
+    _sum: { amount: true },
+  });
+  const posted = Number(previous._sum.amount ?? 0);
+  if (!existingSalePayment && posted >= quotation.totalAmount) {
+    // A transfer registered through Ventas already closed the quotation.
+    return { synchronized: true as const, saleId: sale.id, saleNumber: sale.number, fullyPaid: true, totalPaid: posted };
+  }
+  const totalPaid = posted - Number(existingSalePayment?.amount ?? 0) + input.amount;
+  if (totalPaid > quotation.totalAmount) {
+    throw new Error("El pago excede el saldo de la cotización. Revisa sus abonos en Ventas.");
+  }
   if (existingSalePayment) {
     await transaction.salePayment.update({
       where: { id: existingSalePayment.id },
@@ -197,11 +323,6 @@ export async function synchronizeQuotationPaymentToSale(
     });
   }
 
-  const paid = await transaction.salePayment.aggregate({
-    where: { saleId: sale.id },
-    _sum: { amount: true },
-  });
-  const totalPaid = Number(paid._sum.amount ?? 0);
   const fullyPaid = totalPaid >= quotation.totalAmount;
   const paidAt = input.paidAt.toISOString();
 

@@ -13,6 +13,7 @@ import {
   HOSTING_EMAIL_SUBJECT_LIMIT,
   isHostingEmailTemplate,
 } from "@/lib/hosting-email";
+import { recipientAddress } from "@/lib/recipient-address";
 import { prisma } from "@/lib/prisma";
 
 export async function checkPortalMail() {
@@ -40,12 +41,13 @@ export async function sendHostingEmail(data: FormData): Promise<ClientSendResult
   const user = await requireUser();
   const id = field(data, "sendId");
   const clientId = field(data, "clientId");
-  const recipient = field(data, "recipient");
+  const retryOf = field(data, "retryOf");
+  const recipient = recipientAddress(field(data, "recipient"));
   const subject = field(data, "subject");
   const message = field(data, "message");
   const template = field(data, "template");
 
-  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id) || !isHostingEmailTemplate(template)) {
+  if (retryOf.length > 256 || retryOf === id || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id) || !isHostingEmailTemplate(template)) {
     return failed("No pudimos preparar el envío. Vuelve a intentarlo.");
   }
 
@@ -71,7 +73,7 @@ export async function sendHostingEmail(data: FormData): Promise<ClientSendResult
     userId: user.id,
     clientId: clientId || null,
     entityType: "HostingEmail",
-    metadata: { template, messageLength: String(message.length) },
+    metadata: { template, messageLength: String(message.length), ...(retryOf ? { retryOf } : {}) },
     mail: {
       ...buildHostingEmail({ subject, message }),
       to: recipient,
