@@ -1,6 +1,7 @@
 "use server";
 
-import { requireUser } from "@/lib/auth";
+import { requireAdmin, requireUser } from "@/lib/auth";
+import { checkMailAccounts } from "@/lib/mail-check";
 import { hostingSendStatus } from "@/lib/mail-history";
 import { expireHostingRetries, sendClientMail, type ClientSendResult } from "@/lib/client-mail";
 import {
@@ -13,6 +14,11 @@ import {
   isHostingEmailTemplate,
 } from "@/lib/hosting-email";
 import { prisma } from "@/lib/prisma";
+
+export async function checkPortalMail() {
+  await requireAdmin();
+  return checkMailAccounts();
+}
 
 function field(data: FormData, name: string) {
   const value = data.get(name);

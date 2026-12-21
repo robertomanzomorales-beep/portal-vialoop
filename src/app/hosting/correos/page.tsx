@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth";
 import { recoverHostingDraft } from "@/lib/mail-history";
 import { prisma } from "@/lib/prisma";
 import ClientMailHistory from "./ClientMailHistory";
+import MailConnectionCheck from "./MailConnectionCheck";
 import HostingEmailComposer from "./HostingEmailComposer";
 import styles from "./correos.module.css";
 
@@ -16,7 +17,7 @@ export default async function HostingEmailsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireUser();
+  const user = await requireUser();
   const { cliente, recuperar, estado, antes } = await searchParams;
   const clientId = typeof cliente === "string" && cliente ? cliente : undefined;
   const filter = estado === "fallidos" || estado === "pendientes" ? estado : undefined;
@@ -52,7 +53,10 @@ export default async function HostingEmailsPage({
           </Link>
           <h1>Correos de hosting</h1>
         </div>
-        <a className={styles.textLink} href="#historial">Ver historial</a>
+        <div className={styles.headerActions}>
+          {user.role === "ADMIN" && <MailConnectionCheck />}
+          <a className={styles.textLink} href="#historial">Ver historial</a>
+        </div>
       </header>
       {draftId && !draft && (
         <p className={styles.feedback} data-status="failed" role="alert">
