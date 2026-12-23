@@ -6,6 +6,8 @@ import { protectMailText } from "@/lib/mail-archive";
 import { isCurrentCycle, operationalRenewalSelect } from "@/lib/operational-renewals";
 import { hasPendingReminder } from "@/lib/renewal-mailer";
 import { serviceDay } from "@/lib/subscription-renewals";
+import { pendingPlanCharge } from "@/lib/subscription-charge";
+import { recipientAddress } from "@/lib/recipient-address";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
@@ -14,9 +16,12 @@ import { sendEmail } from "@/lib/mail";
 import {
   confirmRenewalPayment,
   ExistingPeriodPayment,
+  ReviewRenewalFlow,
+  ReviewPlanCharge,
   ReviewSalePayment,
   InvalidRenewalPayment,
   lockRenewal,
+  nextRenewalDate,
   salePaymentForRenewalWhere,
 } from "@/lib/renewal-lifecycle";
 import { sendQueuedConfirmation, validConfirmationRecipient } from "@/lib/renewal-confirmation-email";
@@ -136,21 +141,17 @@ function getReminderLabel(
 function getReturnPath(
   formData: FormData,
   result: string,
+  confirmationId?: string | null,
 ) {
   const value = formData.get("returnTo");
-  const fallback = "/renovaciones";
-  const requested =
-    typeof value === "string" &&
-    value.startsWith("/") &&
-    !value.startsWith("//")
-      ? value
-      : fallback;
-  const [path, hash] = requested.split("#", 2);
-  const separator = path.includes("?") ? "&" : "?";
-
-  return `${path}${separator}resultado=${encodeURIComponent(result)}${
-    hash ? `#${hash}` : ""
-  }`;
+  const path = typeof value === "string" && /^\/(?:renovaciones|clientes\/[\w-]+)(?:[?#]|$)/.test(value)
+    ? value
+    : "/renovaciones";
+  const url = new URL(path, "https://portal.local");
+  url.searchParams.set("resultado", result);
+  url.searchParams.delete("confirmacion");
+  if (confirmationId) url.searchParams.set("confirmacion", confirmationId);
+  return url.pathname + url.search + url.hash;
 }
 
 function getRenewalServiceLabel(type: string) {
@@ -190,7 +191,11 @@ export async function generatePaymentFromRenewal(renewalId: string) {
         OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
       },
     });
-    const payment = existing ?? await tx.payment.create({
+    const previous = existing ?? pendingPlanCharge(renewal);
+    if (previous) {
+      return { status: "existente" as const, payment: { id: previous.id, clientId: renewal.clientId } };
+    }
+    const payment = await tx.payment.create({
       data: {
         clientId: renewal.clientId,
         subscriptionId: renewal.subscriptionId,
@@ -202,25 +207,56 @@ export async function generatePaymentFromRenewal(renewalId: string) {
         notes: `Cobro generado desde la renovación ${renewal.id}.`,
       },
     });
-    return { status: existing ? "existente" : "creado", payment };
+    return { status: "creado" as const, payment };
   });
   if (!result.payment) redirect(`/renovaciones?resultado=${result.status}`);
   revalidatePath("/");
   revalidatePath("/renovaciones");
   revalidatePath("/pagos");
   revalidatePath(`/clientes/${result.payment.clientId}`);
-  redirect(`/pagos?resultado=${result.status}#pago-${result.payment.id}`);
+  redirect(`/pagos?resultado=${result.status}&cobro=${result.payment.id}#pago-${result.payment.id}`);
 }
 
-export async function findRenewalSalePayments(
-  source: { renewalId: string } | { paymentId: string },
-  enteredAmount: number,
-) {
+type PaymentSource = { renewalId: string } | { paymentId: string };
+
+async function paymentPreview(source: PaymentSource) {
+  const cycleSelect = { ...operationalRenewalSelect, amount: true, updatedAt: true } as const;
+  if ("renewalId" in source) {
+    return prisma.renewal.findUnique({ where: { id: source.renewalId }, select: cycleSelect });
+  }
+  const payment = await prisma.payment.findUnique({
+    where: { id: source.paymentId },
+    select: {
+      clientId: true, amount: true, status: true, reference: true, subscriptionId: true,
+      updatedAt: true, dueDate: true, client: { select: { status: true } },
+    },
+  });
+  if (!payment || payment.status === "CANCELLED") return null;
+  if (payment.reference?.startsWith("renewal:")) {
+    return prisma.renewal.findFirst({
+      where: { id: payment.reference.slice("renewal:".length), clientId: payment.clientId },
+      select: cycleSelect,
+    });
+  }
+  // Preview a legacy installment before creating its renewal at settlement.
+  if (payment.reference || !payment.subscriptionId || !payment.dueDate) return payment;
+  const plan = await prisma.subscription.findUnique({
+    where: { id: payment.subscriptionId, clientId: payment.clientId },
+    select: {
+      clientId: true, projectId: true, status: true, billingCycle: true,
+      startsAt: true, endsAt: true, renewsAt: true, project: operationalRenewalSelect.project,
+    },
+  });
+  if (!plan?.renewsAt || serviceDay(plan.renewsAt) !== serviceDay(payment.dueDate)) return payment;
+  return {
+    ...payment, dueDate: payment.dueDate, subscription: plan, type: "SUBSCRIPTION" as const,
+    projectId: plan.projectId, project: plan.project,
+  };
+}
+
+export async function findRenewalSalePayments(source: PaymentSource, enteredAmount: number) {
   await requireUser();
-  const select = { clientId: true, amount: true, status: true };
-  const record = "renewalId" in source
-    ? await prisma.renewal.findUnique({ where: { id: source.renewalId }, select })
-    : await prisma.payment.findUnique({ where: { id: source.paymentId }, select });
+  const record = await paymentPreview(source);
   if (!record || record.status === "CANCELLED") throw new InvalidRenewalPayment();
   const amount = Number(record.amount) || enteredAmount;
   if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 9_999_999_999 || amount !== enteredAmount) {
@@ -230,7 +266,7 @@ export async function findRenewalSalePayments(
     where: salePaymentForRenewalWhere(record.clientId, amount),
     select: {
       id: true, updatedAt: true, paidAt: true, method: true,
-      sale: { select: { number: true, service: true, saleDate: true } },
+      sale: { select: { id: true, number: true, service: true, saleDate: true } },
     },
     orderBy: [{ paidAt: "desc" }, { createdAt: "desc" }, { id: "asc" }],
   });
@@ -239,11 +275,24 @@ export async function findRenewalSalePayments(
     BANK_TRANSFER: "Transferencia", FLOW: "Flow", CREDIT_CARD: "Crédito",
     DEBIT_CARD: "Débito", CASH: "Efectivo", OTHER: "Otro",
   };
-  return payments.map(({ id, updatedAt, paidAt, method, sale }) => ({
+  const matches = payments.map(({ id, updatedAt, paidAt, method, sale }) => ({
     id, version: updatedAt.toISOString(), date: paidAt.toISOString().slice(0, 10),
-    label: `Venta #${sale.number} · ${format.format(paidAt)} · ${sale.service}`,
-    detail: `${methods[method]} del ${format.format(paidAt)}. Venta del ${format.format(sale.saleDate)}.`,
+    label: `Venta #${sale.number} · ${format.format(paidAt)} · ${methods[method]} · ${sale.service}`,
+    detail: `${sale.service} · ${methods[method]} del ${format.format(paidAt)}`,
+    href: `/ventas?periodo=${sale.saleDate.toISOString().slice(0, 7)}#venta-${sale.id}`,
   }));
+  if (!("subscription" in record) || !record.dueDate) return { matches, cycle: null };
+  const next = record.status === "PAID" || record.status === "RENEWED"
+    ? null
+    : await nextRenewalDate(prisma, record);
+  return {
+    matches,
+    cycle: {
+      version: record.updatedAt.toISOString(),
+      dueDate: formatDate(record.dueDate),
+      nextDueDate: next ? formatDate(next) : null,
+    },
+  };
 }
 
 export async function markRenewalAsNotified(
@@ -375,99 +424,83 @@ const paymentMethods = [
   "OTHER",
 ] as const;
 
-function getPaymentDate(
-  formData: FormData,
-) {
+function getPaymentDate(formData: FormData) {
   const value = formData.get("paidAt");
-
-  if (
-    typeof value !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(value)
-  ) {
-    throw new Error(
-      "La fecha de pago ingresada no es válida.",
-    );
-  }
-
-  const paidAt = new Date(
-    `${value}T12:00:00.000Z`,
-  );
-
-  if (Number.isNaN(paidAt.getTime())) {
-    throw new Error(
-      "La fecha de pago ingresada no es válida.",
-    );
-  }
-
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const paidAt = new Date(`${value}T12:00:00.000Z`);
+  if (Number.isNaN(paidAt.getTime()) || serviceDay(paidAt) !== value) return null;
   return paidAt;
 }
 
-function getPaymentMethod(
-  formData: FormData,
-) {
-  const value = formData.get(
-    "paymentMethod",
-  );
-
-  return paymentMethods.includes(
-    value as (typeof paymentMethods)[number],
-  )
-    ? (value as (typeof paymentMethods)[number])
-    : "BANK_TRANSFER";
-}
+type PaymentError = { error: string; reviewSale?: boolean; paymentHref?: string };
 
 export async function confirmRenewalAsPaid(
   renewalId: string,
   formData: FormData,
-) {
+): Promise<PaymentError> {
   const user = await requireUser();
   const paidAt = getPaymentDate(formData);
-  if (serviceDay(paidAt) > serviceDay(new Date())) redirect(getReturnPath(formData, "pago-invalido"));
-  const createNextRenewal =
-    formData.get(
-      "createNextRenewal",
-    ) === "on";
+  if (!paidAt || serviceDay(paidAt) > serviceDay(new Date())) {
+    return { error: "Ingresa una fecha de pago válida hasta hoy." };
+  }
+  const amount = Number(formData.get("amount"));
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > 9_999_999_999) {
+    return { error: "Ingresa el total pagado con IVA en pesos, sin decimales." };
+  }
+  const salePaymentId = String(formData.get("salePaymentId") ?? "");
+  const salePaymentVersion = String(formData.get("salePaymentVersion") ?? "");
+  if (salePaymentId && !salePaymentVersion) {
+    return { error: "Vuelve a seleccionar el abono en Ventas.", reviewSale: true };
+  }
+  const paymentMethod = paymentMethods.find(method => method === formData.get("paymentMethod"));
+  if (!salePaymentId && !paymentMethod) return { error: "Selecciona el medio de pago." };
   const recordOnly = formData.get("recordOnly") === "on";
   const sendConfirmation = !recordOnly && formData.get("sendConfirmation") === "on";
-  const recipient = sendConfirmation
-    ? getRequiredString(formData, "confirmationRecipient", "El destinatario")
-    : "";
-  const confirmationSubject = sendConfirmation
-    ? getRequiredString(formData, "confirmationSubject", "El asunto")
-    : "";
-  const confirmationMessage = sendConfirmation
-    ? getRequiredString(formData, "confirmationMessage", "El mensaje")
-    : "";
-
-  if (sendConfirmation && !validConfirmationRecipient(recipient)) {
-    throw new Error("El correo de confirmación no es válido.");
-  }
-  if (confirmationSubject.length > 180 || /[\r\n]/.test(confirmationSubject) || confirmationMessage.length > 3000) {
-    throw new Error("El asunto o el mensaje de confirmación es demasiado extenso.");
+  let confirmation;
+  if (sendConfirmation) {
+    const recipient = recipientAddress(String(formData.get("confirmationRecipient") ?? ""));
+    const subject = String(formData.get("confirmationSubject") ?? "").trim();
+    const message = String(formData.get("confirmationMessage") ?? "").trim();
+    if (!validConfirmationRecipient(recipient)) return { error: "Revisa el correo del destinatario." };
+    if (!subject || subject.length > 180 || /[\r\n]/.test(subject)) {
+      return { error: "Escribe un asunto de hasta 180 caracteres en una línea." };
+    }
+    if (!message || message.length > 3000) return { error: "Escribe un mensaje de hasta 3.000 caracteres." };
+    confirmation = { recipient, subject, message };
   }
 
-  const outcome = await confirmRenewalPayment({
-    renewalId,
-    paidAt,
-    paymentMethod: getPaymentMethod(formData),
-    recordOnly,
-    createNextRenewal,
-    userId: user.id,
-    amount: Number(formData.get("amount")),
-    salePaymentId: String(formData.get("salePaymentId") ?? ""),
-    salePaymentVersion: String(formData.get("salePaymentVersion") ?? ""),
-    separatePayment: formData.get("separatePayment") === "yes",
-    confirmation: sendConfirmation
-      ? { recipient, subject: confirmationSubject, message: confirmationMessage }
-      : undefined,
-  }).catch(error => {
-    if (error instanceof ExistingPeriodPayment) redirect(getReturnPath(formData, "pago-existente"));
-    if (error instanceof ReviewSalePayment) redirect(getReturnPath(formData, "revisar-abono"));
+  let outcome;
+  try {
+    outcome = await confirmRenewalPayment({
+      renewalId,
+      renewalVersion: String(formData.get("renewalVersion") ?? ""),
+      paidAt,
+      paymentMethod: paymentMethod ?? "BANK_TRANSFER", // Linked payments use the method recorded in Ventas.
+      recordOnly,
+      createNextRenewal: !recordOnly && formData.get("createNextRenewal") === "on",
+      userId: user.id,
+      amount,
+      salePaymentId,
+      salePaymentVersion,
+      separatePayment: formData.get("separatePayment") === "yes",
+      confirmation,
+    });
+  } catch (error) {
+    if (error instanceof ReviewRenewalFlow) {
+      return { error: "Hay un cobro de Flow por verificar. Comprueba su estado antes de registrar otro pago.", paymentHref: error.href };
+    }
+    if (error instanceof ReviewPlanCharge) {
+      return { error: "Ya existe un cobro para esta cuota. Registra el pago en ese cobro.", paymentHref: error.href };
+    }
+    if (error instanceof ExistingPeriodPayment) return { error: "Este período ya tiene un pago. Consulta la ficha del cliente." };
+    if (error instanceof ReviewSalePayment) {
+      return { error: "Los abonos en Ventas cambiaron. Revisa la selección antes de continuar.", reviewSale: true };
+    }
     if (error instanceof InvalidRenewalPayment) {
-      redirect(getReturnPath(formData, "pago-invalido"));
+      return { error: "La renovación o el cobro cambió. Actualiza la ficha antes de registrar el pago.", reviewSale: true };
     }
     throw error;
-  });
+  }
 
   const status = outcome.confirmationId
     ? await sendQueuedConfirmation(outcome.confirmationId)
@@ -486,5 +519,5 @@ export async function confirmRenewalAsPaid(
   if (status === "failed") result += "-correo-error";
   if (status === "queued") result = "pago-encolado";
   if (status === "unknown") result = "pago-por-verificar";
-  redirect(getReturnPath(formData, result));
+  redirect(getReturnPath(formData, result, outcome.confirmationId));
 }

@@ -1,16 +1,15 @@
 "use client";
 
-import {
-  useEffect,
-  useState,
-} from "react";
-import { useFormStatus } from "react-dom";
+import { useRef, useState, useTransition, type FormEvent } from "react";
+import { unstable_rethrow } from "next/navigation";
+import { recipientAddress } from "@/lib/recipient-address";
 import { confirmRenewalAsPaid } from "./actions";
 import { useSaleMatch } from "./useSaleMatch";
 import styles from "./renovaciones.module.css";
 
 type Props = {
   renewalId: string;
+  renewalVersion: string;
   clientName: string;
   contactName: string;
   recipient: string;
@@ -22,188 +21,122 @@ type Props = {
   returnTo?: string;
 };
 
-function chileToday() {
-  return new Intl.DateTimeFormat(
-    "en-CA",
-    {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      timeZone: "America/Santiago",
-    },
-  ).format(new Date());
-}
-
-function SubmitButton({
-  canSubmit,
-  sendConfirmation,
-}: {
-  canSubmit: boolean;
-  sendConfirmation: boolean;
-}) {
-  const { pending } = useFormStatus();
-
-  return (
-    <button
-      className={styles.confirmSentButton}
-      disabled={pending || !canSubmit}
-      type="submit"
-    >
-      {pending
-        ? "Registrando pago…"
-        : sendConfirmation
-          ? "Registrar pago y enviar"
-          : "Registrar pago"}
-    </button>
-  );
-}
+const chileDate = new Intl.DateTimeFormat("en-CA", {
+  year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Santiago",
+});
 
 export default function RenewalCompletionForm({
-  renewalId,
-  clientName,
-  contactName,
-  recipient,
-  description,
-  domain,
-  amount,
-  amountCLP,
-  recordOnly = false,
-  returnTo = "",
+  renewalId, renewalVersion, clientName, contactName, recipient,
+  description, domain, amount, amountCLP, recordOnly = false, returnTo = "",
 }: Props) {
-  const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const submitting = useRef(false);
+  const [pending, startTransition] = useTransition();
+  const [openedVersion, setOpenedVersion] = useState<string | null>(null);
+  const [error, setError] = useState<Awaited<ReturnType<typeof confirmRenewalAsPaid>> | null>(null);
   const [sendConfirmation, setSendConfirmation] = useState(
-    !recordOnly && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient),
+    !recordOnly && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientAddress(recipient)),
   );
-  const [confirmationRecipient, setConfirmationRecipient] = useState(recipient);
-  const [enteredAmount, setEnteredAmount] = useState(0);
+  const [confirmationRecipient, setConfirmationRecipient] = useState(recipientAddress(recipient));
+  const [confirmationSubject, setConfirmationSubject] = useState(`Pago confirmado · ${domain}`.slice(0, 180));
+  const [message, setMessage] = useState(
+    contactName
+      ? `Recibimos tu pago. Gracias, ${contactName}, por continuar confiando en Vialoop.`
+      : "Recibimos tu pago. Gracias por continuar confiando en Vialoop.",
+  );
+  const [enteredAmount, setEnteredAmount] = useState("");
+  const [paymentDate, setPaymentDate] = useState<string>();
+  const [method, setMethod] = useState("BANK_TRANSFER");
+  const [scheduleNext, setScheduleNext] = useState(true);
   const needsAmount = !amountCLP || amountCLP <= 0;
-  const match = useSaleMatch({ renewalId, amount: needsAmount ? enteredAmount : amountCLP, enabled: open });
+  const match = useSaleMatch({
+    renewalId,
+    renewalVersion: openedVersion ?? renewalVersion,
+    amount: needsAmount ? Number(enteredAmount) : amountCLP,
+    enabled: openedVersion !== null,
+  });
 
   function openPayment() {
     match.reset();
-    setEnteredAmount(0);
-    setOpen(true);
+    setError(null);
+    setOpenedVersion(renewalVersion);
+    setPaymentDate(previous => previous ?? (recordOnly ? "" : chileDate.format(new Date())));
+    dialog.current?.showModal();
   }
 
-  const action = confirmRenewalAsPaid.bind(
-    null,
-    renewalId,
-  );
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    function handleKeyDown(
-      event: KeyboardEvent,
-    ) {
-      if (event.key === "Escape") {
-        setOpen(false);
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting.current || pending || match.blocked || !match.cycle) return;
+    const data = new FormData(event.currentTarget);
+    submitting.current = true;
+    setError(null);
+    startTransition(async () => {
+      try {
+        const result = await confirmRenewalAsPaid(renewalId, data);
+        if (result.reviewSale) match.reset();
+        setError(result);
+      } catch (error) {
+        unstable_rethrow(error);
+        setError({ error: "Se interrumpió la conexión. Comprueba el pago en la ficha antes de repetirlo." });
+      } finally {
+        submitting.current = false;
       }
-    }
+    });
+  }
 
-    document.addEventListener(
-      "keydown",
-      handleKeyDown,
-    );
-    document.body.style.overflow =
-      "hidden";
-
-    return () => {
-      document.removeEventListener(
-        "keydown",
-        handleKeyDown,
-      );
-      document.body.style.overflow = "";
-    };
-  }, [open]);
-
+  const submitLabel = match.linked ? "Vincular pago" : "Registrar pago";
+  const nextDueDate = match.cycle?.nextDueDate;
+  const titleId = `renewal-completion-${renewalId}`;
   return (
     <>
-      <button
-        className={styles.completeAction}
-        onClick={openPayment}
-        type="button"
-      >
+      <button className={styles.completeAction} onClick={openPayment} type="button">
         {recordOnly ? "Vincular pago" : "Registrar pago"}
       </button>
-
-      {open ? (
-        <div
-          className={styles.modalBackdrop}
-          onMouseDown={(event) => {
-            if (
-              event.target ===
-              event.currentTarget
-            ) {
-              setOpen(false);
-            }
-          }}
-          role="presentation"
-        >
-          <section
-            aria-labelledby={`renewal-completion-${renewalId}`}
-            aria-modal="true"
-            className={`${styles.modal} ${styles.completionModal}`}
-            role="dialog"
-          >
-            <header
-              className={styles.modalHeader}
-            >
-              <h2 id={`renewal-completion-${renewalId}`}>
-                {recordOnly ? "Pago de un ciclo cerrado" : "Confirmar renovación"}
-              </h2>
-
-              <button
-                aria-label="Cerrar"
-                className={styles.modalClose}
-                onClick={() => setOpen(false)}
-                type="button"
-              >
-                ×
-              </button>
+      <dialog
+        aria-labelledby={titleId}
+        className={styles.completionModal}
+        ref={dialog}
+        onCancel={event => { if (pending || submitting.current) event.preventDefault(); }}
+        onClose={() => setOpenedVersion(null)}
+      >
+        {openedVersion && (
+          <form onSubmit={submit} aria-busy={pending}>
+            <header className={styles.modalHeader}>
+              <h2 id={titleId}>{recordOnly ? "Pago de un ciclo cerrado" : "Confirmar renovación"}</h2>
+              <button className={styles.modalClose} aria-label="Cerrar" type="button"
+                disabled={pending} onClick={() => dialog.current?.close()}>×</button>
             </header>
 
-            <p className={styles.modalIntro}>
-              {recordOnly
-                ? "Selecciona el pago de Ventas o registra el que falta. El ciclo ya está cerrado y el cliente no recibirá otro correo."
-                : "El pago aparecerá en Ventas y en la ficha del cliente."}
-            </p>
-
-            <div className={styles.emailSummary}>
-              <div>
-                <span>Cliente</span>
-                <strong>{clientName}</strong>
+            <fieldset className={styles.completionBody} disabled={pending} onChange={() => setError(null)}>
+              <input name="renewalVersion" type="hidden" value={openedVersion} />
+              {returnTo && <input name="returnTo" type="hidden" value={returnTo} />}
+              <div className={styles.completionSummary}>
+                <div>
+                  <strong>{clientName}</strong>
+                  <span>{description}</span>
+                  {match.cycle && <span>Vencimiento del ciclo · {match.cycle.dueDate}</span>}
+                </div>
+                {!needsAmount && (
+                  <div>
+                    <span>Total con IVA</span>
+                    <strong>{amount}</strong>
+                    <input name="amount" type="hidden" value={amountCLP} />
+                  </div>
+                )}
               </div>
-              <div>
-                <span>Servicio</span>
-                <strong>{description}</strong>
-              </div>
-              <div>
-                <span>Monto registrado</span>
-                <strong>{amount}</strong>
-              </div>
-            </div>
-
-            <form
-              action={action}
-              className={styles.emailForm}
-            >
-              {returnTo ? (
-                <input name="returnTo" type="hidden" value={returnTo} />
-              ) : null}
-
-              {!needsAmount && <input name="amount" type="hidden" value={amountCLP} />}
+              {recordOnly && (
+                <p className={styles.paymentHint}>
+                  Solo se asociará el pago a este ciclo. Se mantendrán las fechas y se omitirá el correo.
+                </p>
+              )}
               {needsAmount && (
                 <label className={styles.field}>
                   <span>Total pagado con IVA (CLP)</span>
                   <input name="amount" type="number" min="1" max="9999999999" step="1" required
-                    onChange={event => {
+                    value={enteredAmount} onChange={event => {
                       match.reset();
-                      setEnteredAmount(event.target.valueAsNumber);
-                    }}
-                  />
+                      setEnteredAmount(event.target.value);
+                    }} />
                 </label>
               )}
               {match.control}
@@ -211,11 +144,12 @@ export default function RenewalCompletionForm({
                 <div className={styles.completionGrid}>
                   <label className={styles.field}>
                     <span>Fecha real del pago</span>
-                    <input defaultValue={recordOnly ? "" : chileToday()} max={chileToday()} name="paidAt" required type="date" />
+                    <input value={paymentDate} max={chileDate.format(new Date())} name="paidAt"
+                      required type="date" onChange={event => setPaymentDate(event.target.value)} />
                   </label>
                   <label className={styles.field}>
                     <span>Medio de pago</span>
-                    <select defaultValue="BANK_TRANSFER" name="paymentMethod">
+                    <select value={method} name="paymentMethod" onChange={event => setMethod(event.target.value)}>
                       <option value="BANK_TRANSFER">Transferencia bancaria</option>
                       <option value="FLOW">Flow</option>
                       <option value="DEBIT_CARD">Tarjeta de débito</option>
@@ -226,118 +160,80 @@ export default function RenewalCompletionForm({
                   </label>
                 </div>
               )}
-
-              {recordOnly ? (
-                <input type="hidden" name="recordOnly" value="on" />
-              ) : (
-                <>
-                  <label
-                    className={styles.completionOption}
-                  >
-                    <input
-                      defaultChecked
-                      name="createNextRenewal"
-                      type="checkbox"
-                    />
-                    <span>
-                      <strong>
-                        Crear el próximo vencimiento
-                      </strong>
-                      <small>
-                        Mantiene el calendario futuro según
-                        el ciclo mensual, semestral o anual
-                        del servicio.
-                      </small>
-                    </span>
-                  </label>
-
-                  <section className={styles.confirmationPanel}>
-                    <label className={styles.confirmationToggle}>
-                      <input
-                        checked={sendConfirmation}
-                        name="sendConfirmation"
-                        onChange={(event) => setSendConfirmation(event.target.checked)}
-                        type="checkbox"
-                      />
+              {recordOnly ? <input type="hidden" name="recordOnly" value="on" /> : (
+                <div className={styles.completionOptions}>
+                  {nextDueDate && (
+                    <label className={styles.completionOption}>
+                      <input checked={scheduleNext} name="createNextRenewal" type="checkbox"
+                        onChange={event => setScheduleNext(event.target.checked)} />
                       <span>
-                        <strong>Enviar confirmación de pago</strong>
-                        <small>
-                          El correo usa el formato Vialoop e informa pago, servicio y
-                          próximo vencimiento. Puedes editarlo antes de enviar.
-                        </small>
+                        <strong>Programar el próximo vencimiento</strong>
+                        <small>{scheduleNext
+                          ? `El servicio se renovará hasta el ${nextDueDate}.`
+                          : "Se cerrará este ciclo sin programar otro vencimiento."}</small>
                       </span>
                     </label>
+                  )}
+                  {match.cycle && !nextDueDate && (
+                    <p className={styles.paymentHint}>El servicio termina en este ciclo. Solo se registrará el pago.</p>
+                  )}
 
-                    {sendConfirmation ? (
-                      <div className={styles.confirmationFields}>
-                        <label className={styles.field}>
-                          <span>Destinatario</span>
-                          <input
-                            name="confirmationRecipient"
-                            onChange={(event) => setConfirmationRecipient(event.target.value)}
-                            required
-                            type="email"
-                            value={confirmationRecipient}
-                          />
-                        </label>
-
-                        <label className={styles.field}>
-                          <span>Asunto</span>
-                          <input
-                            defaultValue={`Pago confirmado · ${domain}`}
-                            maxLength={180}
-                            name="confirmationSubject"
-                            required
-                          />
-                        </label>
-
-                        <label className={`${styles.field} ${styles.confirmationMessage}`}>
-                          <span>Mensaje editable</span>
-                          <textarea
-                            defaultValue={
-                              contactName
-                                ? `Recibimos tu pago. Gracias, ${contactName}, por continuar confiando en Vialoop.`
-                                : "Recibimos tu pago. Gracias por continuar confiando en Vialoop."
-                            }
-                            maxLength={3000}
-                            name="confirmationMessage"
-                            required
-                            rows={4}
-                          />
-                        </label>
-                      </div>
-                    ) : null}
-                  </section>
-
-                  <div className={styles.manualNotice}>
-                    <strong>Resultado del registro</strong>
-                    <p>
-                      El pago queda registrado aunque falle el envío de la confirmación.
-                    </p>
-                  </div>
-                </>
+                  <label className={styles.completionOption}>
+                    <input checked={sendConfirmation} name="sendConfirmation" type="checkbox"
+                      onChange={event => setSendConfirmation(event.target.checked)} />
+                    <span>
+                      <strong>Enviar confirmación de pago</strong>
+                      <small>{sendConfirmation
+                        ? "El pago se guarda antes de enviar el correo desde Hosting Vialoop."
+                        : "El pago se registrará sin enviar correo al cliente."}</small>
+                    </span>
+                  </label>
+                  {sendConfirmation && (
+                    <div className={styles.confirmationFields}>
+                      <label className={styles.field}>
+                        <span>Destinatario</span>
+                        <input type="email" name="confirmationRecipient" required maxLength={254}
+                          autoComplete="off" value={confirmationRecipient}
+                          onChange={event => setConfirmationRecipient(recipientAddress(event.target.value))} />
+                      </label>
+                      <label className={styles.field}>
+                        <span>Asunto</span>
+                        <input maxLength={180} name="confirmationSubject" required
+                          value={confirmationSubject} onChange={event => setConfirmationSubject(event.target.value)} />
+                      </label>
+                      <label className={`${styles.field} ${styles.confirmationMessage}`}>
+                        <span>Mensaje</span>
+                        <textarea name="confirmationMessage" required rows={3} maxLength={3000}
+                          value={message} onChange={event => setMessage(event.target.value)} />
+                        <small className={styles.paymentHint}>
+                          El correo incluye el servicio, el monto y la fecha de pago{nextDueDate && scheduleNext
+                            ? `, con próximo vencimiento el ${nextDueDate}.` : "."}
+                        </small>
+                      </label>
+                    </div>
+                  )}
+                </div>
               )}
-
-              <footer className={styles.modalFooter}>
-                <button
-                  className={styles.cancelModalButton}
-                  onClick={() => setOpen(false)}
-                  type="button"
-                >
-                  Cancelar
-                </button>
-                <SubmitButton
-                  canSubmit={
-                    !match.blocked &&
-                    (!sendConfirmation || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(confirmationRecipient.trim()))
-                  }
-                  sendConfirmation={sendConfirmation}
-                />
-              </footer>
-            </form>
-          </section>
-        </div>
-      ) : null}
+            </fieldset>
+            <footer className={styles.completionFooter}>
+              {error && (
+                <p role="alert">
+                  {error.error}{" "}
+                  {error.paymentHref && (
+                    <a className={styles.textLink} href={error.paymentHref} target="_blank" rel="noopener noreferrer">Ver cobro en Pagos</a>
+                  )}
+                </p>
+              )}
+              <button className={styles.cancelModalButton} type="button" disabled={pending}
+                onClick={() => dialog.current?.close()}>Volver</button>
+              <button className={styles.confirmSentButton} type="submit"
+                disabled={pending || match.blocked || !match.cycle}>
+                {pending ? "Registrando pago…" : sendConfirmation ? `${submitLabel} y enviar` : submitLabel}
+              </button>
+            </footer>
+          </form>
+        )}
+      </dialog>
     </>
   );
 }

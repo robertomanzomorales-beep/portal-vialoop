@@ -1,6 +1,8 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, useTransition, type FormEvent } from "react";
+import { unstable_rethrow } from "next/navigation";
+import { recipientAddress } from "@/lib/recipient-address";
 import { useFormStatus } from "react-dom";
 import { cancelPayment, markPaymentAsPaid, verifyPaymentFlow } from "./actions";
 import { useSaleMatch } from "@/app/renovaciones/useSaleMatch";
@@ -12,7 +14,7 @@ type Props = {
   clientName: string;
   description: string;
   amount: number;
-  renewalId: string | null;
+  renewal: boolean;
   recipient: string | null;
   allowsPartial: boolean;
   matchService: boolean;
@@ -67,29 +69,45 @@ export function CancelPaymentForm({
 }
 
 export default function PaymentForm({
-  paymentId, version, clientName, description, amount, renewalId, recipient, allowsPartial, matchService, pendingFlow,
+  paymentId, version, clientName, description, amount, renewal, recipient, allowsPartial, matchService, pendingFlow,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const [simulation, setSimulation] = useState(false);
+  const [send, setSend] = useState(Boolean(recipient));
+  const [address, setAddress] = useState(recipient ?? "");
   const [received, setReceived] = useState(amount);
-  const [saving, setSaving] = useState(false);
+  const [saving, startSaving] = useTransition();
+  const submitting = useRef(false);
+  const [error, setError] = useState("");
+  const [scheduleNext, setScheduleNext] = useState(true);
   const match = useSaleMatch({
     paymentId, amount: received,
-    enabled: open && !simulation && (Boolean(renewalId) || matchService) && !allowsPartial,
+    enabled: open && !simulation && (renewal || matchService) && !allowsPartial,
   });
   const partial = allowsPartial && received > 0 && received < amount;
   const submitLabel = simulation ? "Simular pago" : match.linked ? "Vincular pago" : partial ? "Confirmar abono" : "Confirmar pago";
   const savingLabel = pendingFlow && !simulation ? "Verificando pago…" : "Registrando…";
 
-  async function register(data: FormData) {
-    setSaving(true);
-    try {
-      await markPaymentAsPaid(paymentId, data);
-    } finally {
-      setSaving(false);
-      dialog.current?.close();
-    }
+  function register(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting.current || saving || match.blocked) return;
+    const data = new FormData(event.currentTarget);
+    submitting.current = true;
+    setError("");
+    startSaving(async () => {
+      let interrupted = false;
+      try {
+        await markPaymentAsPaid(paymentId, data);
+      } catch (error) {
+        unstable_rethrow(error);
+        interrupted = true;
+        setError("Se interrumpió la conexión. Comprueba el estado del cobro antes de repetir el registro.");
+      } finally {
+        submitting.current = false;
+        if (!interrupted) dialog.current?.close();
+      }
+    });
   }
 
   return (
@@ -98,6 +116,10 @@ export default function PaymentForm({
         match.reset();
         setSimulation(false);
         setReceived(amount);
+        setSend(Boolean(recipient));
+        setError("");
+        setScheduleNext(true);
+        setAddress(recipientAddress(recipient ?? ""));
         setOpen(true);
         dialog.current?.showModal();
       }}>
@@ -112,18 +134,18 @@ export default function PaymentForm({
       >
         {open && <>
           <header className={styles.modalHeader}>
-            <div>
-              <span className={styles.modalEyebrow}>Registro financiero</span>
-              <h2>{simulation ? "Simular pago" : partial ? "Registrar abono" : "Confirmar pago"}</h2>
-            </div>
+            <h2>{simulation ? "Simular pago" : partial ? "Registrar abono" : "Confirmar pago"}</h2>
             <button type="button" aria-label="Cerrar" disabled={saving} className={styles.modalClose} onClick={() => dialog.current?.close()}>×</button>
           </header>
           <div className={styles.paymentSummary}>
-            <div><span>Cliente</span><strong>{clientName}</strong></div>
-            <div><span>Servicio</span><strong>{description}</strong></div>
+            <div>
+              <strong>{clientName}</strong>
+              <span>{description}</span>
+              {match.cycle && <span>Vencimiento del ciclo · {match.cycle.dueDate}</span>}
+            </div>
             <div><span>Por cobrar</span><strong>{currency.format(amount)}</strong></div>
           </div>
-          <form action={register} className={styles.paymentForm}>
+          <form onSubmit={register} aria-busy={saving} className={styles.paymentForm}>
             <input type="hidden" name="expectedBalance" value={amount} />
             <input type="hidden" name="expectedVersion" value={version} />
             {pendingFlow && !simulation && (
@@ -136,6 +158,11 @@ export default function PaymentForm({
               </label>
             )}
             {match.control}
+            {renewal && !simulation && !match.blocked && !match.cycle && (
+              <div className={styles.noticeMessage} role="alert">
+                El vencimiento del cobro y el del plan difieren. Revisa el período en la ficha del cliente.
+              </div>
+            )}
             {match.linked ? (
               <input type="hidden" name="paidAmount" value={received} />
             ) : (
@@ -187,24 +214,47 @@ export default function PaymentForm({
               </div>
             )}
             <div className={styles.paymentOptions}>
-              {renewalId && !simulation && <>
+              {renewal && !simulation && <>
+                {match.cycle?.nextDueDate ? (
+                  <label className={styles.checkboxField}>
+                    <input name="createNextRenewal" type="checkbox" checked={scheduleNext}
+                      onChange={event => setScheduleNext(event.target.checked)} />
+                    <span>
+                      <strong>Programar el próximo vencimiento</strong>
+                      <small>{scheduleNext ? `El servicio se renovará hasta el ${match.cycle.nextDueDate}.`
+                        : "Se cerrará este ciclo sin programar otro vencimiento."}</small>
+                    </span>
+                  </label>
+                ) : match.cycle && <small>Último ciclo del servicio. Se registrará solo el pago.</small>}
                 <label className={styles.checkboxField}>
-                  <input defaultChecked name="createNextRenewal" type="checkbox" />
-                  <span>
-                    <strong>Programar el próximo vencimiento</strong>
-                    <small>Se calcula desde el vencimiento actual según el ciclo contratado.</small>
-                  </span>
-                </label>
-                <label className={styles.checkboxField}>
-                  <input defaultChecked={Boolean(recipient)} disabled={!recipient} name="sendConfirmation" type="checkbox" />
+                  <input checked={send} onChange={event => setSend(event.target.checked)} name="sendConfirmation" type="checkbox" />
                   <span>
                     <strong>Enviar confirmación de pago</strong>
-                    <small>{recipient || "Completa el correo del cliente en su ficha."}</small>
+                    <small>{address || "Indica un destinatario para esta confirmación."}</small>
                   </span>
                 </label>
-                <a href={`/renovaciones?renovacion=${renewalId}#renewal-${renewalId}`}>
-                  Editar el correo desde Renovaciones
-                </a>
+                <details className={styles.confirmation} hidden={!send} open={!recipient && send}>
+                  <summary>Editar correo de confirmación</summary>
+                  <fieldset disabled={!send || saving}>
+                    <label className={styles.field}>
+                      <span>Destinatario</span>
+                      <input type="email" required maxLength={254} name="confirmationRecipient"
+                        value={address} onChange={event => setAddress(recipientAddress(event.target.value))} />
+                    </label>
+                    <label className={styles.field}>
+                      <span>Asunto</span>
+                      <input name="confirmationSubject" required maxLength={180} pattern=".*\S.*"
+                        defaultValue={`Pago confirmado · ${description}`.replace(/[\r\n]+/g, " ").slice(0, 180)} />
+                    </label>
+                    <label className={styles.field}>
+                      <span>Mensaje</span>
+                      <textarea rows={3} required name="confirmationMessage" maxLength={3000}
+                        onChange={event => event.target.setCustomValidity(event.target.value.trim() ? "" : "Escribe un mensaje.")}
+                        defaultValue="Recibimos tu pago. Gracias por confiar en Vialoop." />
+                    </label>
+                    <small>El portal agrega el saludo, el detalle del pago y el próximo vencimiento cuando corresponda.</small>
+                  </fieldset>
+                </details>
               </>}
               <label className={`${styles.checkboxField} ${styles.testOption}`}>
                 <input name="isTest" type="checkbox" checked={simulation} onChange={event => {
@@ -218,10 +268,11 @@ export default function PaymentForm({
                 </span>
               </label>
             </div>
+            {error && <div role="alert" className={styles.noticeMessage}>{error}</div>}
             <footer className={styles.modalFooter}>
               <button type="button" className={styles.cancelModalButton} disabled={saving} onClick={() => dialog.current?.close()}>Volver</button>
-              <button type="submit" className={styles.submitButton} disabled={saving || match.blocked}>
-                {saving ? savingLabel : submitLabel}
+              <button type="submit" className={styles.submitButton} disabled={saving || match.blocked || (renewal && !simulation && !match.cycle)}>
+                {saving ? savingLabel : renewal && send && !simulation ? `${submitLabel} y enviar` : submitLabel}
               </button>
             </footer>
           </form>

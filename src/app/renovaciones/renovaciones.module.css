@@ -505,28 +505,145 @@
   box-shadow: 0 0 0 3px var(--portal-focus);
 }
 
-.completionModal {
-  width: min(720px, 100%);
+body:has(.completionModal[open]) {
+  overflow: hidden;
 }
 
-.completionGrid {
+.completionModal {
+  --dialog-gutter: 22px;
+  width: min(650px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--portal-border);
+  border-radius: var(--portal-radius-xl);
+  background: var(--portal-surface);
+  color: var(--portal-text);
+  box-shadow: var(--portal-shadow-md);
+  font-size: var(--portal-font-body);
+  text-align: left;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.completionModal::backdrop {
+  background: var(--portal-overlay);
+}
+
+.completionModal form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 36px);
+}
+
+.completionModal .modalHeader {
+  align-items: center;
+  padding: 13px var(--dialog-gutter);
+  border-bottom: 1px solid var(--portal-border);
+}
+
+.completionModal .modalHeader h2 {
+  font-size: 18px;
+  margin: 0;
+}
+
+.completionModal .modalClose {
+  border-color: transparent;
+  width: 32px;
+  height: 32px;
+}
+
+.completionBody {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+  overflow-y: auto;
+  padding: 16px var(--dialog-gutter);
+  border: 0;
+  margin: 0;
+  overscroll-behavior: contain;
+}
+
+.completionSummary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.completionSummary strong,
+.completionSummary span {
+  display: block;
+}
+
+.completionSummary strong {
+  font-weight: var(--portal-weight-heading);
+  font-size: 15px;
+}
+
+.completionSummary div + div {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.completionSummary div + div strong {
+  font-size: 20px;
+  letter-spacing: -0.03em;
+}
+
+.completionSummary span,
+.paymentHint,
+.completionOption small {
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
+  line-height: 1.5;
+  margin: 0;
+}
+
+.completionGrid,
+.confirmationFields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: 14px;
+}
+
+.completionModal .field,
+.paymentMatch .field {
+  gap: 6px;
+}
+
+.completionModal .field > span,
+.paymentMatch .field > span {
+  font-weight: var(--portal-weight-label);
+}
+
+.completionModal .field :is(input, select, textarea),
+.paymentMatch .field select {
+  min-height: 38px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--portal-radius-sm);
+}
+
+.completionOptions {
+  display: grid;
+  gap: 14px;
+  padding-top: 15px;
+  border-top: 1px solid var(--portal-border);
 }
 
 .completionOption {
   display: flex;
   align-items: flex-start;
-  gap: 11px;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-md);
-  background: var(--portal-surface-soft);
-  padding: 14px 16px;
+  gap: 10px;
   cursor: pointer;
 }
 
 .completionOption input {
+  flex: none;
   width: 16px;
   height: 16px;
   margin: 2px 0 0;
@@ -535,70 +652,36 @@
 
 .completionOption span {
   display: grid;
-  gap: 4px;
+  gap: 2px;
 }
 
 .completionOption strong {
-  color: var(--portal-text);
-  font-size: 12px;
-}
-
-.completionOption small {
-  color: var(--portal-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.confirmationPanel {
-  overflow: hidden;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius-md);
-  background: var(--portal-surface-soft);
-}
-
-.confirmationToggle {
-  display: flex;
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 14px 16px;
-  cursor: pointer;
-}
-
-.confirmationToggle input {
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  accent-color: var(--portal-accent);
-}
-
-.confirmationToggle span {
-  display: grid;
-  gap: 4px;
-}
-
-.confirmationToggle strong {
-  color: var(--portal-text);
-  font-size: 12px;
-}
-
-.confirmationToggle small {
-  color: var(--portal-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.confirmationFields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  border-top: 1px solid var(--portal-border);
-  padding: 16px;
-  background: var(--portal-surface);
+  font-weight: var(--portal-weight-heading);
 }
 
 .confirmationMessage {
   grid-column: 1 / -1;
+}
+
+.completionFooter {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px var(--dialog-gutter);
+  border-top: 1px solid var(--portal-border);
+}
+
+.completionFooter p {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--portal-danger);
+}
+
+.completionFooter button {
+  padding-inline: 14px;
+  border-radius: var(--portal-radius-sm);
+  font-weight: var(--portal-weight-heading);
 }
 
 .copyButton,
@@ -645,27 +728,6 @@
 .confirmSentButton:disabled {
   cursor: not-allowed;
   opacity: 0.55;
-}
-
-.manualNotice {
-  border: 1px solid var(--portal-warning-border);
-  border-radius: var(--portal-radius-md);
-  background: var(--portal-warning-soft);
-  padding: 14px 16px;
-}
-
-.manualNotice strong {
-  display: block;
-  margin-bottom: 5px;
-  color: var(--portal-warning);
-  font-size: 12px;
-}
-
-.manualNotice p {
-  margin: 0;
-  color: var(--portal-warning);
-  font-size: 12px;
-  line-height: 1.55;
 }
 
 .historyPanel {
@@ -829,8 +891,6 @@
     padding: 16px;
   }
 
-  .confirmationFields,
-  .completionGrid,
   .historyItem {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
@@ -847,16 +907,51 @@
 
 .paymentMatch {
   min-width: 0;
-  padding: 14px;
-  background: var(--portal-background, var(--portal-surface));
-  border-left: 3px solid var(--portal-accent);
-  border-radius: 4px;
+  padding: 12px 14px;
+  background: var(--portal-surface-soft);
+  border-radius: var(--portal-radius-md);
 }
 
 .paymentMatch small {
   display: block;
   margin-top: 8px;
   color: var(--portal-text-secondary);
-  font-size: 13px;
+  font-size: var(--portal-font-label);
   line-height: 1.5;
+}
+
+@media (max-width: 600px) {
+  .completionModal {
+    --dialog-gutter: 14px;
+  }
+
+  .completionModal .modalHeader {
+    gap: 6px;
+    padding-block: 9px;
+  }
+
+  .completionGrid,
+  .confirmationFields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .completionBody {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .completionModal .field :is(input, select, textarea),
+  .paymentMatch .field select {
+    min-height: 42px;
+    font-size: 16px;
+  }
+
+  .completionFooter {
+    gap: 6px;
+  }
+
+  .completionFooter button {
+    flex: 1 1 auto;
+    padding-inline: 8px;
+  }
 }

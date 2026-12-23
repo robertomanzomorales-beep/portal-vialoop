@@ -1,6 +1,8 @@
+import { chargeForReview, unsettledOrderCount } from "@/lib/subscription-charge";
 import { planPeriodPayment } from "@/lib/plan-period";
 import { getReminderInfo } from "@/lib/renewal-reminder";
 import Link from "next/link";
+import ConfirmationLink from "./ConfirmationLink";
 import RenewalFilters from "./RenewalFilters";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -20,6 +22,7 @@ type RenewalsPageProps = {
     filtro?: string;
     buscar?: string;
     resultado?: string;
+    confirmacion?: string;
     renovacion?: string;
   }>;
 };
@@ -245,7 +248,7 @@ export default async function RenewalsPage({
         OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
       },
       select: {
-        id: true, reference: true, status: true, clientId: true,
+        id: true, reference: true, status: true, clientId: true, _count: unsettledOrderCount,
         flowOrders: { where: { status: "PAID" }, take: 1, select: { id: true } },
       },
       orderBy: { updatedAt: "desc" },
@@ -269,9 +272,10 @@ export default async function RenewalsPage({
     const payment = direct?.status === "PAID" || direct?.flowOrders.length ? direct : periodPayment ?? direct;
     const paid = payment?.status === "PAID" || Boolean(payment?.flowOrders.length);
     const operational = !paid && isCurrentCycle(row, todayChileKey);
+    const review = operational ? chargeForReview(row, direct) : null;
     const days = (Date.parse(serviceDay(row.dueDate)) - today) / 86_400_000;
     const notified = row.status === "NOTIFIED" || Boolean(row.notifiedAt) || row.notifications.length > 0;
-    return [{ ...row, payment, paid, operational, days, notified, coveredByPlan: Boolean(periodPayment && payment === periodPayment) }];
+    return [{ ...row, payment, paid, operational, days, notified, review, coveredByPlan: Boolean(periodPayment && payment === periodPayment) }];
   });
   type Row = (typeof renewals)[number];
   const matches: Record<RenewalFilter, (row: Row) => boolean> = {
@@ -347,13 +351,15 @@ export default async function RenewalsPage({
 
       {resolvedSearchParams.resultado === "pago-encolado" && (
         <div className={styles.noticeMessage}>
-          Pago registrado. El envío de la confirmación se reintentará automáticamente.
+          Pago registrado. El envío de la confirmación se reintentará automáticamente.{" "}
+          <ConfirmationLink id={resolvedSearchParams.confirmacion} />
         </div>
       )}
 
       {resolvedSearchParams.resultado === "pago-por-verificar" && (
         <div className={styles.noticeMessage}>
-          Pago registrado. El envío de la confirmación está pendiente de verificación.
+          Pago registrado. El envío de la confirmación está pendiente de verificación.{" "}
+          <ConfirmationLink id={resolvedSearchParams.confirmacion} />
         </div>
       )}
 
@@ -407,14 +413,16 @@ export default async function RenewalsPage({
       {(resolvedSearchParams.resultado === "renovada-confirmada" ||
         resolvedSearchParams.resultado === "pagada-confirmada") && (
         <div className={styles.successMessage}>
-          Pago registrado. El servidor aceptó la confirmación y quedó guardada en el historial.
+          Pago registrado. El servidor aceptó la confirmación y quedó guardada en el historial.{" "}
+          <ConfirmationLink id={resolvedSearchParams.confirmacion} />
         </div>
       )}
 
       {(resolvedSearchParams.resultado === "renovada-correo-error" ||
         resolvedSearchParams.resultado === "pagada-correo-error") && (
         <div className={styles.noticeMessage}>
-          Pago registrado. El envío de la confirmación falló y quedó registrado en el historial.
+          Pago registrado. El envío de la confirmación falló y quedó registrado en el historial.{" "}
+          <ConfirmationLink id={resolvedSearchParams.confirmacion} />
         </div>
       )}
 
@@ -582,9 +590,15 @@ export default async function RenewalsPage({
                     </td>
                     <td className={styles.actionsCell}>
                       <div className={styles.actions}>
-                        {(canComplete || missingPayment) && (
+                        {renewal.review ? (
+                          <Link className={styles.completeAction} prefetch={false}
+                            href={`/pagos?cobro=${renewal.review.id}#pago-${renewal.review.id}`}>
+                            {renewal.review.label}
+                          </Link>
+                        ) : (canComplete || missingPayment) && (
                           <RenewalCompletionForm
                             key={`pago-${renewal.updatedAt.toISOString()}`}
+                            renewalVersion={renewal.updatedAt.toISOString()}
                             {...commonFields}
                             recordOnly={missingPayment}
                             amountCLP={Number(renewal.amount)}
@@ -608,7 +622,7 @@ export default async function RenewalsPage({
                         )}
                       </div>
                       <div className={styles.tools}>
-                        {operational && Number(renewal.amount) > 0 && !payment ? (
+                        {renewal.review ? null : operational && Number(renewal.amount) > 0 && !payment ? (
                           <form action={generatePaymentFromRenewal.bind(null, renewal.id)}>
                             <button className={styles.textLink} type="submit">Generar cobro</button>
                           </form>

@@ -8,6 +8,7 @@ import {
 import { InvalidQuotationLink, lockQuotationPayment } from "@/lib/quotation-balances";
 import { synchronizeQuotationPaymentToSale } from "@/lib/quotation-sales";
 
+import { directPlanCharge, resolvePlanCycle } from "@/lib/subscription-charge";
 import { lockRenewal, settleRenewalInTransaction } from "@/lib/renewal-lifecycle";
 
 type LocalFlowOrderStatus =
@@ -474,6 +475,8 @@ export async function synchronizeFlowPayment(
           );
         }
 
+        const standalone = !quotation && directPlanCharge(payment);
+        const cycleId = standalone ? await resolvePlanCycle(transaction, payment) : renewalId;
         const paymentNotes =
           appendNote(
             payment.notes,
@@ -503,7 +506,7 @@ export async function synchronizeFlowPayment(
           },
           data: {
             status: "PAID",
-            reference: resolvedReference,
+            reference: cycleId ? `renewal:${cycleId}` : resolvedReference,
             amount:
               flowAmount,
             paidAt,
@@ -529,9 +532,9 @@ export async function synchronizeFlowPayment(
           if (!result.synchronized) throw new InvalidQuotationLink();
         }
 
-        const renewal = renewalId && !payment.notes?.includes("[PRUEBA]")
+        const renewal = cycleId && !payment.notes?.includes("[PRUEBA]")
           ? await settleRenewalInTransaction(transaction, {
-              renewalId,
+              renewalId: cycleId,
               source: "paid-payment",
               paymentId: payment.id,
               paymentClientId: payment.clientId,

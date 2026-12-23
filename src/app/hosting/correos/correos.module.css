@@ -506,6 +506,41 @@ button.textLink {
   margin: 5px 0 0;
 }
 
+.retryConfirmation {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  max-width: 680px;
+  border-top: 1px solid var(--portal-border);
+  margin-top: 20px;
+  padding: 16px 0 4px;
+}
+
+.retryConfirmation label {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 240px;
+  gap: 5px;
+  color: var(--portal-text);
+  font-size: 13px;
+  font-weight: var(--portal-weight-label);
+}
+
+.retryConfirmation input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 11px;
+  border: 1px solid var(--portal-border-strong);
+  border-radius: 7px;
+  color: var(--portal-text);
+  background: var(--portal-surface);
+  font: inherit;
+}
+
+.retryConfirmation small { font-size: 12px; line-height: 1.5; }
+
 .mailBody {
   max-width: 78ch;
   color: var(--portal-text);

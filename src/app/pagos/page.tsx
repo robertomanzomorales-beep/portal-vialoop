@@ -1,3 +1,4 @@
+import { directPlanCharge } from "@/lib/subscription-charge";
 import { recurringKind } from "@/lib/monthly-financials";
 import { collectionFields, reviewOpenCharges } from "@/lib/payment-review";
 import { getQuotationBalances } from "@/lib/quotation-balances";
@@ -5,6 +6,7 @@ import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { serviceDay } from "@/lib/subscription-renewals";
+import ConfirmationLink from "@/app/renovaciones/ConfirmationLink";
 import RecordSearch, { searchKey } from "./RecordSearch";
 import FlowPaymentButton from "./FlowPaymentButton";
 import PaymentEmailManager from "./PaymentEmailManager";
@@ -19,6 +21,7 @@ type PaymentsPageProps = {
     mes?: string;
     resultado?: string;
     correo?: string;
+    confirmacion?: string;
     cobro?: string;
     comprobante?: string;
   }>;
@@ -345,6 +348,11 @@ export default async function PaymentsPage({
         </div>
       </header>
 
+      {resolvedSearchParams.resultado === "correo-invalido" && (
+        <div role="alert" className={styles.noticeMessage}>
+          Revisa el destinatario, asunto y mensaje de la confirmación. El pago sigue pendiente.
+        </div>
+      )}
       {resolvedSearchParams.resultado === "revisar-abono" && (
         <div role="alert" className={styles.noticeMessage}>
           Los abonos de Ventas cambiaron. Abre Registrar pago para elegir el abono correcto o confirmar que es un ingreso distinto.
@@ -507,7 +515,8 @@ export default async function PaymentsPage({
           {resolvedSearchParams.correo === "sent" && "El servidor aceptó la confirmación de pago."}
           {resolvedSearchParams.correo === "queued" && "Pago registrado. El envío se reintentará automáticamente."}
           {resolvedSearchParams.correo === "unknown" && "Pago registrado. El envío está pendiente de verificación."}
-          {resolvedSearchParams.correo === "failed" && "Pago registrado. Falló el envío de la confirmación al cliente."}
+          {resolvedSearchParams.correo === "failed" && "Pago registrado. Falló el envío de la confirmación al cliente."}{" "}
+          {selected && <ConfirmationLink id={resolvedSearchParams.confirmacion} clientId={selected.clientId} />}
         </div>
       )}
 
@@ -1018,7 +1027,7 @@ export default async function PaymentsPage({
                                 allowsPartial={Boolean(payment.linked)}
                                 matchService={Boolean(recurringKind(payment))}
                                 pendingFlow={pendingFlow}
-                                renewalId={payment.reference?.startsWith("renewal:") ? payment.reference.slice("renewal:".length) : null}
+                                renewal={Boolean(!payment.linked && (payment.reference?.startsWith("renewal:") || directPlanCharge(payment)))}
                                 recipient={payment.client.email}
                                 amount={Number(
                                   payment.amount,

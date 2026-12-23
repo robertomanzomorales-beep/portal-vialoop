@@ -35,21 +35,12 @@ const renewalInclude = {
 
 type RenewalCandidate = Prisma.RenewalGetPayload<{ include: typeof renewalInclude }>;
 
-type AutomaticPayment = {
-  id: string;
-  clientId: string;
-  description: string;
-  amount: unknown;
-  status: string;
-  reference: string | null;
-  flowOrders: Array<{
-    id: string;
-    status: string;
-    paymentUrl: string | null;
-    flowOrder: number | null;
-    createdAt: Date;
-  }>;
-};
+const activeOrders = {
+  where: { status: { in: ["PENDING", "ERROR", "PAID"] } },
+  select: { status: true, amount: true, paymentUrl: true, flowOrder: true },
+} satisfies Prisma.FlowOrderFindManyArgs;
+
+type AutomaticPayment = Prisma.PaymentGetPayload<{ include: { flowOrders: typeof activeOrders } }>;
 
 type AutomaticRenewalResult = {
   mode: AutomaticEmailMode;
@@ -471,7 +462,7 @@ async function prepareReminder(
         reference,
         OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
       },
-      include: { flowOrders: { orderBy: { createdAt: "desc" } } },
+      select: { id: true, status: true, amount: true, flowOrders: activeOrders },
     });
     if (payments.some((row) => ["PAID", "REFUNDED"].includes(row.status) ||
         row.flowOrders.some((order) => order.status === "PAID"))) return null;
@@ -480,8 +471,8 @@ async function prepareReminder(
     if ((current.subscription || current.type === "HOSTING") && await possibleManualPayment(tx, current)) return null;
 
     const existing = open[0];
-    if (existing && Number(existing.amount) !== Number(current.amount) &&
-        existing.flowOrders.some((order) => order.status === "PENDING")) return null;
+    if (existing?.flowOrders.length && (Number(existing.amount) !== Number(current.amount) ||
+        !existingCheckout(existing.flowOrders, Number(current.amount)))) return null;
     const data = {
       subscriptionId: current.subscriptionId,
       description: current.description,
@@ -492,11 +483,11 @@ async function prepareReminder(
     const payment = existing
       ? await tx.payment.update({
           where: { id: existing.id, status: { in: ["PENDING", "OVERDUE"] } },
-          data, include: { flowOrders: { orderBy: { createdAt: "desc" } } },
+          data, include: { flowOrders: activeOrders },
         })
       : await tx.payment.create({
           data: { ...data, clientId: current.clientId, reference, notes: "Cobro automático por renovación." },
-          include: { flowOrders: true },
+          include: { flowOrders: activeOrders },
         });
 
     const attempt = {
@@ -525,7 +516,12 @@ type ReminderMessage = {
   protectedText: string;
 };
 
-async function readyToSend(renewal: RenewalCandidate, attemptId: string, message: ReminderMessage) {
+async function readyToSend(
+  renewal: RenewalCandidate,
+  attemptId: string,
+  message: ReminderMessage,
+  paymentUrl: string | null,
+) {
   return prisma.$transaction(async (tx) => {
     await lockRenewal(tx, renewal.id);
     const current = await tx.renewal.findUnique({ where: { id: renewal.id }, include: renewalInclude });
@@ -541,7 +537,12 @@ async function readyToSend(renewal: RenewalCandidate, attemptId: string, message
       where: {
         id: message.paymentId, clientId: current.clientId, reference: `renewal:${current.id}`,
         amount: current.amount ?? 0, status: { in: ["PENDING", "OVERDUE"] },
-        flowOrders: { none: { status: "PAID" } },
+        flowOrders: paymentUrl
+          ? {
+              none: { status: { in: ["PAID", "ERROR"] } },
+              some: { status: "PENDING", paymentUrl, amount: current.amount ?? 0 },
+            }
+          : { none: { status: { in: ["PAID", "ERROR", "PENDING"] } } },
       },
       select: { id: true },
     });
@@ -554,79 +555,18 @@ async function readyToSend(renewal: RenewalCandidate, attemptId: string, message
   });
 }
 
-async function ensureFlowOrderForPayment(
-  payment:
-    AutomaticPayment,
-  renewal:
-    RenewalCandidate,
-) {
-  if (
-    payment.status ===
-    "PAID"
-  ) {
-    return {
-      state:
-        "paid" as const,
-
-      paymentUrl:
-        null,
-
-      flowOrder:
-        null,
-    };
+// A conflicting or incomplete checkout needs review in Pagos. Creating a
+// second link would leave both orders payable for the same renewal.
+function existingCheckout(orders: AutomaticPayment["flowOrders"], amount: number) {
+  const [order] = orders;
+  if (orders.length !== 1 || order.status !== "PENDING" || !order.paymentUrl || Number(order.amount) !== amount) {
+    return null;
   }
+  return { paymentUrl: order.paymentUrl, flowOrder: order.flowOrder };
+}
 
-  const paidOrder =
-    payment.flowOrders.find(
-      ({
-        status,
-      }) =>
-        status === "PAID",
-    );
-
-  if (paidOrder) {
-    return {
-      state:
-        "paid" as const,
-
-      paymentUrl:
-        null,
-
-      flowOrder:
-        paidOrder.flowOrder,
-    };
-  }
-
-  const reusableOrder =
-    payment.flowOrders.find(
-      ({
-        status,
-        paymentUrl,
-      }) =>
-        status ===
-          "PENDING" &&
-        Boolean(
-          paymentUrl,
-        ),
-    );
-
-  if (
-    reusableOrder
-      ?.paymentUrl
-  ) {
-    return {
-      state:
-        "ready" as const,
-
-      paymentUrl:
-        reusableOrder
-          .paymentUrl,
-
-      flowOrder:
-        reusableOrder
-          .flowOrder,
-    };
-  }
+async function ensureFlowOrderForPayment(payment: AutomaticPayment, renewal: RenewalCandidate) {
+  if (payment.flowOrders.length) return existingCheckout(payment.flowOrders, Number(payment.amount));
 
   const payerEmail =
     renewal.client.email
@@ -708,99 +648,39 @@ async function ensureFlowOrderForPayment(
       },
     });
 
-  const localOrder =
-    await prisma.flowOrder
-      .create({
-        data: {
-          paymentId:
-            payment.id,
+  // A transfer or a checkout from Pagos can win while Flow responds.
+  // The network request must stay outside this transaction.
+  return prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`;
+    const current = await tx.payment.findFirst({
+      where: {
+        id: payment.id, updatedAt: payment.updatedAt, clientId: payment.clientId,
+        reference: payment.reference, amount, status: { in: ["PENDING", "OVERDUE"] },
+      },
+      select: { flowOrders: activeOrders },
+    });
+    if (!current) return null;
+    if (current.flowOrders.length) return existingCheckout(current.flowOrders, amount);
 
-          commerceOrder,
-
-          flowOrder:
-            flowResult.flowOrder,
-
-          token:
-            flowResult.token,
-
-          paymentUrl:
-            flowResult.url,
-
-          status:
-            "PENDING",
-
-          amount,
-
-          payerEmail,
-
-          subject,
-
-          rawResponse: {
-            flowOrder:
-              flowResult.flowOrder,
-
-            token:
-              flowResult.token,
-
-            paymentUrl:
-              flowResult.url,
-
-            source:
-              "automatic-renewal-email",
-          },
-        },
-      });
-
-  await prisma.activityLog
-    .create({
+    const { flowOrder, token, url } = flowResult;
+    const localOrder = await tx.flowOrder.create({
       data: {
-        clientId:
-          payment.clientId,
-
-        projectId:
-          renewal.projectId,
-
-        action:
-          "AUTOMATIC_FLOW_ORDER_CREATED",
-
-        entityType:
-          "FlowOrder",
-
-        entityId:
-          localOrder.id,
-
-        description:
-          `Orden Flow ${flowResult.flowOrder} creada automáticamente para la renovación ${renewal.id}.`,
-
-        metadata: {
-          paymentId:
-            payment.id,
-
-          renewalId:
-            renewal.id,
-
-          commerceOrder,
-
-          flowOrder:
-            flowResult.flowOrder,
-
-          payerEmail,
-
-          amount,
-        },
+        paymentId: payment.id, commerceOrder, flowOrder, token, paymentUrl: url,
+        status: "PENDING", amount, payerEmail, subject,
+        rawResponse: { flowOrder, token, paymentUrl: url, source: "automatic-renewal-email" },
+      },
+      select: { id: true },
+    });
+    await tx.activityLog.create({
+      data: {
+        clientId: payment.clientId, projectId: renewal.projectId,
+        action: "AUTOMATIC_FLOW_ORDER_CREATED", entityType: "FlowOrder", entityId: localOrder.id,
+        description: `Orden Flow ${flowOrder} creada automáticamente para la renovación ${renewal.id}.`,
+        metadata: { paymentId: payment.id, renewalId: renewal.id, commerceOrder, flowOrder, payerEmail, amount },
       },
     });
-
-  return {
-    state:
-      "ready" as const,
-
-    paymentUrl:
-      flowResult.url,
-
-    flowOrder:
-      flowResult.flowOrder,
-  };
+    return { paymentUrl: url, flowOrder };
+  });
 }
 
 function escapeHtml(
@@ -1118,8 +998,8 @@ export async function processAutomaticRenewalEmails(
         paymentId = payment.id;
         try {
           const order = await ensureFlowOrderForPayment(payment, renewal);
-          if (order.state === "paid") {
-            skip("La orden Flow ya se pagó.");
+          if (!order) {
+            skip("El cobro cambió o requiere verificación en Flow.");
             continue;
           }
           paymentUrl = order.paymentUrl;
@@ -1134,7 +1014,7 @@ export async function processAutomaticRenewalEmails(
       const html = buildEmailHtml(renewal, reminderType, domain, renewal.amount, paymentUrl, mode === "test", realRecipient);
       if (paymentId) {
         message = { recipient, subject, paymentId, reminderType, protectedText: protectMailText(attemptId, text) };
-        if (!(await readyToSend(renewal, attemptId, message))) {
+        if (!(await readyToSend(renewal, attemptId, message, paymentUrl))) {
           skip("El cobro cambió antes del envío.");
           continue;
         }

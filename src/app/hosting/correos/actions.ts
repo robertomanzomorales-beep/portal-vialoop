@@ -3,7 +3,8 @@
 import { requireAdmin, requireUser } from "@/lib/auth";
 import { checkMailAccounts } from "@/lib/mail-check";
 import { hostingSendStatus } from "@/lib/mail-history";
-import { expireHostingRetries, sendClientMail, type ClientSendResult } from "@/lib/client-mail";
+import { retryFailedConfirmation, sendQueuedConfirmation, validConfirmationRecipient } from "@/lib/renewal-confirmation-email";
+import { expireHostingRetries, refreshClientMail, sendClientMail, type ClientSendResult } from "@/lib/client-mail";
 import {
   buildHostingEmail,
   hasUnfilledHostingFields,
@@ -84,4 +85,24 @@ export async function sendHostingEmail(data: FormData): Promise<ClientSendResult
       mailAccount: "default",
     },
   });
+}
+
+export async function retryRenewalEmail(id: string, clientId: string, address: string) {
+  const user = await requireUser();
+  if (typeof id !== "string" || typeof clientId !== "string" || !clientId ||
+      typeof address !== "string" || !validConfirmationRecipient(recipientAddress(address))) {
+    return "Ingresa un correo de destino válido.";
+  }
+  const recipient = recipientAddress(address);
+  const retryId = await retryFailedConfirmation(id, clientId, user.id, recipient);
+  if (!retryId) {
+    refreshClientMail(clientId);
+    return "Consulta el historial. Esta confirmación ya se reintentó o dejó de estar disponible.";
+  }
+  const status = await sendQueuedConfirmation(retryId);
+  refreshClientMail(clientId);
+  if (status === "sent") return `El servidor aceptó la confirmación para ${recipient}.`;
+  if (status === "queued") return "El servidor tardó en responder. La confirmación quedó en espera para un nuevo intento automático.";
+  if (status === "failed") return "El envío volvió a fallar. Abre el último intento para revisar el motivo.";
+  return "El servidor aún no confirma el envío. Puedes consultar el estado en el historial.";
 }

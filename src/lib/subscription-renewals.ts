@@ -4,7 +4,7 @@ import type { Prisma, Subscription } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { salePaymentForRenewalWhere } from "@/lib/renewal-lifecycle";
 import { serviceDay } from "@/lib/renewal-calendar";
-import { planPeriodPayment, planPeriodSelect } from "@/lib/plan-period";
+import { planPeriodKey, planPeriodPayment, planPeriodSelect } from "@/lib/plan-period";
 
 export { serviceDay };
 
@@ -52,6 +52,7 @@ type CycleOptions = {
   previous?: Subscription;
   manual?: { dueDate: Date; netAmount: number };
   recover?: boolean;
+  excludePaymentId?: string;
   userId?: string;
 };
 
@@ -77,40 +78,36 @@ export async function possibleManualPayment(
 export async function syncSubscriptionCycle(
   tx: Prisma.TransactionClient,
   subscriptionId: string,
-  { previous, manual, recover, userId }: CycleOptions = {},
+  { previous, manual, recover, userId, excludePaymentId }: CycleOptions = {},
 ) {
   await tx.$queryRaw`SELECT id FROM "Subscription" WHERE id = ${subscriptionId} FOR UPDATE`;
   const subscription = await tx.subscription.findUniqueOrThrow({
     where: { id: subscriptionId },
     include: {
       client: { select: { businessName: true, status: true } },
-      project: { select: { domain: true, name: true } },
+      project: { select: { domain: true, name: true, status: true, clientId: true } },
       plan: { select: { name: true } },
     },
   });
 
   const dueDate = manual?.dueDate ?? subscription.renewsAt;
-  const active = subscription.status === "ACTIVE" && subscription.client.status === "ACTIVE";
+  const today = serviceDay(new Date());
+  const { project } = subscription;
+  const active = subscription.status === "ACTIVE" && subscription.client.status === "ACTIVE" &&
+    (!project || (project.clientId === subscription.clientId && project.status !== "FINISHED" && project.status !== "SUSPENDED"));
   if (manual && !active) throw new CycleConflict("inactiva");
+  if (subscriptionTermEnded(subscription.endsAt, today)) {
+    if (manual) throw new CycleConflict("fuera-de-vigencia");
+    return null;
+  }
   if (!dueDate || (!active && !previous)) return null;
   const due = serviceDay(dueDate);
-  const today = serviceDay(new Date());
   if (due < serviceDay(subscription.startsAt) ||
       (subscription.endsAt && due > serviceDay(subscription.endsAt))) {
     if (recover) return null;
     throw new CycleConflict("fuera-de-vigencia");
   }
-  if (recover) {
-    if (due < today) return null;
-    const payments = await tx.payment.findMany({
-      ...planPeriodSelect.payments,
-      where: { ...planPeriodSelect.payments.where, subscriptionId },
-    });
-    if (planPeriodPayment({
-      subscriptionId, clientId: subscription.clientId, dueDate,
-      subscription: { billingCycle: subscription.billingCycle, payments },
-    }, { includeUnsettled: true })) return null;
-  }
+  if (recover && due < today) return null;
 
   const current = await tx.renewal.findMany({
     where: { subscriptionId, type: "SUBSCRIPTION" },
@@ -135,9 +132,21 @@ export async function syncSubscriptionCycle(
   if (open.length && !changed) return null;
   if (open.length > 1) throw new CycleConflict("ciclo-emitido");
 
-  if (current.some((row) =>
-    (row.status === "PAID" || row.status === "RENEWED") && serviceDay(row.dueDate) >= due,
-  )) {
+  // A date change within a paid month cannot open a second installment.
+  const period = planPeriodKey(dueDate, subscription.billingCycle);
+  const closed = current.some((row) =>
+    (row.status === "PAID" || row.status === "RENEWED") &&
+    planPeriodKey(row.dueDate, subscription.billingCycle) >= period,
+  );
+  const payments = await tx.payment.findMany({
+    ...planPeriodSelect.payments,
+    where: { ...planPeriodSelect.payments.where, subscriptionId },
+  });
+  const direct = planPeriodPayment({
+    id: open[0]?.id, subscriptionId, clientId: subscription.clientId, dueDate,
+    subscription: { billingCycle: subscription.billingCycle, payments },
+  }, { includeUnsettled: true, excludePaymentId });
+  if (closed || direct) {
     if (manual || changed) throw new CycleConflict("renovacion-duplicada");
     return null;
   }

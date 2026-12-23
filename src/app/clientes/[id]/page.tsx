@@ -22,7 +22,7 @@ export const maxDuration = 60;
 
 type ClientDetailPageProps = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<DirectoryFilters & MailSearch & { bienvenida?: string; resultado?: string; vista?: string }>;
+  searchParams: Promise<DirectoryFilters & MailSearch & { bienvenida?: string; resultado?: string; confirmacion?: string; vista?: string }>;
 };
 
 function clientView(vista?: string) {
@@ -43,7 +43,7 @@ function clientView(vista?: string) {
 }
 
 export default async function ClientDetailPage({ params, searchParams }: ClientDetailPageProps) {
-  const [user, { id }, { bienvenida, resultado, vista, ...filters }] = await Promise.all([
+  const [user, { id }, { bienvenida, resultado, confirmacion, vista, ...filters }] = await Promise.all([
     requireUser(), params, searchParams,
   ]);
   const view = bienvenida === "preparar" ? "correos" : clientView(vista);
@@ -121,7 +121,7 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
         </Link>
       </nav>
 
-      {view === "ficha" && <ClientProfile admin={user.role === "ADMIN"} directory={directoryQuery(filters)} client={client} service={service} result={resultado} />}
+      {view === "ficha" && <ClientProfile admin={user.role === "ADMIN"} directory={directoryQuery(filters)} client={client} service={service} result={resultado} confirmationId={confirmacion} />}
       {view === "correos" && (
         <MailWorkspace
           key={id}

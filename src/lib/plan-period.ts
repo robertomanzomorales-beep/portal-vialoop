@@ -21,6 +21,10 @@ export const planPeriodSelect = {
 type Plan = Prisma.SubscriptionGetPayload<{ select: typeof planPeriodSelect }>;
 type Period = Pick<Renewal, "clientId" | "subscriptionId"> & { id?: string; dueDate: Date | null };
 
+export function planPeriodKey(due: Date, cycle: Plan["billingCycle"]) {
+  return serviceDay(due).slice(0, cycle === "MONTHLY" ? 7 : 10);
+}
+
 // Legacy installments may be linked directly to the plan or through a sale.
 // A late deposit still belongs to the period that was billed.
 export function planPeriodPayment(
@@ -29,14 +33,14 @@ export function planPeriodPayment(
 ) {
   const { subscription, dueDate } = renewal;
   if (!subscription || !dueDate) return null;
-  const period = serviceDay(dueDate).slice(0, subscription.billingCycle === "MONTHLY" ? 7 : 10);
+  const period = planPeriodKey(dueDate, subscription.billingCycle);
   return subscription.payments.find(payment => {
     if (payment.clientId !== renewal.clientId || payment.id === excludePaymentId) return false;
     if (renewal.id && payment.reference === `renewal:${renewal.id}`) return false;
     const flow = payment.flowOrders[0];
     if (!includeUnsettled && payment.status !== "PAID" && (!flow || payment.status === "REFUNDED")) return false;
     const date = payment.dueDate ?? payment.paidAt ?? flow?.paidAt;
-    return date && serviceDay(date).startsWith(period);
+    return date && planPeriodKey(date, subscription.billingCycle) === period;
   }) ?? null;
 }
 

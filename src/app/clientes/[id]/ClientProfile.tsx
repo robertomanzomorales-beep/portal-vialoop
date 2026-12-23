@@ -1,10 +1,12 @@
 import Link from "next/link";
+import ConfirmationLink from "@/app/renovaciones/ConfirmationLink";
 import RenewalCompletionForm from "@/app/renovaciones/RenewalCompletionForm";
 import RenewalEmailComposer from "@/app/renovaciones/RenewalEmailComposer";
 import type { Client, Payment } from "@/generated/prisma/client";
 import { accessForDisplay, hostingRecord, latestHostingAccess } from "../hosting-store";
 import HostingAccess from "./HostingAccess";
 import { isCurrentCycle, operationalRenewalSelect } from "@/lib/operational-renewals";
+import { chargeForReview, unsettledOrderCount } from "@/lib/subscription-charge";
 import { planPeriodPayment } from "@/lib/plan-period";
 import { prisma } from "@/lib/prisma";
 import { getReminderInfo } from "@/lib/renewal-reminder";
@@ -75,13 +77,14 @@ function LastPayment({ payment, hosting }: {
 }
 
 export default async function ClientProfile({
-  client, service, result, directory, admin,
+  client, service, result, directory, admin, confirmationId,
 }: {
   directory: string;
   admin: boolean;
   client: Client;
   service?: string;
   result?: string;
+  confirmationId?: string;
 }) {
   const clientId = client.id;
   const [projects, subscriptions, renewals, generalAccess, payments] = await Promise.all([
@@ -108,7 +111,7 @@ export default async function ClientProfile({
       orderBy: { dueDate: "asc" },
       select: {
         ...operationalRenewalSelect,
-        amount: true, description: true, renewedAt: true,
+        amount: true, description: true, renewedAt: true, updatedAt: true,
         notifications: {
           orderBy: { sentAt: "desc" },
           select: { id: true, type: true, recipient: true, subject: true, sentAt: true, sentOn: true },
@@ -128,6 +131,7 @@ export default async function ClientProfile({
       orderBy: [{ paidAt: { sort: "desc", nulls: "last" } }, { updatedAt: "desc" }],
       select: {
         id: true, amount: true, paidAt: true, status: true, reference: true, subscriptionId: true,
+        _count: unsettledOrderCount,
         flowOrders: { where: { status: "PAID" }, take: 1, select: { id: true } },
       },
     }),
@@ -185,7 +189,10 @@ export default async function ClientProfile({
     <div className={styles.profile}>
       {message && (
         <section className={`${styles.actionFeedback} ${styles[`actionFeedback${message[0]}`]}`} role="status">
-          <strong>{message[1]}</strong>
+          <div>
+            <strong>{message[1]}</strong>
+            <ConfirmationLink id={confirmationId} clientId={clientId} />
+          </div>
           <Link href={ficha}>Cerrar</Link>
         </section>
       )}
@@ -338,6 +345,7 @@ export default async function ClientProfile({
           const subscription = subscriptions.find((item) => item.id === renewal.subscriptionId);
           const domain = project?.domain || project?.name || name;
           const charge = charges.get(renewal.id);
+          const review = chargeForReview(renewal, charge);
           const days = (Date.parse(serviceDay(renewal.dueDate)) - Date.parse(today)) / 86_400_000;
           const reminder = getReminderInfo(days, subscription?.billingCycle === "MONTHLY");
           const overdue = days < 0;
@@ -358,7 +366,7 @@ export default async function ClientProfile({
                 </small>
               </div>
               <div className={styles.renewalActions}>
-                {charge && <Link className={styles.textLink} prefetch={false} href={paymentHref(charge.id)}>Ver cobro</Link>}
+                {charge && !review && <Link className={styles.textLink} prefetch={false} href={paymentHref(charge.id)}>Ver cobro</Link>}
                 <Link className={styles.textLink} href={edit}>Editar</Link>
                 {!subscriptionTermEnded(subscription?.endsAt, today) && <RenewalEmailComposer
                   clientId={clientId}
@@ -381,17 +389,22 @@ export default async function ClientProfile({
                   sentToday={sentToday}
                   serviceName={subscription?.plan.name || serviceLabels[renewal.type]}
                 />}
-                <RenewalCompletionForm
-                  amount={amount}
-                  amountCLP={Number(renewal.amount)}
-                  clientName={name}
-                  contactName={client.mainContactName || ""}
-                  description={renewal.description}
-                  domain={domain}
-                  recipient={client.email || ""}
-                  renewalId={renewal.id}
-                  returnTo={ficha}
-                />
+                {review ? (
+                  <Link className={styles.textLink} prefetch={false} href={paymentHref(review.id)}>{review.label}</Link>
+                ) : (
+                  <RenewalCompletionForm
+                    renewalVersion={renewal.updatedAt.toISOString()}
+                    amount={amount}
+                    amountCLP={Number(renewal.amount)}
+                    clientName={name}
+                    contactName={client.mainContactName || ""}
+                    description={renewal.description}
+                    domain={domain}
+                    recipient={client.email || ""}
+                    renewalId={renewal.id}
+                    returnTo={ficha}
+                  />
+                )}
               </div>
             </article>
           );

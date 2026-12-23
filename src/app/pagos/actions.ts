@@ -25,7 +25,8 @@ import {
 } from "@/lib/renewal-lifecycle";
 import { findPlanPeriodPayment } from "@/lib/plan-period";
 import { recurringKind } from "@/lib/monthly-financials";
-import { sendQueuedConfirmation } from "@/lib/renewal-confirmation-email";
+import { directPlanCharge, resolvePlanCycle } from "@/lib/subscription-charge";
+import { sendQueuedConfirmation, validConfirmationRecipient } from "@/lib/renewal-confirmation-email";
 
 type PaymentMethodValue =
   | "BANK_TRANSFER"
@@ -548,6 +549,12 @@ function refreshPayment(payment: PaymentSource) {
   if (payment.subscriptionId) revalidatePath(`/suscripciones/${payment.subscriptionId}/editar`);
 }
 
+async function confirmationQuery(id?: string | null) {
+  if (!id) return "";
+  const status = await sendQueuedConfirmation(id);
+  return `&correo=${status}&confirmacion=${encodeURIComponent(id)}`;
+}
+
 // Never wait for the provider with a sale, renewal or payment locked. A check
 // from the list is informational; a manual transfer always checks again.
 async function checkFlowOrders(payment: PaymentSource) {
@@ -566,9 +573,9 @@ async function checkFlowOrders(payment: PaymentSource) {
       redirect(`/pagos?resultado=flow-verificacion-fallida&cobro=${payment.id}`);
     }
     if (result.state === "paid") {
-      const delivery = result.confirmationId ? await sendQueuedConfirmation(result.confirmationId) : null;
+      const confirmation = await confirmationQuery(result.confirmationId);
       refreshPayment(payment);
-      redirect(`/pagos?resultado=flow-pagado&cobro=${payment.id}${delivery ? "&correo=" + delivery : ""}`);
+      redirect(`/pagos?resultado=flow-pagado&cobro=${payment.id}${confirmation}`);
     }
     if (result.state === "pending") pending.push(order.id);
   }
@@ -730,6 +737,16 @@ export async function markPaymentAsPaid(
     const review = await reviewOpenCharges([payment]);
     if (review.has(paymentId)) redirect(`/pagos?resultado=revisar-vigencia&cobro=${paymentId}`);
   }
+  const wantsConfirmation = !isTest && getBoolean(formData, "sendConfirmation");
+  const recipient = getOptionalString(formData, "confirmationRecipient") ?? "";
+  const subject = getOptionalString(formData, "confirmationSubject") ?? "";
+  const message = getOptionalString(formData, "confirmationMessage") ?? "";
+  const custom = wantsConfirmation && formData.has("confirmationRecipient");
+  if (custom && (!validConfirmationRecipient(recipient) || !subject || subject.length > 180 ||
+      /[\r\n]/.test(subject) || !message || message.length > 3000)) {
+    redirect(`/pagos?resultado=correo-invalido&cobro=${payment.id}`);
+  }
+  const confirmation = custom ? { recipient, subject, message } : wantsConfirmation ? "automatic" : undefined;
   const pendingFlow = isTest ? [] : await checkFlowOrders(payment);
   if (pendingFlow.length && (formData.get("confirmTransfer") !== "yes" || paymentMethod !== "BANK_TRANSFER")) {
     redirect(`/pagos?resultado=flow-pendiente&cobro=${payment.id}`);
@@ -821,6 +838,9 @@ export async function markPaymentAsPaid(
     if (serviceDay(postedAt) > serviceDay(new Date())) return { result: "fecha-invalida" };
     if (pendingFlow.length && deposit && deposit.method !== "BANK_TRANSFER") return { result: "revisar-abono" };
     if (!isTest && !await lockOpenPayment(transaction, payment, pendingFlow)) return { result: "cobro-modificado" };
+    const standalone = !isTest && !quotation && directPlanCharge(payment);
+    const cycleId = standalone ? await resolvePlanCycle(transaction, payment, user.id) : renewalId;
+    if (standalone && !cycleId) return { result: "revisar-vigencia" };
     const changed = await transaction.payment.updateMany({
       where: {
         id: payment.id,
@@ -831,7 +851,7 @@ export async function markPaymentAsPaid(
       },
       data: {
         status: "PAID",
-        reference: quotation ? `quotation:${quotation.id}` : payment.reference,
+        reference: quotation ? `quotation:${quotation.id}` : cycleId ? `renewal:${cycleId}` : payment.reference,
         amount: paidAmount,
         paidAt: postedAt,
         method: deposit?.method ?? paymentMethod,
@@ -840,7 +860,7 @@ export async function markPaymentAsPaid(
           : paymentNotes,
       },
     });
-    if (!changed.count) return { result: "cobro-modificado" };
+    if (!changed.count) throw new InvalidRenewalPayment();
     if (isTest) return { result: "pagado-prueba" };
     if (pendingFlow.length) {
       await transaction.flowOrder.updateMany({
@@ -863,10 +883,10 @@ export async function markPaymentAsPaid(
       });
       if (!result.synchronized) throw new InvalidQuotationLink();
     }
-    if (!renewalId) return { result: "pagado" };
+    if (!cycleId) return { result: "pagado" };
 
     const settlement = await settleRenewalInTransaction(transaction, {
-      renewalId,
+      renewalId: cycleId,
       source: "paid-payment",
       paymentId: payment.id,
       paymentClientId: payment.clientId,
@@ -874,9 +894,9 @@ export async function markPaymentAsPaid(
       paidAmount,
       settledAt: postedAt,
       createNextRenewal,
-      confirmation: getBoolean(formData, "sendConfirmation") ? "automatic" : undefined,
+      confirmation,
     });
-    if (settlement.state !== "reconciled") return { result: "pagado" };
+    if (settlement.state !== "reconciled") throw new InvalidRenewalPayment();
     return {
       result: !settlement.nextDueDate
         ? "pagado-sin-renovar"
@@ -891,10 +911,10 @@ export async function markPaymentAsPaid(
     throw error;
   });
 
-  const delivery = outcome.confirmationId ? await sendQueuedConfirmation(outcome.confirmationId) : null;
+  const delivery = await confirmationQuery(outcome.confirmationId);
   refreshPayment(payment);
 
-  redirect(`/pagos?resultado=${outcome.result}&cobro=${outcome.testPaymentId ?? paymentId}${isTest ? "&filtro=pruebas" : ""}${delivery ? "&correo=" + delivery : ""}`);
+  redirect(`/pagos?resultado=${outcome.result}&cobro=${outcome.testPaymentId ?? paymentId}${isTest ? "&filtro=pruebas" : ""}${delivery}`);
 }
 
 export async function cancelPayment(paymentId: string, version: string) {

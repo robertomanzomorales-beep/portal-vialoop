@@ -1,9 +1,10 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { mailFailure } from "@/lib/client-mail";
 import { connectionFailedBeforeSending, sendEmail } from "@/lib/mail";
-import { protectMailText, openMailText } from "@/lib/mail-archive";
+import { maskMailCredentials, protectMailText, openMailText } from "@/lib/mail-archive";
 import { prisma } from "@/lib/prisma";
 
 import {
@@ -233,6 +234,60 @@ export async function queueRenewalConfirmation(
   return queued.count ? id : null;
 }
 
+// Keep the rejected attempt intact and claim the right to correct it once.
+// The queue owns the new copy even if the browser disconnects after commit.
+export async function retryFailedConfirmation(id: string, clientId: string, userId: string, recipient: string) {
+  if (!validConfirmationRecipient(recipient)) return null;
+  return prisma.$transaction(async tx => {
+    const previous = await tx.activityLog.findFirst({
+      where: { id, clientId, entityType: "Renewal", action: "RENEWAL_CONFIRMATION_FAILED" },
+      select: { metadata: true, projectId: true, entityId: true },
+    });
+    if (!previous?.entityId || !previous.metadata || typeof previous.metadata !== "object" ||
+        Array.isArray(previous.metadata) || previous.metadata.retryId) return null;
+    const original = previous.metadata;
+    const { subject, protectedText, protectedHtml, paymentId } = original;
+    if (typeof subject !== "string" || !subject || /[\r\n]/.test(subject) || typeof paymentId !== "string" ||
+        typeof protectedText !== "string" || typeof protectedHtml !== "string") return null;
+    const text = openMailText(id, protectedText);
+    const html = openMailText(`${id}:html`, protectedHtml);
+    if (!text || !html || maskMailCredentials(text) !== text || maskMailCredentials(subject) !== subject) return null;
+
+    const payment = await tx.payment.findFirst({
+      where: confirmationPayment(paymentId, clientId, previous.entityId),
+      select: { id: true },
+    });
+    if (!payment) return null;
+    const retryId = `renewal-confirmation:${randomUUID()}`;
+    const claimed = await tx.activityLog.updateMany({
+      where: { id, action: "RENEWAL_CONFIRMATION_FAILED", metadata: { equals: original } },
+      data: { metadata: { ...original, retryId } },
+    });
+    if (!claimed.count) return null;
+    const metadata = {
+      subject, recipient, paymentId, attempts: 0,
+      protectedText: protectMailText(retryId, text),
+      protectedHtml: protectMailText(`${retryId}:html`, html),
+    } satisfies ConfirmationRecord;
+    await tx.activityLog.create({
+      data: {
+        id: retryId, userId, clientId, projectId: previous.projectId, entityId: previous.entityId,
+        entityType: "Renewal", action: "RENEWAL_CONFIRMATION_QUEUED",
+        description: "Reintento de confirmación de pago.", metadata: { ...metadata, retryOf: id },
+      },
+    });
+    return retryId;
+  });
+}
+
+function confirmationPayment(id: string, clientId: string, renewalId: string): Prisma.PaymentWhereInput {
+  return {
+    id, clientId, status: "PAID", reference: `renewal:${renewalId}`,
+    client: { status: "ACTIVE" },
+    OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
+  };
+}
+
 async function deliverConfirmation(id: string, signal: AbortSignal): Promise<ConfirmationStatus> {
   const log = await prisma.activityLog.findUnique({
     where: { id },
@@ -245,14 +300,7 @@ async function deliverConfirmation(id: string, signal: AbortSignal): Promise<Con
   }
   const saved = log.metadata as ConfirmationRecord;
   const payment = await prisma.payment.findFirst({
-    where: {
-      id: saved.paymentId,
-      status: "PAID",
-      clientId: log.clientId,
-      reference: `renewal:${log.entityId}`,
-      client: { status: "ACTIVE" },
-      OR: [{ notes: null }, { notes: { not: { contains: "[PRUEBA]" } } }],
-    },
+    where: confirmationPayment(saved.paymentId, log.clientId, log.entityId),
     select: { id: true },
   });
   const metadata = { ...saved, attempts: saved.attempts + 1 };

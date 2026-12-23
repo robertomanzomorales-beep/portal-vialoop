@@ -338,7 +338,7 @@ async function relatedRecord(log: {
 
 async function nextAttempt(id: string, clientId: string | null) {
   const next = await prisma.activityLog.findFirst({
-    where: { id, clientId, entityType: "HostingEmail" },
+    where: { id, clientId, OR: [{ entityType: "HostingEmail" }, { entityType: "Renewal", action: { startsWith: "RENEWAL_CONFIRMATION_" } }] },
     select: { action: true, createdAt: true, metadata: true },
   });
   if (!next) return;
@@ -383,7 +383,12 @@ export async function getMailDetail(id: string, source: "correo" | "aviso", clie
     if (messageId) body = await legacySupportReply(log.supportRequestId, messageId);
   }
   if (!body) return { notice: "En este registro solo se conservaron los datos del envío.", failure, related };
-  return { text: maskMailCredentials(body), failure, related };
+  const text = maskMailCredentials(body);
+  const subject = field(log.metadata, "subject");
+  const retry = log.action === "RENEWAL_CONFIRMATION_FAILED" && clientId && !retryId && payload &&
+    field(log.metadata, "protectedHtml") && text === body && maskMailCredentials(subject) === subject
+    ? { id, clientId, recipient: field(log.metadata, "recipient") } : undefined;
+  return { text, failure, related, retry };
 }
 
 export async function recoverHostingDraft(id: string, clientId: string | null) {
