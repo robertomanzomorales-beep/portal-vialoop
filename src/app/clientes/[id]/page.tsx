@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import ClientMailHistory from "@/app/hosting/correos/ClientMailHistory";
+import HostingEmailComposer from "@/app/hosting/correos/HostingEmailComposer";
+import MailWorkspace from "@/app/hosting/correos/MailWorkspace";
+import { mailFilters, recoverHostingDraft, type MailSearch } from "@/lib/mail-history";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { parseScheduledTaskMetadata } from "@/lib/scheduled-task";
@@ -15,9 +18,11 @@ import ClientProfile from "./ClientProfile";
 import ClientRequests from "./ClientRequests";
 import ClientSales from "./ClientSales";
 
+export const maxDuration = 60;
+
 type ClientDetailPageProps = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<DirectoryFilters & { bienvenida?: string; resultado?: string; vista?: string }>;
+  searchParams: Promise<DirectoryFilters & MailSearch & { bienvenida?: string; resultado?: string; vista?: string }>;
 };
 
 function clientView(vista?: string) {
@@ -62,6 +67,11 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
   const service = parseScheduledTaskMetadata(client.activityLogs[0]?.metadata)?.workflow?.serviceName;
   const ficha = `/clientes/${id}`;
   const tab = (view?: string) => ficha + directoryQuery(filters, view);
+  const mail = mailFilters(filters);
+  const filteredHistory = Boolean(mail.filter || mail.search || mail.mailClass || mail.before);
+  const recipient = { id, name, email: client.email ?? "", contactName: client.mainContactName ?? "" };
+  const recovery = view === "correos" && typeof filters.recuperar === "string" ? filters.recuperar : "";
+  const draft = recovery ? await recoverHostingDraft(recovery, id) : null;
   const requestCount = client._count.supportRequests;
   const createRequest = client.status === "ACTIVE" ? `/solicitudes/nuevo?cliente=${id}` : null;
 
@@ -78,9 +88,13 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
           </div>
         </div>
         <div className={styles.headerActions}>
-          <Link className={styles.primaryButton} href={`/hosting/correos?cliente=${id}`}>
-            <ClientIcon name="mail" />Enviar correo
-          </Link>
+          {view === "correos" ? (
+            <a className={styles.primaryButton} href="#redactar"><ClientIcon name="mail" />Enviar correo</a>
+          ) : (
+            <Link className={styles.primaryButton} href={`${tab("correos")}#redactar`}>
+              <ClientIcon name="mail" />Enviar correo
+            </Link>
+          )}
           <Link className={styles.secondaryButton} href={`/cotizaciones?cliente=${id}`}>Nueva cotización</Link>
           <ClientActions>
             <Link href={`/ventas?cliente=${id}`}>Registrar venta</Link>
@@ -97,7 +111,7 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
       </header>
       <nav aria-label="Historial del cliente" className={styles.workspaceNav}>
         <Link aria-current={view === "ficha" ? "page" : undefined} href={tab()}>Ficha</Link>
-        <Link aria-current={view === "correos" ? "page" : undefined} href={tab("correos")}>Correos</Link>
+        {view === "correos" ? <a aria-current="page" href="#historial">Correos</a> : <Link href={tab("correos")}>Correos</Link>}
         <Link aria-current={view === "solicitudes" ? "page" : undefined} href={tab("solicitudes")}>
           Solicitudes{requestCount ? ` (${requestCount})` : ""}
         </Link>
@@ -109,17 +123,33 @@ export default async function ClientDetailPage({ params, searchParams }: ClientD
 
       {view === "ficha" && <ClientProfile admin={user.role === "ADMIN"} directory={directoryQuery(filters)} client={client} service={service} result={resultado} />}
       {view === "correos" && (
-        <div className={styles.clientPanels}>
-          <ClientWelcome
-            id={id}
-            name={name}
-            contact={client.mainContactName || ""}
-            email={client.email || ""}
-            service={service}
-            open={bienvenida === "preparar"}
-          />
-          <ClientMailHistory clientId={id} />
-        </div>
+        <MailWorkspace
+          key={id}
+          embedded
+          initialHistory={!recovery}
+          composer={
+            <HostingEmailComposer
+              clients={[recipient]}
+              initialClient={recipient}
+              draft={draft}
+              recoveryRequested={Boolean(recovery)}
+              embedded
+              historyHref={filteredHistory ? tab("correos") + "#historial" : undefined}
+            />
+          }
+          history={
+            <ClientMailHistory clientId={id} directory={directoryQuery(filters, "correos")} {...mail}>
+              <ClientWelcome
+                id={id}
+                name={name}
+                contact={recipient.contactName}
+                email={recipient.email}
+                service={service}
+                open={bienvenida === "preparar"}
+              />
+            </ClientMailHistory>
+          }
+        />
       )}
       {view === "solicitudes" && <ClientRequests clientId={id} createHref={createRequest} />}
       {view === "tareas" && <ClientTasks client={{ id, name, service: service || "Servicio Vialoop" }} />}
@@ -151,18 +181,15 @@ async function ClientWelcome({
     }),
   ]);
   return (
-    <div className={styles.welcomeBar}>
-      <h2>Correos de {name}</h2>
-      <WelcomeEmailComposer
-        clientId={id}
-        clientName={name}
-        contactName={contact}
-        initialOpen={open}
-        lastSentAt={emails._max.createdAt ? formatDate(emails._max.createdAt) : null}
-        productName={service || project?.websiteType || project?.name || "Sitio web corporativo"}
-        recipient={email}
-        sentCount={emails._count}
-      />
-    </div>
+    <WelcomeEmailComposer
+      clientId={id}
+      clientName={name}
+      contactName={contact}
+      initialOpen={open}
+      lastSentAt={emails._max.createdAt ? formatDate(emails._max.createdAt) : null}
+      productName={service || project?.websiteType || project?.name || "Sitio web corporativo"}
+      recipient={email}
+      sentCount={emails._count}
+    />
   );
 }

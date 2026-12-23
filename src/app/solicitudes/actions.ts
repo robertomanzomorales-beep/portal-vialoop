@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { Prisma } from "@/generated/prisma/client";
-import { requireAdmin, requireUser } from "@/lib/auth";
+import { requireAdmin, requireUser, type CurrentUser } from "@/lib/auth";
 import { mailFailure, refreshClientMail } from "@/lib/client-mail";
 import { deliverVialoopMail } from "@/lib/mail";
 import { getSupportSmtpConnection } from "@/lib/support-email";
@@ -580,7 +580,7 @@ const replyUncertain: SupportReplyState = {
 
 const replyHistoryPending: SupportReplyState = {
   status: "sentPendingHistory",
-  message: "El servidor aceptó el correo. El historial y el estado de la solicitud están por confirmar.",
+  message: "El servidor ya aceptó el correo. Completa el registro en la solicitud sin volver a enviarlo.",
 };
 
 function replySent(recipient: string, requestStatus: SupportStatus): SupportReplyState {
@@ -589,6 +589,89 @@ function replySent(recipient: string, requestStatus: SupportStatus): SupportRepl
     message: `Actualización enviada a ${recipient} y registrada en el historial.`,
     attemptId: randomUUID(),
     requestStatus,
+  };
+}
+
+type SupportReceipt = {
+  recipientEmail: string;
+  fromEmail: string;
+  subject: string;
+  protectedText: string;
+  messageId: string;
+  status: SupportStatus;
+  version?: string;
+  acceptedAt: string;
+};
+
+async function registerSupportReply(
+  logId: string,
+  request: { id: string; clientId: string | null; completedAt: Date | null; status: SupportStatus },
+  user: CurrentUser,
+  receipt: SupportReceipt,
+  message: string,
+  source: "SUPPORT_REPLY_SENDING" | "SUPPORT_REPLY_ACCEPTED",
+): Promise<SupportReplyState> {
+  const { messageId, subject, fromEmail, recipientEmail, status } = receipt;
+  const acceptedAt = new Date(receipt.acceptedAt);
+  const applied = await prisma.$transaction(async tx => {
+    // Reserve one journal entry even if two tabs try to complete the same reply.
+    const [ticket] = await tx.$queryRaw<{ clientId: string | null; updatedAt: Date }[]>`
+      SELECT "clientId", "updatedAt" FROM "SupportRequest" WHERE id = ${request.id} FOR UPDATE
+    `;
+    if (!ticket || ticket.clientId !== request.clientId) throw new Error(ticketChanged);
+    const commentId = randomUUID();
+    // Older receipts have no version. Keep the current status in that case.
+    const applyStatus = receipt.version === ticket.updatedAt.toISOString();
+    const recorded = await tx.activityLog.updateMany({
+      where: {
+        id: logId, userId: user.id, action: source,
+        supportRequestId: request.id, clientId: request.clientId,
+      },
+      data: {
+        action: "SUPPORT_REPLY_SENT",
+        description: applyStatus
+          ? user.name + " respondió al cliente y actualizó el estado a " + getStatusLabel(status) + "."
+          : user.name + " respondió al cliente. Se conservó el estado actual de la solicitud.",
+        metadata: { ...receipt, commentId },
+      },
+    });
+    if (!recorded.count) {
+      const sent = await tx.activityLog.findFirst({
+        where: { id: logId, action: "SUPPORT_REPLY_SENT", userId: user.id, supportRequestId: request.id },
+      });
+      if (!sent) throw new Error(ticketChanged);
+      return false;
+    }
+    if (applyStatus) {
+      await tx.supportRequest.update({
+        where: { id: request.id },
+        data: { status, completedAt: status === "COMPLETED" ? request.completedAt ?? acceptedAt : null },
+      });
+    }
+    await tx.supportComment.create({
+      data: {
+        id: commentId, supportRequestId: request.id, authorName: user.name, authorType: user.role,
+        message: maskMailCredentials(message), internal: false, createdAt: acceptedAt,
+      },
+    });
+    await tx.supportEmailMessage.create({
+      data: {
+        supportRequestId: request.id, providerMessageId: messageId, internetMessageId: messageId,
+        direction: "OUTBOUND", fromEmail, toEmail: recipientEmail, subject,
+        automaticReplyRequired: false, receivedAt: acceptedAt, createdAt: acceptedAt,
+      },
+    });
+    return applyStatus;
+  });
+
+  refreshClientMail(request.clientId);
+  revalidatePath("/solicitudes");
+  revalidatePath("/solicitudes/" + request.id);
+  revalidatePath("/");
+  if (applied) return replySent(recipientEmail, status);
+  return {
+    status: "sent", attemptId: randomUUID(),
+    message: "Respuesta registrada para " + recipientEmail + ". Se conservó el estado actual de la solicitud.",
   };
 }
 
@@ -630,13 +713,30 @@ export async function checkSupportReply(requestId: string, attemptId: string): P
       id: "support-reply-" + requestId + "-" + attemptId,
       supportRequestId: requestId, userId: user.id,
     },
-    select: { action: true, metadata: true, supportRequest: { select: { status: true } } },
+    select: {
+      id: true, action: true, metadata: true, createdAt: true, clientId: true,
+      supportRequest: { select: { id: true, clientId: true, status: true, completedAt: true } },
+    },
   });
-  const metadata = entry?.metadata as { recipientEmail?: string; failure?: string } | null;
+  const metadata = entry?.metadata as (SupportReceipt & { failure?: string }) | null;
   if (entry?.action === "SUPPORT_REPLY_SENT" && metadata?.recipientEmail && entry.supportRequest) {
     return replySent(metadata.recipientEmail, entry.supportRequest.status);
   }
-  if (entry?.action === "SUPPORT_REPLY_ACCEPTED") return replyHistoryPending;
+  if (entry?.action === "SUPPORT_REPLY_ACCEPTED") {
+    const pending = { ...replyHistoryPending, attemptId };
+    if (!entry.supportRequest || entry.clientId !== entry.supportRequest.clientId ||
+        !metadata?.protectedText || !metadata.messageId || !metadata.recipientEmail ||
+        !metadata.fromEmail || !metadata.subject || !allowedStatuses.includes(metadata.status)) return pending;
+    const text = openMailText(entry.id, metadata.protectedText);
+    const body = text && extractSupportBody(text);
+    if (!body) return pending;
+    const receipt = { ...metadata, acceptedAt: metadata.acceptedAt ?? entry.createdAt.toISOString() };
+    try {
+      return await registerSupportReply(entry.id, entry.supportRequest, user, receipt, body, "SUPPORT_REPLY_ACCEPTED");
+    } catch {
+      return pending;
+    }
+  }
   if (entry?.action === "SUPPORT_REPLY_FAILED") {
     return { status: "error", attemptId, message: metadata?.failure || "El correo no se envió. Puedes volver a intentarlo." };
   }
@@ -644,6 +744,15 @@ export async function checkSupportReply(requestId: string, attemptId: string): P
     return { status: "error", attemptId, message: "No se registró el intento. Puedes reintentar desde este formulario." };
   }
   return { ...replyUncertain, attemptId };
+}
+
+export async function completeSupportReplyRecord(requestId: string, logId: string) {
+  const prefix = "support-reply-" + requestId + "-";
+  if (!logId.startsWith(prefix)) return "No se pudo identificar el envío.";
+  const result = await checkSupportReply(requestId, logId.slice(prefix.length));
+  if (result.status !== "sent") return "Sigue pendiente el registro. Vuelve a completarlo más tarde.";
+  revalidatePath("/solicitudes/" + requestId);
+  return "";
 }
 
 export async function sendSupportReply(
@@ -715,7 +824,7 @@ export async function sendSupportReply(
     return { status: "error", message: "No pudimos preparar el envío. Tu respuesta sigue en el formulario." };
   }
 
-  const { subject, fromEmail } = metadata;
+  const { fromEmail } = metadata;
   const inboundId = request.emailMessages[0]?.internetMessageId?.trim();
   const parent = inboundId && /^<[^<>\s]+@[^<>\s]+>$/.test(inboundId) ? inboundId : undefined;
   let messageId: string;
@@ -766,53 +875,11 @@ export async function sendSupportReply(
       : { ...replyUncertain, attemptId };
   }
 
-  let applied: boolean;
+  const receipt = {
+    ...metadata, messageId, version: request.updatedAt.toISOString(), acceptedAt: new Date().toISOString(),
+  };
   try {
-    applied = await prisma.$transaction(async (transaction) => {
-      // A teammate may change the request while SMTP is in flight.
-      const updated = await transaction.supportRequest.updateMany({
-        where: { id: request.id, updatedAt: request.updatedAt },
-        data: {
-          status,
-          completedAt: status === "COMPLETED" ? request.completedAt ?? new Date() : null,
-        },
-      });
-      const commentId = randomUUID();
-      await transaction.activityLog.update({
-        where: { id: logId, action: "SUPPORT_REPLY_SENDING" },
-        data: {
-          action: "SUPPORT_REPLY_SENT",
-          description: updated.count
-            ? user.name + " respondió al cliente y actualizó el estado a " + statusLabel + "."
-            : user.name + " respondió al cliente. Se conservó la modificación simultánea de la solicitud.",
-          metadata: { ...metadata, messageId, commentId },
-        },
-      });
-      await transaction.supportComment.create({
-        data: {
-          id: commentId,
-          supportRequestId: request.id,
-          authorName: user.name,
-          authorType: user.role,
-          message: maskMailCredentials(message),
-          internal: false,
-        },
-      });
-      await transaction.supportEmailMessage.create({
-        data: {
-          supportRequestId: request.id,
-          providerMessageId: messageId,
-          internetMessageId: messageId,
-          direction: "OUTBOUND",
-          fromEmail,
-          toEmail: recipient,
-          subject,
-          automaticReplyRequired: false,
-          receivedAt: new Date(),
-        },
-      });
-      return updated.count === 1;
-    });
+    return await registerSupportReply(logId, request, user, receipt, message, "SUPPORT_REPLY_SENDING");
   } catch {
     console.error("Correo de soporte aceptado con historial pendiente", { requestId, attemptId });
     try {
@@ -821,27 +888,19 @@ export async function sendSupportReply(
         data: {
           action: "SUPPORT_REPLY_ACCEPTED",
           description: replyHistoryPending.message,
-          metadata: { ...metadata, messageId },
+          metadata: receipt,
         },
       });
+      // Retry only the journal. The provider already accepted the message.
+      return await checkSupportReply(requestId, attemptId);
     } catch {
       console.error("No se pudo registrar la aceptación del correo de soporte", { requestId, attemptId });
+      return { ...replyHistoryPending, attemptId };
+    } finally {
+      refreshClientMail(request.clientId);
+      revalidatePath("/solicitudes/" + requestId);
     }
-    refreshClientMail(request.clientId);
-    return replyHistoryPending;
   }
-
-  refreshClientMail(request.clientId);
-  revalidatePath("/solicitudes");
-  revalidatePath("/");
-  if (!applied) {
-    return {
-      status: "sent",
-      message: "Actualización enviada a " + recipient + ". Se conservó el estado de otra edición simultánea. Revisa la solicitud.",
-      attemptId: randomUUID(),
-    };
-  }
-  return replySent(recipient, status);
 }
 
 export async function deleteSupportRequest(

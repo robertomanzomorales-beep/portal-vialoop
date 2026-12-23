@@ -1202,35 +1202,22 @@
 }
 
 .welcomeAction {
-  display: grid;
-  gap: 3px;
-  min-height: 52px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--portal-accent);
-  padding: 10px 14px;
-  color: var(--portal-on-accent);
-  text-align: left;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  min-height: 36px;
+  border: 1px solid var(--portal-border);
+  border-radius: var(--portal-radius-sm);
+  color: var(--portal-accent);
+  background: var(--portal-surface);
+  font-size: var(--portal-font-label);
+  font-weight: var(--portal-weight-label);
   cursor: pointer;
-  transition:
-    background-color var(--portal-motion-fast) var(--portal-ease),
-    transform var(--portal-motion-fast) var(--portal-ease);
 }
 
-.welcomeAction:hover {
-  background: var(--portal-accent-hover);
-  transform: translateY(-1px);
-}
-
-.welcomeAction span {
-  font-size: 10px;
-  font-weight: 650;
-  opacity: 0.78;
-}
-
-.welcomeAction strong {
-  font-size: 12px;
-}
+.welcomeAction:hover { background: var(--portal-surface-soft); }
 
 .welcomeModalBackdrop {
   position: fixed;
@@ -1552,7 +1539,6 @@ a.overdue:hover {
 
 .serviceRow,
 .sectionHeading,
-.welcomeBar,
 .renewal,
 .renewalActions,
 .rowActions {
@@ -1809,8 +1795,7 @@ a.overdue:hover {
     font-size: 12px;
   }
 
-  .serviceRow,
-  .welcomeBar {
+  .serviceRow {
     align-items: flex-start;
     flex-direction: column;
     gap: 6px;

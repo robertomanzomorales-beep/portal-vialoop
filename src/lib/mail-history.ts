@@ -1,7 +1,7 @@
 import "server-only";
 
 import { requireUser } from "@/lib/auth";
-import type { ClientSendResult } from "@/lib/client-mail";
+import { hostingRetryWindow, type ClientSendResult } from "@/lib/client-mail";
 import { hostingEmailTemplates, isHostingEmailTemplate } from "@/lib/hosting-email";
 import { maskMailCredentials, openMailText } from "@/lib/mail-archive";
 import { prisma } from "@/lib/prisma";
@@ -29,6 +29,25 @@ export const mailClasses = {
 
 export type MailClass = keyof typeof mailClasses;
 export type MailFilter = "pendientes" | "fallidos" | "enviados";
+
+export type MailSearch = {
+  estado?: string | string[];
+  antes?: string | string[];
+  buscar?: string | string[];
+  clase?: string | string[];
+  recuperar?: string | string[];
+};
+
+export function mailFilters({ estado, antes, buscar, clase }: MailSearch) {
+  const filter: MailFilter | undefined = estado === "fallidos" || estado === "pendientes" || estado === "enviados"
+    ? estado : undefined;
+  return {
+    filter,
+    mailClass: typeof clase === "string" && Object.hasOwn(mailClasses, clase) ? clase as MailClass : undefined,
+    search: typeof buscar === "string" ? buscar.trim().slice(0, 150) : "",
+    before: typeof antes === "string" ? antes : undefined,
+  };
+}
 
 export const failedMailActions = [
   ...documentKeys.map(key => key + "_FAILED"),
@@ -95,6 +114,7 @@ type MailRow = {
   author: string | null;
   requestId: string | null;
   canRestore: boolean;
+  checkDelivery?: boolean;
   retried?: boolean;
 };
 
@@ -138,7 +158,7 @@ export async function getMailHistory({
   before?: string;
   limit: number;
 }) {
-  await requireUser();
+  const user = await requireUser();
   const byStatus = filter === "fallidos" ? failedMailActions :
     filter === "pendientes" ? unresolvedMailActions :
     filter === "enviados" ? delivered : mailActions;
@@ -171,7 +191,7 @@ export async function getMailHistory({
         ] : undefined,
       },
       select: {
-        id: true, action: true, metadata: true, createdAt: true, description: true,
+        id: true, action: true, userId: true, metadata: true, createdAt: true, description: true,
         client,
         user: { select: { name: true } },
         supportRequest: { select: { id: true, subject: true } },
@@ -213,6 +233,8 @@ export async function getMailHistory({
     author: log.user?.name ?? null,
     requestId: log.supportRequest?.id ?? null,
     retried: Boolean(field(log.metadata, "retryId")),
+    checkDelivery: log.userId === user.id && (log.action === "HOSTING_EMAIL_QUEUED" ||
+      (log.action === "HOSTING_EMAIL_STARTED" && Date.now() - log.createdAt.getTime() < 60_000)),
     canRestore: log.action === "HOSTING_EMAIL_FAILED" && !field(log.metadata, "retryId") &&
       Boolean(field(log.metadata, "protectedText")) && Boolean(field(log.metadata, "messageLength")) && isHostingEmailTemplate(field(log.metadata, "template")),
   }));
@@ -321,11 +343,11 @@ async function nextAttempt(id: string, clientId: string | null) {
   });
   if (!next) return;
   const params = new URLSearchParams({ antes: `${next.createdAt.getTime() + 1}~${id}` });
-  if (clientId) params.set("cliente", clientId);
+  if (clientId) params.set("vista", "correos");
   const result = status(next.action);
   const label = result === "sent" ? "Reintento enviado" : result === "failed" ? "Reintento fallido" : "Reintento por confirmar";
   return {
-    href: `/hosting/correos?${params}#correo-${id}`,
+    href: `${clientId ? "/clientes/" + clientId : "/hosting/correos"}?${params}#correo-${id}`,
     label: `${label} · ${field(next.metadata, "recipient")}`,
   };
 }
@@ -388,7 +410,7 @@ export async function hostingSendStatus(id: string): Promise<ClientSendResult | 
   const user = await requireUser();
   const log = await prisma.activityLog.findFirst({
     where: { id, userId: user.id, entityType: "HostingEmail" },
-    select: { action: true, metadata: true },
+    select: { action: true, metadata: true, createdAt: true },
   });
   if (!log) return null;
   if (log.action === "HOSTING_EMAIL_SENT") {
@@ -402,6 +424,7 @@ export async function hostingSendStatus(id: string): Promise<ClientSendResult | 
   }
   return {
     status: "pending",
+    retryExpired: log.action === "HOSTING_EMAIL_QUEUED" && Date.now() - log.createdAt.getTime() > hostingRetryWindow,
     queued: log.action === "HOSTING_EMAIL_QUEUED" || log.action === "HOSTING_EMAIL_STARTED",
     message: "Envío por confirmar. Evita repetirlo hasta que se conozca el resultado.",
   };

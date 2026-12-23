@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import Form from "next/form";
 import Link from "next/link";
 import { getMailHistory, mailClasses, type MailClass, type MailFilter } from "@/lib/mail-history";
@@ -25,30 +26,34 @@ const views: { label: string; filter?: MailFilter }[] = [
 ];
 
 export default async function ClientMailHistory({
-  clientId, clientName, allClients = false, full = false, filter, before, search, mailClass,
+  clientId, clientName, allClients = false, directory, filter, before, search, mailClass, children,
 }: {
   clientId?: string;
   clientName?: string;
   allClients?: boolean;
-  full?: boolean;
+  directory?: string;
+  children?: ReactNode;
   filter?: MailFilter;
   mailClass?: MailClass;
   before?: string;
   search?: string;
 }) {
+  const embedded = Boolean(clientId && directory);
+  const path = embedded ? `/clientes/${clientId}` : "/hosting/correos";
+  const context = new URLSearchParams(directory);
+  if (clientId && !embedded) context.set("cliente", clientId);
   const { rows, next } = await getMailHistory({
-    clientId: allClients ? undefined : clientId, filter, before, search, mailClass, limit: full ? 25 : 8,
+    clientId: !embedded && allClients ? undefined : clientId, filter, before, search, mailClass, limit: 25,
   });
 
   function historyUrl(options: { status?: MailFilter; clear?: boolean; cursor?: string; everyone?: boolean }) {
-    const params = new URLSearchParams();
-    if (clientId) params.set("cliente", clientId);
+    const params = new URLSearchParams(context);
     if (options.everyone ?? allClients) params.set("alcance", "todos");
     if (options.status) params.set("estado", options.status);
     if (search && !options.clear) params.set("buscar", search);
     if (mailClass && !options.clear) params.set("clase", mailClass);
     if (options.cursor) params.set("antes", options.cursor);
-    return "/hosting/correos" + (params.size ? "?" + params : "") + "#historial";
+    return path + (params.size ? "?" + params : "") + "#historial";
   }
 
   return (
@@ -56,7 +61,7 @@ export default async function ClientMailHistory({
       <header className={styles.panelHeader}>
         <div>
           <h2 id="hosting-history-title">Historial de envíos</h2>
-          {full && clientId && (
+          {!embedded && clientId && (
             <p>
               {allClients ? "Todos los clientes" : clientName} ·{" "}
               <Link className={styles.textLink} href={historyUrl({ status: filter, everyone: !allClients })}>
@@ -65,41 +70,38 @@ export default async function ClientMailHistory({
             </p>
           )}
         </div>
-        {full ? (
-          <nav className={styles.historyLinks} aria-label="Filtrar correos">
-            {views.map((view) => (
-              <Link key={view.label} aria-current={filter === view.filter ? "page" : undefined}
-                href={historyUrl({ status: view.filter })}>
-                {view.label}
-              </Link>
-            ))}
-          </nav>
-        ) : (
-          <Link className={styles.textLink} href={historyUrl({})}>Ver historial completo</Link>
-        )}
+        {children}
       </header>
-      {full && (
-        <Form action="/hosting/correos#historial" className={styles.historySearch}>
-          {clientId && <input type="hidden" name="cliente" value={clientId} />}
-          {allClients && <input type="hidden" name="alcance" value="todos" />}
-          {filter && <input type="hidden" name="estado" value={filter} />}
-          <input key={search} type="search" name="buscar" defaultValue={search} maxLength={150}
-            placeholder="Asunto, destinatario o cliente" aria-label="Buscar en el historial" />
-          <select key={mailClass || "todos"} name="clase" aria-label="Tipo de correo" defaultValue={mailClass || ""}>
-            <option value="">Todos los tipos</option>
-            {Object.entries(mailClasses).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
-          </select>
-          <button type="submit">Buscar</button>
-          {(search || mailClass || filter) && <Link href={historyUrl({ clear: true })} className={styles.textLink}>Limpiar</Link>}
-        </Form>
-      )}
+      <nav className={styles.historyLinks} aria-label="Filtrar correos">
+        {views.map((view) => (
+          <Link key={view.label} aria-current={filter === view.filter ? "page" : undefined}
+            prefetch={false} href={historyUrl({ status: view.filter })}>
+            {view.label}
+          </Link>
+        ))}
+      </nav>
+      <Form action={path + "#historial"} className={styles.historySearch}>
+        {Array.from(context, ([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
+        {allClients && <input type="hidden" name="alcance" value="todos" />}
+        {filter && <input type="hidden" name="estado" value={filter} />}
+        <input key={search} type="search" name="buscar" defaultValue={search} maxLength={150}
+          placeholder={embedded ? "Asunto, destinatario o folio" : "Asunto, destinatario o cliente"} aria-label="Buscar en el historial" />
+        <select key={mailClass || "todos"} name="clase" aria-label="Tipo de correo" defaultValue={mailClass || ""}>
+          <option value="">Todos los tipos</option>
+          {Object.entries(mailClasses).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
+        </select>
+        <button type="submit">Buscar</button>
+        {(search || mailClass || filter) && <Link href={historyUrl({ clear: true })} className={styles.textLink}>Limpiar</Link>}
+      </Form>
       {rows.length ? (
         <ul className={styles.historyList}>
           {rows.map((row) => {
             const query = new URLSearchParams({ id: row.id, tipo: row.source });
             if (row.clientId) query.set("cliente", row.clientId);
-            const recover = new URLSearchParams({ recuperar: row.id });
-            if (row.clientId) recover.set("cliente", row.clientId);
+            const recover = new URLSearchParams(directory);
+            recover.set("recuperar", row.id);
+            if (row.clientId) recover.set("vista", "correos");
+            const recoveryPath = row.clientId ? `/clientes/${row.clientId}` : "/hosting/correos";
             return (
               <li id={row.source + "-" + row.id} className={styles.historyRow} key={`${row.source}-${row.id}-${row.status}`}>
                 <div className={styles.historyMessage}>
@@ -122,16 +124,17 @@ export default async function ClientMailHistory({
                   {row.retried ? "Reintentado" : labels[row.status]}
                 </span>
                 <MailReader
+                  checkId={row.checkDelivery ? row.id : undefined}
                   query={query.toString()}
                   subject={row.subject}
-                  recoverUrl={row.canRestore ? `/hosting/correos?${recover}` : undefined}
+                  recoverUrl={row.canRestore ? `${recoveryPath}?${recover}#redactar` : undefined}
                 />
               </li>
             );
           })}
         </ul>
       ) : <p className={styles.empty}>Sin registros de envío para esta vista.</p>}
-      {full && (next || before) && (
+      {(next || before) && (
         <footer className={styles.historyLinks}>
           {before && <Link href={historyUrl({ status: filter })}>Más recientes</Link>}
           {next && <Link href={historyUrl({ status: filter, cursor: next })}>Ver anteriores</Link>}

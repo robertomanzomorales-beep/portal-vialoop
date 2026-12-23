@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
 import { recipientAddress } from "@/lib/recipient-address";
 import { useRouter } from "next/navigation";
@@ -16,47 +17,24 @@ import {
 } from "@/lib/hosting-email";
 import type { ClientSendResult } from "@/lib/client-mail";
 import { resolveHostingRetry, sendHostingEmail } from "./actions";
+import { uncertain, waitForSend } from "./send-status";
 import styles from "./correos.module.css";
 
 type ClientOption = { id: string; name: string; email: string; contactName: string };
-
-const uncertain: ClientSendResult = {
-  status: "pending",
-  message: "Falta confirmar el envío. Tu mensaje sigue aquí. Evita repetirlo hasta verificar el resultado.",
-};
-
-async function waitForSend(id: string, signal: AbortSignal) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(35_000)]);
-  while (!deadline.aborted) {
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
-    if (deadline.aborted) break;
-    try {
-      const response = await fetch(`/hosting/correos/historial?tipo=estado&id=${id}`, {
-        cache: "no-store",
-        signal: AbortSignal.any([deadline, AbortSignal.timeout(5_000)]),
-      });
-      if (response.redirected || response.status === 401) break;
-      if (!response.ok) continue;
-      const result: ClientSendResult = await response.json();
-      if (!result.queued) return result;
-    } catch {
-      // A temporary failure reading the status must never trigger another delivery.
-    }
-  }
-  if (signal.aborted) return uncertain;
-  const latest = await resolveHostingRetry(id).catch(() => null);
-  return latest && !latest.queued ? latest : uncertain;
-}
 
 export default function HostingEmailComposer({
   clients,
   initialClient,
   draft,
   recoveryRequested,
+  historyHref,
+  embedded = false,
 }: {
   clients: ClientOption[];
   initialClient?: ClientOption;
   recoveryRequested?: boolean;
+  historyHref?: string;
+  embedded?: boolean;
   draft?: { id: string; recipient: string; template: HostingEmailTemplate; subject: string; message: string } | null;
 }) {
   const [clientId, setClientId] = useState(initialClient?.id ?? "");
@@ -78,6 +56,9 @@ export default function HostingEmailComposer({
     : [];
   const matchingClient = matchedClients.length === 1 ? matchedClients[0] : undefined;
   const [sending, startSending] = useTransition();
+  const historyLink = historyHref ? (
+    <Link className={styles.textLink} href={historyHref} prefetch={false}>Ver historial</Link>
+  ) : <a className={styles.textLink} href="#historial">Ver historial</a>;
   const router = useRouter();
   const polling = useRef<AbortController | null>(null);
   useEffect(() => () => polling.current?.abort(), []);
@@ -146,7 +127,7 @@ export default function HostingEmailComposer({
 
   function checkStatus() {
     const id = sendId.current;
-    if (!id || sending) return;
+    if (!id || sending || feedback?.superseded) return;
     startSending(async () => {
       const result = await resolveHostingRetry(id).catch(() => null);
       applyResult(result ?? uncertain);
@@ -163,15 +144,17 @@ export default function HostingEmailComposer({
     if (retryOf.current) data.set("retryOf", retryOf.current);
     const controller = new AbortController();
     polling.current = controller;
+    dialog.current?.close();
+    setFeedback(null);
 
     startSending(async () => {
       try {
         let result = await sendHostingEmail(data).catch(() => ({ ...uncertain, queued: true }));
         if (controller.signal.aborted) return;
+        sendId.current = result.attemptId ?? id;
         if (result.queued) {
           setFeedback(result);
-          dialog.current?.close();
-          result = await waitForSend(id, controller.signal);
+          result = await waitForSend(sendId.current, controller.signal);
           if (controller.signal.aborted) return;
           router.refresh();
         }
@@ -187,7 +170,7 @@ export default function HostingEmailComposer({
 
   return (
     <>
-      <div className={styles.workspace}>
+      <div className={styles.workspace} data-draft={hasDraft}>
         <form className={styles.composer} onSubmit={review} ref={form} onChange={() => {
           if (!sending && !blocked && feedback) {
             sendId.current = null;
@@ -199,6 +182,7 @@ export default function HostingEmailComposer({
               <h2>Redactar correo</h2>
               <p>{HOSTING_EMAIL_SENDER} &lt;{HOSTING_EMAIL_ADDRESS}&gt;</p>
             </div>
+            {embedded && <a className={styles.textLink} href="#historial">Volver al historial</a>}
           </div>
 
           <fieldset className={styles.fields} disabled={sending || blocked}>
@@ -261,23 +245,24 @@ export default function HostingEmailComposer({
 
           <div className={styles.formFooter}>
             <div role="status" aria-atomic="true">
+              {sending && !feedback && <p className={styles.feedback}>Enviando a {recipient.trim()}…</p>}
               {feedback && (
                 <p className={styles.feedback} data-status={feedback.status}>
                   {feedback.message}
-                  {!blocked && <>{" "}<a className={styles.textLink} href="#historial">Ver historial</a></>}
+                  {!blocked && <>{" "}{historyLink}</>}
                 </p>
               )}
             </div>
             {blocked ? (
               <>
-                <a className={styles.textLink} href="#historial">Ver historial</a>
+                {historyLink}
                 <button className={styles.secondaryButton} type="button" disabled={sending} onClick={() => {
                   resetMessage();
                   setRecipient(initialClient?.email ?? "");
                   setClientId(initialClient?.id ?? "");
                   setFeedback(null);
                 }}>Nuevo correo</button>
-                {pending && (
+                {pending && !feedback?.superseded && (
                   <button className={styles.primaryButton} type="button" disabled={sending} onClick={checkStatus}>
                     {sending ? "Comprobando…" : "Comprobar envío"}
                   </button>

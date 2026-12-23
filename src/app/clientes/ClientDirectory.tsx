@@ -189,7 +189,7 @@ export default function ClientDirectory({ clients, today }: { clients: Entry[]; 
                   </td>
                   <td>
                     <div className={styles.directoryActions}>
-                      <Link href={`/hosting/correos?cliente=${id}`} prefetch={false} title={`Enviar correo a ${name}`}>
+                      <Link href={`/clientes/${id}${directoryQuery(filtersForReturn, "correos")}#redactar`} prefetch={false} title={`Enviar correo a ${name}`}>
                         <ClientIcon name="mail" /><span>Enviar correo</span>
                       </Link>
                       <Link href={`${ficha}#acceso`} prefetch={false} aria-label={`Acceso a hosting de ${name}`}>Hosting</Link>

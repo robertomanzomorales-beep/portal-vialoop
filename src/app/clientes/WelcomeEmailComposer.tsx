@@ -113,8 +113,7 @@ export default function WelcomeEmailComposer({
         }}
         type="button"
       >
-        <span>Correo de bienvenida</span>
-        <strong>{sentCount > 0 ? "Enviar nuevamente" : "Preparar y enviar"}</strong>
+        {sentCount > 0 ? "Revisar bienvenida de Doris" : "Preparar bienvenida de Doris"}
       </button>
 
       {isOpen ? (

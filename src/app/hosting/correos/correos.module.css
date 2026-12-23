@@ -93,9 +93,25 @@ button.textLink {
   border-bottom-color: currentColor;
 }
 
+.resumeDraft { display: none; }
+
+.mailWorkspace:has([data-draft="true"]) .resumeDraft {
+  display: inline-flex;
+  padding: 4px 0 12px;
+  font-size: var(--portal-font-body);
+  font-weight: var(--portal-weight-label);
+  color: var(--portal-accent);
+}
+
+.resumeDraft:hover { text-decoration: underline; }
+
 .composeView,
 .history {
   scroll-margin-top: 125px;
+}
+
+.mailWorkspace[data-embedded="true"] :is(.composeView, .history) {
+  scroll-margin-top: 320px;
 }
 
 .workspace {
@@ -135,6 +151,9 @@ button.textLink {
   border-bottom: 1px solid var(--portal-border);
   padding: 17px 20px;
 }
+
+.panelHeader > .textLink { flex-shrink: 0; }
+.composer .panelHeader { flex-wrap: wrap; }
 
 .panelHeader h2,
 .dialog h2 {
@@ -327,7 +346,11 @@ button.textLink {
   font-weight: var(--portal-weight-heading);
 }
 
-.history > .historyLinks {
+.history > nav.historyLinks {
+  padding: 10px 20px 0;
+}
+
+.history > footer.historyLinks {
   justify-content: flex-end;
   border-top: 1px solid var(--portal-border);
   padding: 12px 18px;
@@ -442,6 +465,14 @@ button.textLink {
 .queued {
   color: var(--portal-warning);
 }
+
+.historyRow > .readerActions {
+  justify-items: end;
+  align-content: center;
+  gap: 0;
+}
+
+.readerActions a { padding-block: 5px; }
 
 .readButton {
   padding-block: 7px;
@@ -586,7 +617,9 @@ button.textLink {
   .historyContext { grid-column: 1; grid-row: 2; }
   .historyDate { grid-column: 1; grid-row: 3; }
   .status { grid-column: 2; grid-row: 1; justify-self: end; }
-  .historyRow > .readButton { grid-column: 2; grid-row: 2 / 4; min-height: 40px; }
+  .historyRow > .readerActions { grid-column: 2; grid-row: 2 / 4; }
+  .readerActions > * { min-height: 36px; display: inline-flex; align-items: center; }
+  .history > nav.historyLinks { padding-inline: 15px; }
 }
 
 .dialog.testDialog { width: min(460px, calc(100vw - 24px)); font-size: 13px; }

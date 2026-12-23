@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { Prisma } from "@/generated/prisma/client";
 import { requireUser } from "@/lib/auth";
 import { createFlowPayment } from "@/lib/flow";
+import { mailFailure } from "@/lib/client-mail";
 import { protectMailText } from "@/lib/mail-archive";
 import { deliveryInProgress, recipientAddress } from "./delivery";
 import { sendEmail } from "@/lib/mail";
@@ -139,8 +140,6 @@ function quotationDeliveryFailure(
         command?: string;
         responseCode?: number;
         timeoutType?: string;
-        syscall?: string;
-        rejected?: unknown[];
       }
     : {};
 
@@ -160,41 +159,10 @@ function quotationDeliveryFailure(
     };
   }
 
-  if (smtp.command === "RCPT TO" || smtp.rejected?.length) {
-    return {
-      message: "La cotización quedó guardada. El servidor rechazó el correo de destino. Revisa la dirección y vuelve a enviarla desde este folio.",
-      deliveryUnconfirmed: false,
-    };
-  }
-
-  if (
-    smtp.syscall === "connect" ||
-    smtp.code === "EDNS" ||
-    ["CONNECT_TIMEOUT", "GREETING_TIMEOUT", "UPGRADE_TIMEOUT"].includes(smtp.timeoutType ?? "")
-  ) {
-    return {
-      message: "La cotización quedó guardada. El servidor de correo no respondió a la conexión. Puedes reintentar desde este folio.",
-      deliveryUnconfirmed: false,
-    };
-  }
-
-  if (smtp.code === "EAUTH" || smtp.code === "ECONFIG") {
-    return {
-      message: "La cotización quedó guardada. La cuenta de correo de Vialoop requiere revisión antes de enviar.",
-      deliveryUnconfirmed: false,
-    };
-  }
-
-  if (smtp.responseCode && smtp.responseCode >= 400 && smtp.responseCode < 600) {
-    return {
-      message: "La cotización quedó guardada. El servidor de correo rechazó el envío. Puedes reintentar desde este folio.",
-      deliveryUnconfirmed: false,
-    };
-  }
-
+  const failure = mailFailure(error);
   return {
-    message: "La cotización quedó guardada y el envío está por confirmar. Comprueba si el destinatario recibió el correo antes de reenviarlo.",
-    deliveryUnconfirmed: true,
+    message: `La cotización quedó guardada. ${failure.message}`,
+    deliveryUnconfirmed: failure.status === "pending",
   };
 }
 

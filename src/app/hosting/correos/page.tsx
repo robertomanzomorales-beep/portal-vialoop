@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { mailClasses, recoverHostingDraft, type MailClass } from "@/lib/mail-history";
+import { mailFilters, recoverHostingDraft } from "@/lib/mail-history";
 import { prisma } from "@/lib/prisma";
 import ClientMailHistory from "./ClientMailHistory";
 import MailWorkspace from "./MailWorkspace";
@@ -21,15 +21,14 @@ export default async function HostingEmailsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
-  const { cliente, recuperar, estado, antes, buscar, clase, alcance } = await searchParams;
+  const { cliente, recuperar, alcance, ...params } = await searchParams;
   const clientId = typeof cliente === "string" && cliente ? cliente : undefined;
-  const filter = estado === "fallidos" || estado === "pendientes" || estado === "enviados" ? estado : undefined;
-  const mailClass = typeof clase === "string" && Object.hasOwn(mailClasses, clase) ? clase as MailClass : undefined;
-  const search = typeof buscar === "string" ? buscar.trim().slice(0, 150) : "";
-  const before = typeof antes === "string" ? antes : undefined;
+  const { filter, mailClass, search, before } = mailFilters(params);
   const draftId = typeof recuperar === "string" ? recuperar : undefined;
 
   const allClients = Boolean(clientId && alcance === "todos");
+  const filteredHistory = Boolean(filter || mailClass || search || before || allClients);
+  const history = clientId ? `/hosting/correos?cliente=${clientId}#historial` : "/hosting/correos#historial";
 
   const [records, draft] = await Promise.all([
     prisma.client.findMany({
@@ -68,7 +67,7 @@ export default async function HostingEmailsPage({
         )}
       </header>
       <MailWorkspace
-        initialHistory={Boolean(!draftId && (filter || mailClass || search || before || allClients))}
+        initialHistory={!draftId && filteredHistory}
         composer={
           <HostingEmailComposer
             key={clientId || "nuevo"}
@@ -76,11 +75,11 @@ export default async function HostingEmailsPage({
             initialClient={selectedClient}
             draft={draft}
             recoveryRequested={Boolean(draftId)}
+            historyHref={filteredHistory ? history : undefined}
           />
         }
         history={
           <ClientMailHistory
-            full
             clientId={clientId}
             clientName={selectedClient?.name}
             allClients={allClients}

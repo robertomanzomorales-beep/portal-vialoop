@@ -11,6 +11,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import {
   addSupportComment,
+  completeSupportReplyRecord,
   updateSupportRequest,
 } from "../actions";
 import DeleteSupportRequestButton from "../DeleteSupportRequestButton";
@@ -553,6 +554,12 @@ export default async function SupportRequestDetailPage({
                           subject={envelope.subject}
                         />
                       )}
+                      {activity.action === "SUPPORT_REPLY_ACCEPTED" && activity.userId === currentUser.id &&
+                        activity.clientId === request.clientId && (
+                          <RequestForm action={completeSupportReplyRecord.bind(null, request.id, activity.id)}>
+                            <button className={styles.secondaryButton} type="submit">Completar registro sin reenviar</button>
+                          </RequestForm>
+                        )}
                       <div className={styles.activityMeta}>
                         <span>
                           {activity.user?.name ??

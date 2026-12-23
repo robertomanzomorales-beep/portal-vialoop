@@ -51,8 +51,8 @@ export async function reserveReply({ id, request, userId, metadata, body }: Rese
       where: {
         supportRequestId: request.id, clientId: request.clientId,
         OR: [
-          { action: { in: ["SUPPORT_REPLY_SENDING", "SUPPORT_REPLY_UNCONFIRMED"] } },
-          { action: { in: ["SUPPORT_REPLY_ACCEPTED", "SUPPORT_REPLY_SENT"] },
+          { action: { in: ["SUPPORT_REPLY_SENDING", "SUPPORT_REPLY_UNCONFIRMED", "SUPPORT_REPLY_ACCEPTED"] } },
+          { action: "SUPPORT_REPLY_SENT",
             createdAt: { gte: new Date(Date.now() - 120_000) } },
         ],
       },

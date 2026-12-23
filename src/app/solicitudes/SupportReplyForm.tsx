@@ -47,11 +47,13 @@ export default function SupportReplyForm({
   const [reply, formAction, pending] = useActionState(
     async (previous: SupportReplyState, formData: FormData): Promise<SupportReplyState> => {
       if (previous.status === "sent" && formData.get("attemptId") !== previous.attemptId) return previous;
-      if (previous.status === "sentPendingHistory") return previous;
       setEdited(false);
       if (formData.get("recover")) {
         if (!failedId || draft || previous.status !== "idle") return previous;
-        const saved = await recoverSupportReply(requestId, failedId).catch(() => null);
+        const saved = await recoverSupportReply(requestId, failedId).catch(error => {
+          unstable_rethrow(error);
+          return null;
+        });
         if (!saved) return { ...previous, message: "El borrador ya no está disponible. Consulta el historial." };
         restored.current = true;
         setRecipient(saved.recipient);
@@ -61,9 +63,10 @@ export default function SupportReplyForm({
       }
 
       const attemptId = previous.attemptId || initialAttemptId;
+      const completing = previous.status === "sentPendingHistory";
       let result: SupportReplyState;
       try {
-        result = previous.status === "uncertain"
+        result = completing || previous.status === "uncertain"
           ? await checkSupportReply(requestId, attemptId)
           : await sendSupportReply(requestId, previous, formData);
       } catch (error) {
@@ -79,10 +82,14 @@ export default function SupportReplyForm({
         }
       }
 
+      // A missing journal entry can never turn a known acceptance into a new delivery.
+      if (completing && result.status !== "sent") {
+        return { ...previous, message: "El correo ya fue aceptado. Sigue pendiente el registro en la solicitud. Vuelve a completarlo más tarde." };
+      }
       if (result.requestStatus) setRequestStatus(result.requestStatus);
       if (result.status === "sent") setDraft("");
       router.refresh();
-      return result;
+      return { ...result, attemptId: result.attemptId ?? attemptId };
     },
     { status: "idle", message: "", attemptId: initialAttemptId },
   );
@@ -102,6 +109,18 @@ export default function SupportReplyForm({
     : reply.status === "sent"
       ? styles.replySuccess
       : styles.replyError;
+
+  if (reply.status === "sentPendingHistory") {
+    return (
+      <form className={styles.commentForm} action={formAction} aria-busy={busy}>
+        <p role="status" className={styles.replyFeedback + " " + styles.replyAttention}>{reply.message}</p>
+        <button className={styles.secondaryButton} type="submit" disabled={busy}>
+          {pending ? "Registrando…" : "Completar registro sin reenviar"}
+        </button>
+        <a className={styles.textLink} href={`#mensaje-support-reply-${requestId}-${reply.attemptId}`}>Ver correo</a>
+      </form>
+    );
+  }
 
   return (
     <form
@@ -191,8 +210,6 @@ export default function SupportReplyForm({
         <button className={styles.secondaryButton} type="submit" disabled={busy} formNoValidate>
           {pending ? "Consultando…" : "Comprobar envío"}
         </button>
-      ) : blocked ? (
-        <a href="#historial" className={styles.textLink}>Ver historial</a>
       ) : (
         <div className={styles.replyActions}>
           <button className={styles.secondaryButton} type="button" disabled={busy || !draft.trim()}

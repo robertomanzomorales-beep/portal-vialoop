@@ -15,7 +15,8 @@ type Props = {
 
 export default function HostingFields({ version, admin, access, domain, managePassword }: Props) {
   const panel = useRef<HTMLInputElement>(null);
-  const [remove, setRemove] = useState(false);
+  const [passwordAction, setPasswordAction] = useState("keep");
+  const remove = passwordAction === "remove";
   const suggested = suggestedPanel(domain);
 
   return (
@@ -38,7 +39,7 @@ export default function HostingFields({ version, admin, access, domain, managePa
       )}
       <label className={styles.field}>
         <span>Usuario de cPanel</span>
-        <input name="hostingUsername" defaultValue={access?.username} autoComplete="off" spellCheck={false}
+        <input name="hostingUsername" defaultValue={access?.username} required={access?.hasPassword && !remove} autoComplete="off" spellCheck={false}
           autoCapitalize="none" placeholder="Usuario de acceso" />
       </label>
       <label className={styles.field}>
@@ -48,18 +49,31 @@ export default function HostingFields({ version, admin, access, domain, managePa
       </label>
       {admin && managePassword && (
         <div className={`${styles.fullWidth} ${accessStyles.secretInput}`}>
-          <label className={styles.field}>
-            <span>{access?.hasPassword ? "Nueva contraseña" : "Contraseña de cPanel"}</span>
-            <input name="hostingPassword" type="password" maxLength={1024} autoComplete="new-password"
-              disabled={remove} placeholder={access?.hasPassword ? "En blanco conserva la contraseña actual" : "Opcional"} />
-          </label>
-          <small>Se guarda cifrada y solo pueden consultarla los administradores.</small>
           {access?.hasPassword && (
-            <label className={accessStyles.remove}>
-              <input type="checkbox" name="removeHostingPassword" checked={remove}
-                onChange={event => setRemove(event.target.checked)} />
-              Eliminar contraseña guardada
+            <label className={styles.field}>
+              <span>Contraseña de cPanel</span>
+              <select value={passwordAction} onChange={event => setPasswordAction(event.target.value)}>
+                <option value="keep">Conservar contraseña guardada</option>
+                <option value="replace">Cambiar contraseña guardada</option>
+                <option value="remove">Eliminar contraseña guardada</option>
+              </select>
             </label>
+          )}
+          {(!access?.hasPassword || passwordAction === "replace") && (
+            <>
+              <label className={styles.field}>
+                <span>{access?.hasPassword ? "Nueva contraseña" : "Contraseña de cPanel"}</span>
+                <input name="hostingPassword" type="password" maxLength={1024} autoComplete="new-password"
+                  required={access?.hasPassword} placeholder={access?.hasPassword ? undefined : "Opcional"} />
+              </label>
+              <small>Se guarda cifrada y solo pueden consultarla los administradores.</small>
+            </>
+          )}
+          {remove && (
+            <>
+              <input type="hidden" name="removeHostingPassword" value="on" />
+              <small role="alert">Al guardar se eliminará la contraseña de la ficha. La clave del servidor seguirá vigente.</small>
+            </>
           )}
         </div>
       )}

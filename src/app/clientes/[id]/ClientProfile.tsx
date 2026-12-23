@@ -210,7 +210,7 @@ export default async function ClientProfile({
               <div>
                 <dt>Correo</dt>
                 <dd>{client.email ? (
-                  <Link href={`/hosting/correos?cliente=${clientId}`} className={styles.textLink}>{client.email}</Link>
+                  <Link href={`${ficha}${directory ? directory + "&" : "?"}vista=correos#redactar`} className={styles.textLink}>{client.email}</Link>
                 ) : <Link className={styles.textLink} href={`${editor}#contacto`}>Agregar correo</Link>}</dd>
               </div>
               <div>

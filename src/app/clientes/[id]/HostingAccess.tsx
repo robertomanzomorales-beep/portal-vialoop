@@ -54,15 +54,17 @@ function CopyValue({ value, label }: { value: string; label: string }) {
 
 function Password({ clientId, projectId, version }: Account) {
   const [password, setPassword] = useState("");
-  const [error, setError] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<"show" | "copy" | null>(null);
+  const [copied, setCopied] = useState(false);
   const request = useRef<symbol | null>(null);
 
   useEffect(() => {
     function hide() {
       request.current = null;
       setPassword("");
-      setBusy(false);
+      setBusy(null);
+      setCopied(false);
     }
     window.addEventListener("blur", hide);
     window.addEventListener("pagehide", hide);
@@ -77,35 +79,61 @@ function Password({ clientId, projectId, version }: Account) {
     };
   }, [password]);
 
-  async function toggle() {
-    if (password) {
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  async function access(action: "copy" | "show") {
+    if (busy) return;
+    setError("");
+    setCopied(false);
+    if (password && action === "show") {
       setPassword("");
       return;
     }
     const id = Symbol();
     request.current = id;
-    setBusy(true);
-    setError(false);
+    setBusy(action);
+    let value = password;
     try {
-      const value = await showHostingPassword(clientId, projectId, version);
+      if (!value) value = await showHostingPassword(clientId, projectId, version) ?? "";
       if (request.current !== id || document.hidden) return;
-      if (value) setPassword(value);
-      else setError(true);
+      if (!value) {
+        setError("No se pudo consultar la contraseña. Actualiza la ficha.");
+      } else if (action === "show") {
+        setPassword(value);
+      } else {
+        await navigator.clipboard.writeText(value);
+        if (request.current !== id) return;
+        setPassword("");
+        setCopied(true);
+      }
     } catch (error) {
       unstable_rethrow(error);
-      if (request.current === id) setError(true);
+      if (request.current !== id) return;
+      if (!value) setError("No se pudo consultar la contraseña. Actualiza la ficha.");
+      else setError(password ? "Selecciona la contraseña para copiarla manualmente." : "El navegador bloqueó la copia. Pulsa Mostrar para copiarla manualmente.");
     } finally {
-      if (request.current === id) setBusy(false);
+      if (request.current === id) setBusy(null);
     }
   }
 
   return (
     <div className={styles.password}>
-      {password && <div className={styles.value}><code>{password}</code><CopyValue value={password} label="contraseña" /></div>}
-      <button className={common.textLink} disabled={busy} type="button" onClick={toggle}>
-        {busy ? "Consultando…" : password ? "Ocultar contraseña" : "Mostrar contraseña"}
-      </button>
-      {error && <small role="alert">No se pudo consultar la contraseña. Actualiza la ficha.</small>}
+      {password && <div className={styles.value}><code dir="ltr">{password}</code></div>}
+      <div className={styles.passwordActions}>
+        <button className={common.textLink} disabled={!!busy} type="button" onClick={() => access("copy")}>
+          {busy === "copy" ? "Copiando…" : "Copiar contraseña"}
+        </button>
+        <button className={common.textLink} disabled={!!busy} type="button" onClick={() => access("show")}
+          aria-label={password ? "Ocultar contraseña" : "Mostrar contraseña"} aria-expanded={!!password}>
+          {busy === "show" ? "Consultando…" : password ? "Ocultar" : "Mostrar"}
+        </button>
+      </div>
+      {copied && <p role="status" className={styles.success}>Contraseña copiada.</p>}
+      {error && <small role="alert">{error}</small>}
     </div>
   );
 }
@@ -113,7 +141,8 @@ function Password({ clientId, projectId, version }: Account) {
 export default function HostingAccess({ clientId, projectId, label, domain, provider, admin, version, access }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
-  const [editing, setEditing] = useState(false);
+  const [editingVersion, setEditingVersion] = useState<string | null>(null);
+  const editing = editingVersion !== null;
   const [pending, start] = useTransition();
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -122,6 +151,10 @@ export default function HostingAccess({ clientId, projectId, label, domain, prov
   const details = access && (access.accountReference || access.recoveryEmail || access.credentialReference || access.notes);
   const panel = access?.panelUrl;
   const server = access?.server || (panel && new URL(panel).hostname);
+
+  useEffect(() => {
+    if (editing) dialog.current?.showModal();
+  }, [editing]);
 
   useEffect(() => {
     if (!saved) return;
@@ -168,19 +201,16 @@ export default function HostingAccess({ clientId, projectId, label, domain, prov
         )}
         <div className={styles.actions}>
           {panel && (
-            <a className={common.secondaryButton} href={panel} target="_blank" rel="noopener noreferrer">
+            <a className={common.secondaryButton} href={panel} target="_blank" rel="noopener noreferrer"
+              title="Abrir cPanel en otra pestaña">
               Abrir cPanel
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                <path d="M4 12 12 4M4.5 4H12v7.5" />
-              </svg>
             </a>
           )}
           {mayEdit && (
             <button type="button" className={common.textLink} onClick={() => {
               setSaved(false);
               setError("");
-              setEditing(true);
-              dialog.current?.showModal();
+              setEditingVersion(version);
             }}>{registered ? "Editar acceso" : "Agregar acceso"}</button>
           )}
         </div>
@@ -199,7 +229,7 @@ export default function HostingAccess({ clientId, projectId, label, domain, prov
       {saved && <p role="status" className={styles.success}>Acceso actualizado.</p>}
       {mayEdit && (
         <dialog className={styles.dialog} ref={dialog} aria-labelledby={heading}
-          onCancel={event => { if (pending) event.preventDefault(); }} onClose={() => setEditing(false)}>
+          onCancel={event => { if (pending) event.preventDefault(); }} onClose={() => setEditingVersion(null)}>
           {editing && (
             <form method="post" onSubmit={save} autoComplete="off">
               <header>
@@ -207,7 +237,7 @@ export default function HostingAccess({ clientId, projectId, label, domain, prov
                 <p>{label}</p>
               </header>
               <fieldset disabled={pending}>
-                <HostingFields admin={admin} version={version} access={access} domain={domain} managePassword />
+                <HostingFields admin={admin} version={editingVersion} access={access} domain={domain} managePassword />
               </fieldset>
               <footer>
                 {error && <p role="alert">{error}</p>}

@@ -5,16 +5,20 @@ import { after } from "next/server";
 import { revalidatePath } from "next/cache";
 import { Prisma } from "@/generated/prisma/client";
 import { connectionFailedBeforeSending, sendEmail } from "@/lib/mail";
-import { protectMailText } from "@/lib/mail-archive";
+import { openMailText, protectMailText } from "@/lib/mail-archive";
 import { prisma } from "@/lib/prisma";
 
 export type ClientSendResult = {
   status: "sent" | "failed" | "pending";
   message: string;
   queued?: boolean;
+  retryExpired?: boolean;
   failedId?: string;
+  attemptId?: string;
   superseded?: boolean;
 };
+
+export const hostingRetryWindow = 30_000;
 
 const retrying: ClientSendResult = {
   status: "pending",
@@ -28,20 +32,37 @@ const pending: ClientSendResult = {
 };
 
 export function mailFailure(error: unknown): ClientSendResult {
-  const smtp = error as { code?: string; command?: string; responseCode?: number } | null;
-  const code = smtp?.code;
-  const responseCode = smtp?.responseCode ?? 0;
-  if (connectionFailedBeforeSending(error) || code === "EDNS" || code === "ETLS") {
+  const smtp = error as {
+    code?: string;
+    command?: string;
+    syscall?: string;
+    responseCode?: number;
+    response?: string;
+  } | null;
+  const { code, command, responseCode = 0, response = "" } = smtp ?? {};
+  // A temporary refusal can occur during authentication or recipient checks.
+  if ((responseCode >= 400 && responseCode < 500) || responseCode === 503) {
+    return { status: "failed", message: "El servidor rechazó el envío temporalmente. Vuelve a intentarlo más tarde." };
+  }
+  if (connectionFailedBeforeSending(error) || smtp?.syscall === "connect" || code === "EDNS") {
     return { status: "failed", message: "Falló la conexión con el servidor de correo antes del envío." };
+  }
+  if (code === "ETLS" || code === "EREQUIRETLS") {
+    return { status: "failed", message: "Falló la conexión segura con el servidor de correo antes del envío." };
   }
   if (code === "EAUTH" || code === "ECONFIG") {
     return { status: "failed", message: "Revisa la configuración y el acceso de la cuenta de envío." };
   }
-  if (smtp?.command === "RCPT TO" && responseCode >= 500 && responseCode < 600) {
-    return { status: "failed", message: "El servidor rechazó al destinatario. Confirma su dirección." };
+  // Nodemailer can enforce the advertised SIZE limit before any SMTP reply.
+  if ((code === "EMESSAGE" && command === "MAIL FROM") ||
+      (responseCode >= 500 && /\b5\.(?:3\.4|2\.3)\b|message (?:size|too large)|size limit/i.test(response))) {
+    return { status: "failed", message: "El mensaje supera el tamaño permitido por el servidor. Reduce el contenido o los adjuntos." };
   }
-  if (responseCode >= 400 && responseCode < 500) {
-    return { status: "failed", message: "El servidor rechazó el envío temporalmente. Vuelve a intentarlo más tarde." };
+  if (responseCode >= 500 && /\b5\.7\.\d+\b/.test(response)) {
+    return { status: "failed", message: "Una política del servidor bloqueó el envío. Revisa la cuenta de salida y los permisos de correo." };
+  }
+  if (command === "RCPT TO") {
+    return { status: "failed", message: "El servidor rechazó al destinatario. Confirma su dirección." };
   }
   if (code === "EENVELOPE" || (responseCode >= 500 && responseCode < 600)) {
     return { status: "failed", message: "El servidor rechazó el envío." };
@@ -63,31 +84,67 @@ type ClientMailInput = {
   mail: Parameters<typeof sendEmail>[0];
 };
 
-// The two operators may recover the same rejected email at the same time.
-// Only the first new attempt can claim it. An earlier copy stays readable.
-async function reserveDelivery(entry: Prisma.ActivityLogUncheckedCreateInput, retryOf?: string) {
-  if (!retryOf) {
-    await prisma.activityLog.create({ data: entry });
-    return true;
-  }
+// Compare only recent copies addressed to the same contact. The short lock
+// protects two tabs with different UUIDs and is released before contacting SMTP.
+async function reserveDelivery(
+  entry: Prisma.ActivityLogUncheckedCreateInput,
+  mail: ClientMailInput["mail"],
+  retryOf?: string,
+): Promise<ClientSendResult | null> {
+  const clientId = entry.clientId ?? null;
+  const recipient = mail.to.trim().toLowerCase();
+  const prefix = entry.entityType === "HostingEmail" ? "HOSTING_EMAIL" : "CLIENT_WELCOME_EMAIL";
   return prisma.$transaction(async (tx) => {
-    const where = {
-      id: retryOf, clientId: entry.clientId ?? null,
-      entityType: "HostingEmail", action: "HOSTING_EMAIL_FAILED",
-    };
-    const original = await tx.activityLog.findFirst({ where, select: { metadata: true } });
-    const metadata = original?.metadata;
-    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
-
-    // An HTTP replay with the same id must reach the existing idempotence check.
-    if (metadata.retryId && metadata.retryId !== entry.id) return false;
-    const claimed = await tx.activityLog.updateMany({
-      where: { ...where, metadata: { equals: metadata } },
-      data: { metadata: { ...metadata, retryId: entry.id } },
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${recipient}, 0))`;
+    const now = Date.now();
+    const recent = await tx.activityLog.findMany({
+      where: {
+        clientId, entityType: entry.entityType,
+        OR: [
+          { action: `${prefix}_SENT`, createdAt: { gte: new Date(now - 120_000) } },
+          { action: { in: [`${prefix}_STARTED`, `${prefix}_QUEUED`, `${prefix}_UNCONFIRMED`] },
+            createdAt: { gte: new Date(now - 15 * 60_000) } },
+        ],
+      },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, action: true, metadata: true, userId: true },
     });
-    if (claimed.count !== 1) return false;
+    for (const row of recent) {
+      const copy = row.metadata as { recipient?: string; subject?: string; protectedText?: string } | null;
+      if (copy?.recipient?.toLowerCase() !== recipient || copy.subject !== mail.subject || !copy.protectedText) continue;
+      const body = openMailText(row.id, copy.protectedText);
+      if (!body || body.replace(/\r\n?/g, "\n") !== mail.text.replace(/\r\n?/g, "\n")) continue;
+      if (row.action === `${prefix}_SENT`) {
+        return { status: "sent", message: `El servidor ya aceptó este correo para ${mail.to}. Evitamos un segundo envío.` };
+      }
+      const canCheck = row.userId === entry.userId && entry.entityType === "HostingEmail";
+      return {
+        status: "pending",
+        attemptId: canCheck ? row.id : undefined,
+        superseded: !canCheck,
+        queued: canCheck && !row.action.endsWith("_UNCONFIRMED"),
+        message: "Ya hay un envío idéntico por confirmar en el historial.",
+      };
+    }
+
+    if (retryOf) {
+      const where = { id: retryOf, clientId, entityType: "HostingEmail", action: "HOSTING_EMAIL_FAILED" };
+      const original = await tx.activityLog.findFirst({ where, select: { metadata: true } });
+      const metadata = original?.metadata;
+      const unavailable: ClientSendResult = {
+        status: "failed", superseded: true,
+        message: "Este borrador ya se reintentó o dejó de estar disponible. Consulta el último envío en el historial.",
+      };
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return unavailable;
+      if (metadata.retryId && metadata.retryId !== entry.id) return unavailable;
+      const claimed = await tx.activityLog.updateMany({
+        where: { ...where, metadata: { equals: metadata } },
+        data: { metadata: { ...metadata, retryId: entry.id } },
+      });
+      if (claimed.count !== 1) return unavailable;
+    }
     await tx.activityLog.create({ data: entry });
-    return true;
+    return null;
   });
 }
 
@@ -96,28 +153,31 @@ export async function sendClientMail({
 }: ClientMailInput): Promise<ClientSendResult> {
   const welcome = entityType === "ClientWelcomeEmail";
   const prefix = welcome ? "CLIENT_WELCOME_EMAIL" : "HOSTING_EMAIL";
+  let protectedText: string;
+  try {
+    protectedText = protectMailText(id, mail.text);
+  } catch {
+    return { status: "failed", message: "Envío detenido al proteger la copia del correo. Tu mensaje sigue en el formulario." };
+  }
   const details = {
     ...metadata,
     subject: mail.subject,
     recipient: mail.to,
-    protectedText: protectMailText(id, mail.text),
+    protectedText,
   };
 
   try {
     const retryOf = !welcome && typeof metadata.retryOf === "string" ? metadata.retryOf : undefined;
-    const reserved = await reserveDelivery({
+    const existing = await reserveDelivery({
       id, userId, clientId, entityType,
       entityId: welcome ? clientId : id,
       action: `${prefix}_STARTED`,
       description: mail.subject,
       metadata: details,
-    }, retryOf);
-    if (!reserved) {
+    }, mail, retryOf);
+    if (existing) {
       refreshClientMail(clientId);
-      return {
-        status: "failed", superseded: true,
-        message: "Este borrador ya se reintentó o dejó de estar disponible. Consulta el último envío en el historial.",
-      };
+      return existing;
     }
   } catch (error) {
     if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) {
@@ -154,7 +214,7 @@ export async function expireHostingRetries(attempt?: { id: string; userId: strin
     where: {
       ...attempt,
       action: "HOSTING_EMAIL_QUEUED",
-      createdAt: { lt: new Date(Date.now() - 30_000) },
+      createdAt: { lt: new Date(Date.now() - hostingRetryWindow) },
     },
     data: { action: "HOSTING_EMAIL_FAILED" },
   });

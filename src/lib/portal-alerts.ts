@@ -151,10 +151,10 @@ function mailAlertHref(log: MailHeader, failed: boolean) {
     if (record) return record.href;
   }
   const params = new URLSearchParams({ estado: failed ? "fallidos" : "pendientes" });
-  if (log.clientId) params.set("cliente", log.clientId);
+  if (log.clientId) params.set("vista", "correos");
   // Position the attempt at the top even beyond the first page of history.
   params.set("antes", `${log.createdAt.getTime() + 1}~${log.id}`);
-  return `/hosting/correos?${params}#correo-${log.id}`;
+  return `${log.clientId ? "/clientes/" + log.clientId : "/hosting/correos"}?${params}#correo-${log.id}`;
 }
 
 function getMailAlerts(logs: MailHeader[], pendingIds: Set<string>, chargeIds: Set<string>) {

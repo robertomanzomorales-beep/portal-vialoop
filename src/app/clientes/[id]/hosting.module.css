@@ -66,8 +66,15 @@
   align-items: center;
   justify-content: flex-end;
 }
-.actions a { gap: 6px; min-height: 35px; padding-inline: 12px; }
+.actions a { min-height: 35px; padding-inline: 12px; }
 .actions button, .password button { cursor: pointer; min-height: 30px; }
+.passwordActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 14px;
+}
+.passwordActions button:last-child { color: var(--portal-muted); }
 .password .value { margin-block: 4px; }
 .password small, .dialog [role="alert"] { color: var(--portal-danger); display: block; }
 .success { margin: 6px 0 0; font-size: 13px; color: var(--portal-success); }
@@ -106,9 +113,7 @@
 .dialog footer p { flex-basis: 100%; font-size: 13px; }
 .secretInput { min-width: 0; }
 .secretInput small { line-height: 1.5; }
-.secretInput input:disabled { opacity: .55; }
-.remove { display: flex; align-items: center; gap: 8px; margin-top: 9px; font-size: 13px; cursor: pointer; }
-.remove input { width: 16px; height: 16px; accent-color: var(--portal-action); }
+.secretInput label + label { margin-top: 10px; }
 .suggestion { margin-top: -6px; overflow-wrap: anywhere; }
 .suggestion button { text-align: left; cursor: pointer; }
 @container portal-content (max-width: 850px) {
@@ -121,12 +126,13 @@
   .actions { justify-content: flex-start; flex-wrap: wrap; gap: 4px 12px; }
   .actions a, .actions button { min-height: 38px; }
   .copy button { height: 36px; width: 36px; }
+  .passwordActions button { min-height: 38px; }
 }
 @media (max-width: 560px) {
   .dialog fieldset > div { grid-template-columns: minmax(0, 1fr); }
-  .dialog fieldset label input, .dialog fieldset textarea { font-size: 16px; }
+  .dialog fieldset label input, .dialog fieldset select, .dialog fieldset textarea { font-size: 16px; }
   .dialog header { padding: 16px 16px 0; }
   .dialog fieldset { padding: 14px 16px; }
   .dialog footer { padding: 12px; gap: 8px; }
-  .dialog footer button { min-width: 0; padding-inline: 10px; }
+  .dialog footer button { min-width: 0; width: auto; padding-inline: 10px; }
 }
