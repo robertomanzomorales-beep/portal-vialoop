@@ -27,7 +27,7 @@ function json(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 }
 
-function quotationReference(quotationId: string) {
+export function quotationReference(quotationId: string) {
   return `[quotation:${quotationId}]`;
 }
 
@@ -68,37 +68,34 @@ function serviceName(quotation: QuotationMetadata) {
   );
 }
 
+export async function findQuotationSale(
+  db: Prisma.TransactionClient,
+  quotationId: string,
+  quotation: QuotationMetadata,
+) {
+  if (quotation.saleId) {
+    const direct = await db.sale.findUnique({
+      where: { id: quotation.saleId, clientId: quotation.clientId },
+    });
+    if (direct) return direct;
+  }
+  return db.sale.findFirst({
+    where: { clientId: quotation.clientId, notes: { contains: quotationReference(quotationId) } },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
 export async function ensureQuotationSale(
   transaction: Prisma.TransactionClient,
   quotationId: string,
   quotation: QuotationMetadata,
 ) {
-  const directSale = quotation.saleId
-    ? await transaction.sale.findUnique({
-        where: { id: quotation.saleId },
-      })
-    : null;
-
-  if (
-    directSale?.status === "ACTIVE" &&
-    directSale.clientId === quotation.clientId
-  ) {
-    return directSale;
-  }
-
   const reference = quotationReference(quotationId);
-  const linkedSale = await transaction.sale.findFirst({
-    where: {
-      clientId: quotation.clientId,
-      status: "ACTIVE",
-      notes: { contains: reference },
-    },
-    orderBy: { createdAt: "desc" },
-  });
-
-  if (linkedSale) {
-    return linkedSale;
+  const linkedSale = await findQuotationSale(transaction, quotationId, quotation);
+  if (linkedSale?.status === "CANCELLED") {
+    throw new Error("La venta de esta cotización está anulada.");
   }
+  if (linkedSale) return linkedSale;
 
   /*
    * Las cotizaciones aceptadas antes de incorporar el vínculo explícito
@@ -123,7 +120,7 @@ export async function ensureQuotationSale(
 
   if (legacyCandidates.length === 1) {
     return transaction.sale.update({
-      where: { id: legacyCandidates[0].id },
+      where: { id: legacyCandidates[0].id, updatedAt: legacyCandidates[0].updatedAt, status: "ACTIVE" },
       data: {
         notes: appendNote(
           legacyCandidates[0].notes,
@@ -181,7 +178,7 @@ export async function preventOverlappingFlow(tx: Prisma.TransactionClient, saleI
   const link = await saleQuotation(tx, saleId);
   if (!link) return;
   const issued = await tx.payment.findFirst({
-    where: { ...link.chargeWhere, flowOrders: { some: { status: { in: ["PENDING", "PAID"] } } } },
+    where: { ...link.chargeWhere, flowOrders: { some: { status: { in: ["PENDING", "ERROR", "PAID"] } } } },
     select: { id: true },
   });
   if (issued) {

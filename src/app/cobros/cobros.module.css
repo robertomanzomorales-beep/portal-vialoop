@@ -400,6 +400,38 @@
   font-size: 1.15rem;
 }
 
+.balancePreview,
+.checkTransfer {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px 10px;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-font-body);
+  line-height: 1.5;
+}
+
+.balancePreview {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.balancePreview strong {
+  color: var(--portal-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.balancePreview small {
+  flex-basis: 100%;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-label);
+}
+
+.checkTransfer input {
+  flex: none;
+  accent-color: var(--portal-accent);
+}
+
 .successMessage,
 .errorMessage {
   border-radius: 9px;

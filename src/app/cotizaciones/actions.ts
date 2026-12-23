@@ -19,6 +19,7 @@ import {
 import { buildQuotationEmail } from "@/lib/quotation-email";
 import {
   ensureQuotationSale,
+  findQuotationSale,
   updateQuotationFromSale,
   synchronizeQuotationPaymentToSale,
 } from "@/lib/quotation-sales";
@@ -125,12 +126,6 @@ function getSender(value: string) {
     email: "dloayza@vialoop.cl",
     role: "Ventas y Gestión Web & Hosting",
   };
-}
-
-function errorMessage(error: unknown) {
-  return error instanceof Error
-    ? error.message
-    : "No fue posible enviar la cotización.";
 }
 
 function quotationDeliveryFailure(
@@ -246,100 +241,44 @@ function flowCommerceOrder(quotationId: string) {
   return `PVQ-${quotationReference}-${Date.now()}-${suffix}`;
 }
 
-async function createQuotationFlowPayment({
-  quotationId,
-  quotationNumber,
-  clientId,
-  recipientEmail,
-  amount,
-  dueDate,
-  previousPaymentId,
-}: {
-  quotationId: string;
-  quotationNumber: string;
-  clientId: string;
-  recipientEmail: string;
-  amount: number;
-  dueDate: string;
-  previousPaymentId?: string;
-}) {
-  const payment = await prisma.payment.create({
-    data: {
-      clientId,
-      description: `Pago de cotización ${quotationNumber}`,
-      amount,
-      dueDate: new Date(`${dueDate}T12:00:00.000Z`),
-      status: "PENDING",
-      method: "FLOW",
-      reference: `quotation:${quotationId}`,
-      notes: `Enlace Flow generado desde ${quotationNumber}.`,
-    },
+// Reserve the reference before contacting Flow. The payment, order and sale
+// are stored together only after we receive a usable response.
+async function prepareQuotationFlowOrder(
+  quotationId: string,
+  quotation: QuotationMetadata,
+  paymentId: string,
+) {
+  const commerceOrder = flowCommerceOrder(quotationId);
+  const subject = `Pago de cotización ${quotation.number}`;
+  const appUrl = flowAppUrl();
+  const optional = {
+    source: "quotation",
+    quotationId,
+    quotationNumber: quotation.number,
+    paymentId,
+    clientId: quotation.clientId,
+  };
+  const flow = await createFlowPayment({
+    signal: AbortSignal.timeout(8_000),
+    commerceOrder,
+    subject,
+    amount: quotation.totalAmount,
+    email: quotation.recipientEmail,
+    urlConfirmation: `${appUrl}/api/flow/confirmacion`,
+    urlReturn: `${appUrl}/api/flow/retorno`,
+    optional,
   });
 
-  try {
-    const commerceOrder = flowCommerceOrder(quotationId);
-    const appUrl = flowAppUrl();
-    const flow = await createFlowPayment({
-      signal: AbortSignal.timeout(8_000),
-      commerceOrder,
-      subject: `Cotización ${quotationNumber}`,
-      amount,
-      email: recipientEmail,
-      urlConfirmation: `${appUrl}/api/flow/confirmacion`,
-      urlReturn: `${appUrl}/api/flow/retorno`,
-      optional: {
-        source: "quotation",
-        quotationId,
-        quotationNumber,
-        paymentId: payment.id,
-        clientId,
-      },
-    });
-
-    await prisma.$transaction([
-      prisma.flowOrder.create({
-        data: {
-          paymentId: payment.id,
-          commerceOrder,
-          flowOrder: flow.flowOrder,
-          token: flow.token,
-          paymentUrl: flow.url,
-          status: "PENDING",
-          amount,
-          payerEmail: recipientEmail,
-          subject: `Cotización ${quotationNumber}`,
-          rawResponse: {
-            source: "quotation",
-            quotationId,
-            quotationNumber,
-            paymentUrl: flow.url,
-          },
-        },
-      }),
-      ...(previousPaymentId
-        ? [
-            prisma.payment.updateMany({
-              where: {
-                id: previousPaymentId,
-                status: { in: ["PENDING", "OVERDUE"] },
-              },
-              data: {
-                status: "CANCELLED",
-                notes: `Enlace reemplazado por una nueva versión de ${quotationNumber}.`,
-              },
-            }),
-          ]
-        : []),
-    ]);
-
-    return {
-      paymentId: payment.id,
-      paymentUrl: flow.url,
-    };
-  } catch (error) {
-    await prisma.payment.delete({ where: { id: payment.id } }).catch(() => undefined);
-    throw error;
-  }
+  return {
+    commerceOrder,
+    flowOrder: flow.flowOrder,
+    token: flow.token,
+    paymentUrl: flow.url,
+    amount: quotation.totalAmount,
+    payerEmail: quotation.recipientEmail,
+    subject,
+    rawResponse: { ...optional, paymentUrl: flow.url },
+  };
 }
 
 function accepting(log: { action: string; metadata: Prisma.JsonValue }) {
@@ -450,7 +389,8 @@ export async function createAndSendQuotation(
   if (
     existingQuotation &&
     (existingQuotation.saleId || existingQuotation.commercialStatus === "ACCEPTED" ||
-      existingQuotation.commercialStatus === "PAID")
+      existingQuotation.commercialStatus === "PAID" ||
+      await findQuotationSale(prisma, editQuotationId, existingQuotation))
   ) {
     return {
       ok: false,
@@ -778,7 +718,7 @@ export async function acceptQuotation(
     return { ok: false, message: "Esta cotización cambió. Revisa la versión actual antes de aceptarla." };
   }
   try {
-    return await completeAcceptance(quotationLog, quotation, user);
+    return await completeAcceptance(quotationLog, quotation, user, acceptingAt);
   } finally {
     // Successful acceptance replaces the claim. Release it on any early return.
     await prisma.activityLog.updateMany({
@@ -799,6 +739,7 @@ async function completeAcceptance(
   quotationLog: { id: string },
   quotation: QuotationMetadata,
   user: { id: string; name: string },
+  acceptingAt: string,
 ): Promise<AcceptQuotationResult> {
   const existingPayment = await prisma.payment.findFirst({
     where: {
@@ -810,7 +751,7 @@ async function completeAcceptance(
       OR: [
         { reference: `quotation:${quotationLog.id}` },
         ...(quotation.flowPaymentId
-          ? [{ id: quotation.flowPaymentId }]
+          ? [{ id: quotation.flowPaymentId, OR: [{ reference: null }, { reference: "" }] }]
           : []),
       ],
     },
@@ -826,20 +767,17 @@ async function completeAcceptance(
     },
   });
 
-  if (quotation.saleId) {
-    const currentSale = await prisma.sale.findFirst({
-      where: { id: quotation.saleId, clientId: quotation.clientId },
-      select: { number: true, status: true, payments: { select: { id: true }, take: 1 } },
-    });
-    if (currentSale?.status === "CANCELLED") {
-      return { ok: false, message: "La venta está anulada. Duplica la propuesta para generar una nueva cotización." };
-    }
-    if (currentSale?.payments.length) {
-      return {
-        ok: true,
-        message: `La venta N.º ${currentSale.number} ya registra pagos. Gestiona el saldo desde Ventas.`,
-      };
-    }
+  const currentSale = await findQuotationSale(prisma, quotationLog.id, quotation);
+  if (currentSale?.status === "CANCELLED") {
+    return { ok: false, message: "La venta está anulada. Duplica la propuesta para generar una nueva cotización." };
+  }
+  if (currentSale && await prisma.salePayment.findFirst({
+    where: { saleId: currentSale.id }, select: { id: true },
+  })) {
+    return {
+      ok: true,
+      message: `La venta N.º ${currentSale.number} ya registra pagos. Gestiona el saldo desde Ventas.`,
+    };
   }
 
   if (
@@ -911,6 +849,8 @@ async function completeAcceptance(
     revalidatePath("/");
     revalidatePath("/cotizaciones");
     revalidatePath("/ventas");
+    revalidatePath("/pagos");
+    revalidatePath("/cobros");
     revalidatePath(`/clientes/${quotation.clientId}`);
 
     return {
@@ -922,8 +862,8 @@ async function completeAcceptance(
   }
 
   if (
-    quotation.commercialStatus !== "SENT" &&
-    quotation.commercialStatus !== "ACCEPTED"
+    quotation.commercialStatus !== "ACCEPTED" &&
+    (quotation.commercialStatus !== "SENT" || quotation.emailStatus !== "SENT")
   ) {
     return {
       ok: false,
@@ -937,47 +877,23 @@ async function completeAcceptance(
     quotation.validUntil && quotation.validUntil >= today
       ? quotation.validUntil
       : today;
-  let paymentId = existingPayment?.status === "PENDING" ||
-      existingPayment?.status === "OVERDUE"
-    ? existingPayment.id
-    : "";
-  let paymentUrl = existingPayment?.flowOrders[0]?.paymentUrl ?? "";
-
-  if (!paymentId) {
-    if (quotation.paymentOption === "TRANSFER_FLOW") {
-      try {
-        const flow = await createQuotationFlowPayment({
-          quotationId: quotationLog.id,
-          quotationNumber: quotation.number,
-          clientId: quotation.clientId,
-          recipientEmail: quotation.recipientEmail,
-          amount: quotation.totalAmount,
-          dueDate,
-        });
-        paymentId = flow.paymentId;
-        paymentUrl = flow.paymentUrl;
-      } catch (error) {
-        return {
-          ok: false,
-          message: `No fue posible preparar el cobro Flow: ${errorMessage(error)}`,
-        };
-      }
-    } else {
-      const payment = await prisma.payment.create({
-        data: {
-          clientId: quotation.clientId,
-          description: `Pago de cotización ${quotation.number}`,
-          amount: quotation.totalAmount,
-          dueDate: new Date(`${dueDate}T12:00:00.000Z`),
-          status: "PENDING",
-          method: "BANK_TRANSFER",
-          reference: `quotation:${quotationLog.id}`,
-          notes: `${quotation.number} aceptada; pago pendiente por transferencia.`,
-        },
+  const paymentId = existingPayment?.id ?? randomUUID();
+  let order: Awaited<ReturnType<typeof prepareQuotationFlowOrder>> | undefined;
+  if (!existingPayment && quotation.paymentOption === "TRANSFER_FLOW") {
+    try {
+      order = await prepareQuotationFlowOrder(quotationLog.id, quotation, paymentId);
+    } catch (error) {
+      console.error("No se pudo preparar el cobro Flow de la cotización", {
+        quotationId: quotationLog.id,
+        reason: error instanceof Error ? error.name : "unknown",
       });
-      paymentId = payment.id;
+      return {
+        ok: false,
+        message: "Flow no pudo generar el enlace. Vuelve a intentarlo desde este folio.",
+      };
     }
   }
+  const paymentUrl = order?.paymentUrl ?? existingPayment?.flowOrders[0]?.paymentUrl;
 
   const newlyAccepted = quotation.commercialStatus !== "ACCEPTED";
   const acceptedAt = quotation.acceptedAt ?? new Date().toISOString();
@@ -1023,13 +939,50 @@ async function completeAcceptance(
       quotationLog.id,
       acceptedMetadata,
     );
+    const [lockedSale] = await transaction.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "Sale" WHERE id = ${sale.id} AND "clientId" = ${quotation.clientId}
+        AND status = 'ACTIVE' AND "netAmount" = ${quotation.netAmount}
+      FOR UPDATE
+    `;
+    if (!lockedSale) throw new Error("La venta cambió durante la aceptación.");
+
+    if (!existingPayment) {
+      await transaction.payment.create({
+        data: {
+          id: paymentId,
+          clientId: quotation.clientId,
+          description: `Pago de cotización ${quotation.number}`,
+          amount: quotation.totalAmount,
+          dueDate: new Date(`${dueDate}T12:00:00.000Z`),
+          status: "PENDING",
+          method: order ? "FLOW" : "BANK_TRANSFER",
+          reference: `quotation:${quotationLog.id}`,
+          notes: order
+            ? `Enlace Flow generado desde ${quotation.number}.`
+            : `${quotation.number} aceptada. Pago pendiente por transferencia.`,
+          flowOrders: order ? { create: order } : undefined,
+        },
+      });
+    } else {
+      const [current] = await transaction.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Payment"
+        WHERE id = ${paymentId} AND "updatedAt" = ${existingPayment.updatedAt}
+          AND status IN ('PENDING', 'OVERDUE')
+        FOR UPDATE
+      `;
+      if (!current) throw new Error("El cobro cambió durante la aceptación.");
+    }
     const linkedMetadata: QuotationMetadata = {
       ...acceptedMetadata,
       saleId: sale.id,
     };
 
     await transaction.activityLog.update({
-      where: { id: quotationLog.id },
+      where: {
+        id: quotationLog.id,
+        action: "QUOTATION_ACCEPTING",
+        metadata: { path: ["acceptingAt"], equals: acceptingAt },
+      },
       data: {
         userId: user.id,
         action: "QUOTATION_ACCEPTED",
@@ -1072,7 +1025,6 @@ async function completeAcceptance(
     }
 
     // Legacy acceptances can match a sale that was already partly paid.
-    await transaction.$queryRaw`SELECT id FROM "Sale" WHERE id = ${sale.id} FOR UPDATE`;
     const payments = await transaction.salePayment.aggregate({
       where: { saleId: sale.id }, _sum: { amount: true },
     });
@@ -1084,6 +1036,7 @@ async function completeAcceptance(
   revalidatePath("/");
   revalidatePath("/cotizaciones");
   revalidatePath("/pagos");
+  revalidatePath("/cobros");
   revalidatePath("/ventas");
   revalidatePath(`/clientes/${quotation.clientId}`);
 
@@ -1202,7 +1155,8 @@ export async function deleteQuotation(
     quotation.commercialStatus === "ACCEPTED" ||
     quotation.commercialStatus === "PAID" ||
     quotation.saleId ||
-    settledPayment
+    settledPayment ||
+    await findQuotationSale(prisma, quotationId, quotation)
   ) {
     return {
       ok: false,

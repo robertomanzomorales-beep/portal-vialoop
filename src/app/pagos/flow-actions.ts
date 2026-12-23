@@ -77,17 +77,14 @@ export async function createFlowOrderForPayment(
         _count: collectionFields._count,
 
         flowOrders: {
-          where: {
-            status:
-              "PENDING",
-          },
+          where: { status: { in: ["PENDING", "ERROR"] } },
 
           orderBy: {
             createdAt:
               "desc",
           },
 
-          take: 1,
+          take: 2,
         },
       },
     });
@@ -112,6 +109,9 @@ export async function createFlowOrderForPayment(
 
   const linked = (await getQuotationBalances(prisma, [payment])).get(payment.id);
   const existingFlowOrder = payment.flowOrders[0];
+  if (payment.flowOrders.length > 1 || existingFlowOrder?.status === "ERROR") {
+    redirect(`/pagos?resultado=flow-verificacion-fallida&cobro=${payment.id}`);
+  }
   if (linked && (linked.available !== Number(payment.amount) || linked.remaining !== linked.available ||
       (existingFlowOrder && Number(existingFlowOrder.amount) !== linked.remaining))) {
     redirect(`/pagos?resultado=saldo-cotizacion&cobro=${payment.id}`);
@@ -259,7 +259,7 @@ export async function createFlowOrderForPayment(
       where: {
         id: payment.id, updatedAt: payment.updatedAt, amount: payment.amount,
         status: { in: ["PENDING", "OVERDUE"] },
-        flowOrders: { none: { status: { in: ["PAID", "PENDING"] } } },
+        flowOrders: { none: { status: { in: ["PAID", "PENDING", "ERROR"] } } },
       },
       select: { id: true },
     });

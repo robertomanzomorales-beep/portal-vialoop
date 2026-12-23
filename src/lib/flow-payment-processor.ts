@@ -5,7 +5,7 @@ import {
   parseFlowPaidAt,
   type FlowPaymentStatusResponse,
 } from "@/lib/flow";
-import { getQuotationBalances } from "@/lib/quotation-balances";
+import { InvalidQuotationLink, lockQuotationPayment } from "@/lib/quotation-balances";
 import { synchronizeQuotationPaymentToSale } from "@/lib/quotation-sales";
 
 import { lockRenewal, settleRenewalInTransaction } from "@/lib/renewal-lifecycle";
@@ -180,7 +180,7 @@ async function registerNonPaidStatus({
       const changed = await transaction.flowOrder.updateMany({
         where: {
           id: localFlowOrderId,
-          status: { not: "PAID" },
+          status: { notIn: ["PAID", "CANCELLED"] },
         },
         data: {
           status: mappedStatus,
@@ -196,7 +196,7 @@ async function registerNonPaidStatus({
           where: { id: localFlowOrderId },
           select: { status: true },
         });
-        return current.status === "PAID";
+        return current.status === "PAID" ? "paid" as const : "cancelled" as const;
       }
       if (previousStatus !== mappedStatus) {
         await transaction.activityLog.create({
@@ -225,7 +225,7 @@ async function registerNonPaidStatus({
           },
         });
       }
-      return false;
+      return mapPublicState(flowStatus.status);
     },
   );
 }
@@ -289,7 +289,8 @@ export async function synchronizeFlowPayment(
   const paymentAmount = Number(localFlowOrder.payment.amount);
 
   if (
-    flowAmount !== localOrderAmount || flowAmount !== paymentAmount ||
+    flowAmount !== localOrderAmount ||
+    (flowAmount !== paymentAmount && localFlowOrder.status !== "CANCELLED" && localFlowOrder.status !== "PAID") ||
     flowStatus.currency !== "CLP" ||
     (flowStatus.status === 2 && flowStatus.paymentData?.amount != null && Number(flowStatus.paymentData.amount) !== flowAmount) ||
     (flowStatus.status === 2 && flowStatus.paymentData?.currency != null && flowStatus.paymentData.currency !== "CLP")
@@ -297,7 +298,7 @@ export async function synchronizeFlowPayment(
     await prisma.flowOrder.updateMany({
       where: {
         id: localFlowOrder.id,
-        status: { not: "PAID" },
+        status: { notIn: ["PAID", "CANCELLED"] },
       },
       data: {
         status: "ERROR",
@@ -342,7 +343,7 @@ export async function synchronizeFlowPayment(
   if (
     flowStatus.status !== 2
   ) {
-    const alreadyPaid = await registerNonPaidStatus({
+    const state = await registerNonPaidStatus({
       localFlowOrderId:
         localFlowOrder.id,
       paymentId:
@@ -362,8 +363,8 @@ export async function synchronizeFlowPayment(
         flowStatus.flowOrder,
       commerceOrder:
         flowStatus.commerceOrder,
-      state: alreadyPaid ? "paid" : mapPublicState(flowStatus.status),
-      alreadyProcessed: alreadyPaid,
+      state,
+      alreadyProcessed: state === "paid",
     };
   }
 
@@ -380,13 +381,8 @@ export async function synchronizeFlowPayment(
         const reference = localFlowOrder.payment.reference;
         const renewalId = reference?.startsWith("renewal:") ? reference.slice("renewal:".length) : null;
         if (renewalId) await lockRenewal(transaction, renewalId);
-        if (reference?.startsWith("quotation:")) {
-          const links = await getQuotationBalances(transaction, [localFlowOrder.payment], { lockSales: true });
-          const link = links.get(localFlowOrder.paymentId);
-          if (link && localFlowOrder.payment.status !== "PAID" && link.available < flowAmount) {
-            throw new Error("El saldo de la venta cambió antes de confirmar el pago de Flow.");
-          }
-        }
+        const quotation = await lockQuotationPayment(transaction, localFlowOrder.payment);
+        const resolvedReference = quotation ? `quotation:${quotation.id}` : reference;
 
         const currentFlowOrder =
           await transaction.flowOrder.findUnique({
@@ -408,46 +404,38 @@ export async function synchronizeFlowPayment(
         }
 
         const payment = currentFlowOrder.payment;
-        if (payment.reference !== reference || Number(payment.amount) !== flowAmount) {
+        if (payment.clientId !== localFlowOrder.payment.clientId ||
+            currentFlowOrder.paymentId !== localFlowOrder.paymentId || Number(currentFlowOrder.amount) !== flowAmount ||
+            (payment.reference !== reference && payment.reference !== resolvedReference)) {
           throw new Error("El cobro cambió durante la verificación de Flow.");
         }
 
-        if (
-          payment.status ===
-          "PAID"
-        ) {
+        // A transfer can close a link and reduce the balance while Flow still
+        // hosts the original checkout. Keep the evidence separate from the ledger.
+        const recorded = currentFlowOrder.status === "PAID";
+        const latePayment = currentFlowOrder.status === "CANCELLED" || payment.status === "PAID";
+        if (!recorded && latePayment) {
           await transaction.flowOrder.update({
-            where: {
-              id:
-                currentFlowOrder.id,
-            },
+            where: { id: currentFlowOrder.id },
+            data: { status: "PAID", paidAt, rawResponse },
+          });
+          await transaction.activityLog.create({
             data: {
-              status: "PAID",
-              paidAt:
-                currentFlowOrder.paidAt ??
-                paidAt,
-              rawResponse,
+              clientId: payment.clientId, entityType: "FlowOrder", entityId: currentFlowOrder.id,
+              action: "FLOW_PAYMENT_REVIEW",
+              description: "Flow confirmó un pago después del cierre. Revisa la conciliación.",
+              metadata: { paymentId: payment.id, flowOrder: flowStatus.flowOrder, amount: flowAmount },
             },
           });
-
-          if (payment.reference?.startsWith("quotation:") && currentFlowOrder.status !== "PAID") {
-            await transaction.activityLog.create({
-              data: {
-                clientId: payment.clientId, entityType: "FlowOrder", entityId: currentFlowOrder.id,
-                action: "FLOW_PAYMENT_REVIEW",
-                description: "Flow confirmó una cotización que ya estaba pagada. Revisa la conciliación.",
-                metadata: { paymentId: payment.id, flowOrder: flowStatus.flowOrder, amount: flowAmount },
-              },
-            });
-          } else if (payment.reference?.startsWith("quotation:")) {
-            await synchronizeQuotationPaymentToSale(
+          return { alreadyProcessed: true, confirmationId: null };
+        }
+        if (recorded) {
+          if (quotation && payment.status === "PAID" && payment.method === "FLOW" &&
+              Number(payment.amount) === flowAmount) {
+            const result = await synchronizeQuotationPaymentToSale(
               transaction,
               {
-                quotationId:
-                  payment.reference.replace(
-                    "quotation:",
-                    "",
-                  ),
+                quotationId: quotation.id,
                 paymentId:
                   payment.id,
                 paidAt:
@@ -461,6 +449,7 @@ export async function synchronizeFlowPayment(
                   "FLOW",
               },
             );
+            if (!result.synchronized) throw new InvalidQuotationLink();
           }
 
           return {
@@ -468,6 +457,10 @@ export async function synchronizeFlowPayment(
               true,
             confirmationId: null,
           };
+        }
+
+        if (Number(payment.amount) !== flowAmount || (quotation?.balance && quotation.balance.available < flowAmount)) {
+          throw new Error("El saldo del cobro cambió antes de confirmar el pago de Flow.");
         }
 
         if (
@@ -510,6 +503,7 @@ export async function synchronizeFlowPayment(
           },
           data: {
             status: "PAID",
+            reference: resolvedReference,
             amount:
               flowAmount,
             paidAt,
@@ -519,19 +513,11 @@ export async function synchronizeFlowPayment(
           },
         });
 
-        if (
-          payment.reference?.startsWith(
-            "quotation:",
-          )
-        ) {
-          await synchronizeQuotationPaymentToSale(
+        if (quotation) {
+          const result = await synchronizeQuotationPaymentToSale(
             transaction,
             {
-              quotationId:
-                payment.reference.replace(
-                  "quotation:",
-                  "",
-                ),
+              quotationId: quotation.id,
               paymentId:
                 payment.id,
               paidAt,
@@ -540,6 +526,7 @@ export async function synchronizeFlowPayment(
               method: "FLOW",
             },
           );
+          if (!result.synchronized) throw new InvalidQuotationLink();
         }
 
         const renewal = renewalId && !payment.notes?.includes("[PRUEBA]")

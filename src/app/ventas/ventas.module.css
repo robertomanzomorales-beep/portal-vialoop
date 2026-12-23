@@ -4,6 +4,7 @@
   max-width: 1760px;
   grid-template-columns: minmax(0, 1fr);
   min-height: 100vh;
+  align-content: start;
   gap: 16px;
   font-variant-numeric: tabular-nums;
   margin: 0 auto;
@@ -55,6 +56,7 @@
   margin: 0;
 }
 
+.historyActions,
 .periodTools,
 .historyTools {
   align-items: center;
@@ -1022,6 +1024,22 @@
   gap: 18px;
 }
 
+.paymentPreview {
+  display: grid;
+  gap: 4px;
+  color: var(--portal-muted);
+  font-size: var(--portal-font-body);
+}
+
+.paymentPreview strong {
+  color: var(--portal-text);
+  font-weight: var(--portal-weight-heading);
+}
+
+.financeForm .formActions {
+  flex-wrap: wrap;
+}
+
 .financeSectionHeader {
   gap: 10px;
   flex-wrap: wrap;
@@ -1411,6 +1429,11 @@
     table-layout: fixed;
     width: 100%;
     overflow-wrap: anywhere;
+  }
+
+  .historyActions {
+    width: 100%;
+    justify-content: space-between;
   }
 
   .historyTools {

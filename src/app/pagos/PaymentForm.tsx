@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
-import { cancelPayment, markPaymentAsPaid } from "./actions";
+import { cancelPayment, markPaymentAsPaid, verifyPaymentFlow } from "./actions";
 import { useSaleMatch } from "@/app/renovaciones/useSaleMatch";
 import styles from "./pagos.module.css";
 
@@ -24,6 +24,23 @@ function today() {
 }
 
 const currency = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
+
+function VerifyFlowButton() {
+  const { pending } = useFormStatus();
+  return (
+    <button className={styles.viewButton} type="submit" disabled={pending}>
+      {pending ? "Consultando…" : "Verificar en Flow"}
+    </button>
+  );
+}
+
+export function VerifyFlowForm({ paymentId, version }: Pick<Props, "paymentId" | "version">) {
+  return (
+    <form action={verifyPaymentFlow.bind(null, paymentId, version)}>
+      <VerifyFlowButton />
+    </form>
+  );
+}
 
 function CancelButton() {
   const { pending } = useFormStatus();
@@ -62,6 +79,8 @@ export default function PaymentForm({
     enabled: open && !simulation && (Boolean(renewalId) || matchService) && !allowsPartial,
   });
   const partial = allowsPartial && received > 0 && received < amount;
+  const submitLabel = simulation ? "Simular pago" : match.linked ? "Vincular pago" : partial ? "Confirmar abono" : "Confirmar pago";
+  const savingLabel = pendingFlow && !simulation ? "Verificando pago…" : "Registrando…";
 
   async function register(data: FormData) {
     setSaving(true);
@@ -82,7 +101,7 @@ export default function PaymentForm({
         setOpen(true);
         dialog.current?.showModal();
       }}>
-        Registrar pago
+        {pendingFlow ? "Registrar transferencia" : "Registrar pago"}
       </button>
       <dialog
         ref={dialog}
@@ -104,12 +123,18 @@ export default function PaymentForm({
             <div><span>Servicio</span><strong>{description}</strong></div>
             <div><span>Por cobrar</span><strong>{currency.format(amount)}</strong></div>
           </div>
-          {pendingFlow && !simulation && (
-            <p className={styles.noticeMessage}>Hay una orden Flow pendiente. Verifica su estado antes de registrar otro pago.</p>
-          )}
           <form action={register} className={styles.paymentForm}>
             <input type="hidden" name="expectedBalance" value={amount} />
             <input type="hidden" name="expectedVersion" value={version} />
+            {pendingFlow && !simulation && (
+              <label className={styles.checkboxField}>
+                <input name="confirmTransfer" type="checkbox" value="yes" required />
+                <span>
+                  <strong>Recibí la transferencia y el cliente dejará de usar el enlace.</strong>
+                  <small>Consultaremos Flow antes de registrar el abono. Si ya está pagado, se aplicará solo el pago de Flow.</small>
+                </span>
+              </label>
+            )}
             {match.control}
             {match.linked ? (
               <input type="hidden" name="paidAmount" value={received} />
@@ -121,13 +146,15 @@ export default function PaymentForm({
                 </label>
                 <label className={styles.field}>
                   <span>Medio de pago</span>
-                  <select defaultValue="BANK_TRANSFER" name="paymentMethod">
+                  <select key={String(simulation)} defaultValue="BANK_TRANSFER" name="paymentMethod">
                     <option value="BANK_TRANSFER">Transferencia bancaria</option>
-                    <option value="FLOW">Flow</option>
-                    <option value="DEBIT_CARD">Tarjeta de débito</option>
-                    <option value="CREDIT_CARD">Tarjeta de crédito</option>
-                    <option value="CASH">Efectivo</option>
-                    <option value="OTHER">Otro</option>
+                    {(!pendingFlow || simulation) && <>
+                      <option value="FLOW">Flow</option>
+                      <option value="DEBIT_CARD">Tarjeta de débito</option>
+                      <option value="CREDIT_CARD">Tarjeta de crédito</option>
+                      <option value="CASH">Efectivo</option>
+                      <option value="OTHER">Otro</option>
+                    </>}
                   </select>
                 </label>
                 <label className={styles.field}>
@@ -194,7 +221,7 @@ export default function PaymentForm({
             <footer className={styles.modalFooter}>
               <button type="button" className={styles.cancelModalButton} disabled={saving} onClick={() => dialog.current?.close()}>Volver</button>
               <button type="submit" className={styles.submitButton} disabled={saving || match.blocked}>
-                {saving ? "Registrando…" : simulation ? "Simular pago" : match.linked ? "Vincular pago" : partial ? "Confirmar abono" : "Confirmar pago"}
+                {saving ? savingLabel : submitLabel}
               </button>
             </footer>
           </form>

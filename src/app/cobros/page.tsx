@@ -1,7 +1,8 @@
 import { requireUser } from "@/lib/auth";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { chargeBalances } from "./balance";
+import { chargeBalances, unresolvedOrders } from "./balance";
+import { quotationFlowBySale } from "./quotation-flow";
 import CobrosManager, { type ChargeListItem, type ChargeSaleOption } from "./CobrosManager";
 import styles from "./cobros.module.css";
 
@@ -19,7 +20,7 @@ export default async function ChargesPage({
 }) {
   await requireUser();
   const { venta } = await searchParams;
-  const sales = await prisma.sale.findMany({
+  const salesQuery = prisma.sale.findMany({
     where: venta ? { id: typeof venta === "string" ? venta : "" } : {
       OR: [{ status: "ACTIVE" }, { manualCharges: { some: {} } }],
     },
@@ -34,15 +35,16 @@ export default async function ChargesPage({
           id: true, number: true, status: true, amount: true, method: true, recipientEmail: true,
           emailStatus: true, lastAttemptAt: true, lastError: true, updatedAt: true, createdAt: true,
           dueDate: true, concept: true,
-          payment: { select: { paidAt: true } },
+          payment: { select: { paidAt: true, amount: true, method: true } },
           flowOrders: {
-            orderBy: { createdAt: "desc" }, take: 1,
+            ...unresolvedOrders,
             select: { status: true, paymentUrl: true },
           },
         },
       },
     },
   });
+  const [sales, quotationFlow] = await Promise.all([salesQuery, quotationFlowBySale(prisma)]);
 
   const saleOptions: ChargeSaleOption[] = [];
   const charges: ChargeListItem[] = [];
@@ -53,7 +55,8 @@ export default async function ChargesPage({
   for (const sale of sales) {
     const { available, remaining, reserved, openIds } = chargeBalances(sale);
     const clientName = sale.client.tradeName || sale.client.businessName;
-    if (available > 0) {
+    const quotationPaymentId = quotationFlow.get(sale.id);
+    if (available > 0 && !quotationPaymentId) {
       saleOptions.push({
         id: sale.id, number: sale.number, clientName, service: sale.service,
         contactName: sale.client.mainContactName ?? "", email: sale.client.email ?? "",
@@ -68,26 +71,29 @@ export default async function ChargesPage({
       const paid = Boolean(charge.payment) || charge.status === "PAID";
       const open = openIds.has(charge.id);
       const flowOrder = charge.flowOrders[0];
+      const reviewFlow = charge.flowOrders.length > 1 ||
+        (flowOrder?.status === "PAID" && charge.payment?.method !== "FLOW");
       const rejected = charge.status === "REJECTED" && charge.method === "FLOW";
-      const canSend = open || (rejected && available >= Number(charge.amount));
+      const canSend = !quotationPaymentId && !reviewFlow && (open || (rejected && available >= Number(charge.amount)));
+      const received = charge.payment ? Number(charge.payment.amount) : null;
       if (paid) {
-        paidAmount += Number(charge.amount);
+        paidAmount += received ?? Number(charge.amount);
         paidCount++;
       }
       charges.push({
         id: charge.id, number: charge.number, clientName, clientId: sale.client.id,
         saleNumber: sale.number, saleId: sale.id, period: sale.saleDate.toISOString().slice(0, 7),
-        concept: charge.concept, amount: currency.format(Number(charge.amount)),
-        recipientEmail: charge.recipientEmail, method: charge.method === "FLOW" ? "FLOW" : "BANK_TRANSFER",
+        concept: charge.concept, amount: Number(charge.amount), received, quotationPaymentId, reviewFlow,
+        recipientEmail: charge.recipientEmail, method: (charge.payment?.method ?? charge.method) === "FLOW" ? "FLOW" : "BANK_TRANSFER",
         status: paid ? "PAID" : charge.status, open, canSend,
-        remaining: currency.format(remaining),
+        remaining,
         emailStatus: charge.emailStatus,
         unconfirmed: Boolean(charge.lastAttemptAt) && charge.emailStatus === "PENDING",
         dueDate: charge.dueDate ? calendarDate.format(charge.dueDate) : "",
         paidAt: charge.payment ? calendarDate.format(charge.payment.paidAt) : "",
         createdAt: chileDate.format(charge.createdAt), version: charge.updatedAt.toISOString(),
-        canVerify: charge.method === "FLOW" && flowOrder?.status === "PENDING" && !paid && charge.status !== "CANCELLED",
-        paymentUrl: open && flowOrder?.status === "PENDING" ? flowOrder.paymentUrl || "" : "",
+        canVerify: Boolean(flowOrder) && !reviewFlow && !paid && charge.status !== "CANCELLED",
+        paymentUrl: canSend && open && flowOrder?.status === "PENDING" ? flowOrder.paymentUrl || "" : "",
         lastError: charge.lastError ?? "",
       });
     }
@@ -121,7 +127,7 @@ export default async function ChargesPage({
               <small>{openCount === 1 ? "1 solicitud pendiente" : `${openCount} solicitudes pendientes`}</small>
             </article>
             <article>
-              <span>Cobros pagados</span>
+              <span>Pagos recibidos</span>
               <strong>{currency.format(paidAmount)}</strong>
               <small>{paidCount === 1 ? "1 cobro confirmado" : `${paidCount} cobros confirmados`}</small>
             </article>
@@ -139,6 +145,7 @@ export default async function ChargesPage({
               saleId={selectedSale?.id}
               saleNumber={selectedSale?.number}
               saleLink={saleLink}
+              quotationPaymentId={selectedSale && quotationFlow.get(selectedSale.id)}
             />
           </section>
         </>

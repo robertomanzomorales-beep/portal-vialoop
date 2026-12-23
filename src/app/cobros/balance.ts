@@ -1,4 +1,11 @@
 import { grossFromNet } from "@/lib/monthly-financials";
+import type { Prisma } from "@/generated/prisma/client";
+
+// A newer rejection must not hide a previous link that can still be paid.
+export const unresolvedOrders = {
+  where: { status: { in: ["PENDING", "ERROR", "PAID"] } },
+  orderBy: { createdAt: "desc" },
+} satisfies Prisma.SaleFlowOrderFindManyArgs;
 
 type BalanceInput = {
   status: string;

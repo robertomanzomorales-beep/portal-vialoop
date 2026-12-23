@@ -3,7 +3,7 @@ import { serviceLabels } from "@/app/clientes/client-view";
 import SalesManager, {
   type SaleListItem,
 } from "./SalesManager";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, requireUser } from "@/lib/auth";
 import {
   type CashMovement,
   closingMetrics,
@@ -13,11 +13,14 @@ import {
   getSalesTrend,
   grossFromNet,
   getMonthlyFinancials,
+  getRecurringSales,
+  linkedServicePayment,
   latestClosingQuery,
   parseFinancialPeriod,
   parseClosedFinancialSummary,
 } from "@/lib/monthly-financials";
 import { prisma } from "@/lib/prisma";
+import { quotationFlowBySale } from "../cobros/quotation-flow";
 import { chargeBalances } from "../cobros/balance";
 import { getMonthlySalesGoal } from "@/lib/sales-goal";
 import { linkedSaleDocuments } from "@/app/pagos/linked-sales";
@@ -37,6 +40,8 @@ type SalesPageProps = {
     cliente?: string;
     periodo?: string;
     vista?: string;
+    buscar?: string;
+    filtro?: string;
   }>;
 };
 
@@ -165,8 +170,115 @@ function CashLedger({ entries, period, showExcess, excess }: {
   );
 }
 
+type SaleOverview = {
+  id: string;
+  number: number;
+  status: SaleListItem["status"];
+  clientId: string;
+  client: { tradeName: string | null; businessName: string };
+  service: string;
+  saleDate: Date;
+  netAmount: unknown;
+  payments: { amount: unknown; paidAt: Date }[];
+};
+
+function saleOverview(sale: SaleOverview, cutoff?: Date) {
+  const netAmount = Number(sale.netAmount);
+  const grossAmount = grossFromNet(netAmount);
+  let paidAmount = 0;
+  let atCutoff = 0;
+  for (const payment of sale.payments) {
+    paidAmount += Number(payment.amount);
+    if (!cutoff || payment.paidAt < cutoff) atCutoff += Number(payment.amount);
+  }
+  const balanceAmount = Math.max(0, grossAmount - paidAmount);
+  const financialStatus: SaleListItem["financialStatus"] = paidAmount <= 0 ? "UNPAID" : balanceAmount > 0 ? "PARTIAL" : "PAID";
+  return {
+    id: sale.id,
+    number: sale.number,
+    status: sale.status,
+    clientId: sale.clientId,
+    clientName: sale.client.tradeName || sale.client.businessName,
+    service: sale.service,
+    saleDate: toDateInputValue(sale.saleDate),
+    displayDate: formatDateOnly(sale.saleDate),
+    netAmount,
+    formattedAmount: formatCurrency(netAmount),
+    formattedVatAmount: formatCurrency(grossAmount - netAmount),
+    grossAmount,
+    formattedGrossAmount: formatCurrency(grossAmount),
+    paidAmount,
+    formattedPaidAmount: formatCurrency(paidAmount),
+    balanceAmount,
+    formattedBalanceAmount: formatCurrency(balanceAmount),
+    closingBalance: Math.max(0, grossAmount - atCutoff),
+    financialStatus,
+  };
+}
+
+function recurringItem(payment: Awaited<ReturnType<typeof getRecurringSales>>["recurringSales"][number]) {
+  return {
+    id: payment.id,
+    source: payment.kind,
+    netAmount: payment.net,
+    grossAmount: payment.gross,
+    clientId: payment.clientId,
+    clientName: payment.clientName,
+    service: payment.description,
+    saleDate: payment.date,
+    displayDate: formatDateOnly(new Date(payment.date)),
+    method: payment.method ? getPaymentMethodLabel(payment.method) : "",
+    formattedAmount: formatCurrency(payment.net),
+    formattedVatAmount: formatCurrency(payment.gross - payment.net),
+    formattedGrossAmount: formatCurrency(payment.gross),
+  };
+}
+
+async function SalesArchive({ period, monthLabel, today, filter, search }: {
+  period: string; monthLabel: string; today: string; filter: string; search: string;
+}) {
+  await requireUser();
+  // Load only ledger summaries here. The selected month owns the editable details.
+  const start = createFinancialDateOnly(2020, 1);
+  const end = createFinancialDateOnly(2101, 1);
+  const [sales, { linkedKinds, recurringSales }] = await Promise.all([
+    prisma.sale.findMany({
+      where: { saleDate: { gte: start, lt: end } },
+      orderBy: [{ saleDate: "desc" }, { number: "desc" }],
+      select: {
+        id: true, number: true, status: true, clientId: true, service: true, saleDate: true, netAmount: true,
+        client: { select: { tradeName: true, businessName: true } },
+        payments: { select: { amount: true, paidAt: true, reference: true } },
+      },
+    }),
+    getRecurringSales(start, end),
+  ]);
+  return (
+    <main className={styles.content}>
+      <header className={styles.pageHeader}>
+        <h1>Ventas</h1>
+        <Link className={styles.manageButton} href={`/ventas?periodo=${period}`} prefetch={false}>
+          Volver a {monthLabel.toLowerCase()}
+        </Link>
+      </header>
+      <section className={styles.listPanel} id="historial">
+        <SalesManager key={`history-${filter}-${search}`} today={today} monthLabel={monthLabel} period={period}
+          clients={[]} sales={[]} initialFilter={filter} initialSearch={search}
+          archive={sales.map(sale => ({
+            archived: true,
+            ...saleOverview(sale),
+            linkedKind: linkedKinds.get(linkedServicePayment(sale) ?? ""),
+          }))}
+          recurringSales={recurringSales.map(recurringItem)} />
+      </section>
+    </main>
+  );
+}
+
 export default async function SalesPage({ searchParams }: SalesPageProps) {
-  const { periodo, cliente, vista } = await searchParams;
+  const { periodo, cliente, vista, buscar, filtro } = await searchParams;
+  const search = typeof buscar === "string" ? buscar.slice(0, 160) : "";
+  const filter = typeof filtro === "string" ? filtro : "all";
   const showExcess = vista === "excedentes";
   const showCash = vista === "caja" || showExcess;
   const viewQuery = showCash ? `&vista=${vista}` : "";
@@ -178,6 +290,9 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
   const previousPeriod = createFinancialDateOnly(year, month - 1).toISOString().slice(0, 7);
   const nextPeriod = currentMonth.end.toISOString().slice(0, 7);
   const monthLabel = getMonthLabel(year, month, true);
+  if (vista === "historial") {
+    return <SalesArchive period={period} monthLabel={monthLabel} today={today} filter={filter} search={search} />;
+  }
   const chartStart = createFinancialDateOnly(year, month - 11);
 
   const [
@@ -187,6 +302,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
     recentSales,
     monthlyGoal,
     latestMonthEvent,
+    pendingFlow,
     user,
   ] = await Promise.all([
     prisma.client.findMany({
@@ -264,6 +380,7 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         user: { select: { name: true } },
       },
     }),
+    quotationFlowBySale(prisma),
     getCurrentUser(),
   ]);
 
@@ -317,49 +434,18 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
   });
   const saleItems: SaleListItem[] = recentSales.map((sale) => {
     const { openIds, available } = chargeBalances(sale);
-    const netAmount = Number(sale.netAmount);
-    const grossAmount = grossFromNet(netAmount);
-    const paidAmount = sale.payments.reduce(
-      (sum, payment) => sum + Number(payment.amount),
-      0,
-    );
-    const balanceAmount = Math.max(grossAmount - paidAmount, 0);
-    const paidLater = sale.payments.reduce(
-      (sum, payment) => payment.paidAt >= currentMonth.end ? sum + Number(payment.amount) : sum, 0,
-    );
-    const balanceAtCutoff = Math.max(grossAmount - (paidAmount - paidLater), 0);
-    const financialStatus =
-      paidAmount <= 0
-        ? ("UNPAID" as const)
-        : balanceAmount > 0
-          ? ("PARTIAL" as const)
-          : ("PAID" as const);
-
+    const notes = sale.notes ?? "";
+    const origin = /(?:Referencia de origen: )?\[quotation:[^\]]+\]\.?\n?/;
     return {
-      id: sale.id,
-      number: sale.number,
+      ...saleOverview(sale, currentMonth.end),
       linkedKind: linkedSales.get(sale.id),
-      clientId: sale.clientId,
-      clientName: sale.client.tradeName || sale.client.businessName,
       contactName: sale.client.mainContactName ?? "",
       clientEmail: sale.client.email ?? "",
-      service: sale.service,
-      saleDate: toDateInputValue(sale.saleDate),
-      displayDate: formatDateOnly(sale.saleDate),
-      netAmount,
-      formattedAmount: formatCurrency(netAmount),
-      formattedVatAmount: formatCurrency(grossAmount - netAmount),
-      grossAmount,
-      formattedGrossAmount: formatCurrency(grossAmount),
-      paidAmount,
-      formattedPaidAmount: formatCurrency(paidAmount),
-      balanceAmount,
-      formattedBalanceAmount: formatCurrency(balanceAmount),
-      closingBalance: balanceAtCutoff !== balanceAmount ? formatCurrency(balanceAtCutoff) : undefined,
-      financialStatus,
-      notes: sale.notes ?? "",
+      fromQuotation: origin.test(notes),
+      notes: notes.replace(origin, ""),
       status: sale.status,
       hasCharges: sale._count.manualCharges > 0,
+      flowPaymentId: pendingFlow.get(sale.id),
       available,
       openCharges: sale.manualCharges.filter((charge) => openIds.has(charge.id))
         .map((charge) => ({ id: charge.id, number: charge.number, amount: Number(charge.amount) })),
@@ -447,7 +533,10 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
         <article className={styles.metricCard}>
           <span>Total con IVA</span>
           <strong>{formatCurrency(monthlyGross)}</strong>
-          <small>{period < thisPeriod ? "Por cobrar al fin de mes" : "Por cobrar"} {formatCurrency(summary.accountsReceivable)}</small>
+          <Link className={styles.textButton} prefetch={false}
+            href={`/ventas?periodo=${period}&filtro=${period < thisPeriod ? "closing" : "pending"}#historial`}>
+            {period < thisPeriod ? "Saldo al cierre" : "Por cobrar del mes"} {formatCurrency(summary.accountsReceivable)}
+          </Link>
         </article>
         <article className={styles.metricCard}>
           <span>Caja cobrada</span>
@@ -461,30 +550,19 @@ export default async function SalesPage({ searchParams }: SalesPageProps) {
       {showCash && (
         <CashLedger entries={financials.cashMovements} period={period} showExcess={showExcess} excess={excess} />
       )}
-      <section className={styles.listPanel}>
+      <section className={styles.listPanel} id="historial">
         <SalesManager
           clients={clients.map((client) => ({
             id: client.id,
             name: client.tradeName || client.businessName,
           }))}
           defaultClientId={defaultClientId}
-          key={`sales-${period}-${defaultClientId ?? "all"}`}
+          key={`sales-${period}-${defaultClientId ?? "all"}-${filter}-${search}`}
           monthLabel={monthLabel}
-          recurringSales={recurringSales.map((payment) => ({
-            id: payment.id,
-            source: payment.kind,
-            netAmount: payment.net,
-            grossAmount: payment.gross,
-            clientId: payment.clientId,
-            clientName: payment.clientName,
-            service: payment.description,
-            saleDate: payment.date,
-            displayDate: formatDateOnly(new Date(payment.date)),
-            method: payment.method ? getPaymentMethodLabel(payment.method) : "",
-            formattedAmount: formatCurrency(payment.net),
-            formattedVatAmount: formatCurrency(payment.gross - payment.net),
-            formattedGrossAmount: formatCurrency(payment.gross),
-          }))}
+          period={period}
+          initialSearch={search}
+          initialFilter={filter}
+          recurringSales={recurringSales.map(recurringItem)}
           sales={saleItems}
           today={today}
         />

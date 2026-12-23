@@ -4,7 +4,8 @@ import Link from "next/link";
 import { chileDateKey } from "@/app/clientes/client-view";
 import { deliveryInProgress } from "./delivery";
 import { prisma } from "@/lib/prisma";
-import { parseQuotationMetadata } from "@/lib/quotation";
+import { parseQuotationMetadata, type QuotationMetadata } from "@/lib/quotation";
+import { quotationReference } from "@/lib/quotation-sales";
 import AcceptQuotationButton from "./AcceptQuotationButton";
 import DeleteQuotationButton from "./DeleteQuotationButton";
 import QuotationForm, {
@@ -58,10 +59,31 @@ function quotationTerm(issuedAt: string, validUntil: string) {
   return `${days} día${days === 1 ? "" : "s"} de vigencia`;
 }
 
-function paymentPriority(status: string) {
-  if (status === "PAID") return 3;
-  if (status === "PENDING" || status === "OVERDUE") return 2;
-  return 1;
+function paymentPriority(payment: { status: string; flowOrders: unknown[] }, hasBalance: boolean) {
+  if (payment.status === "PAID") return hasBalance ? 1 : 3;
+  if (payment.status === "PENDING" || payment.status === "OVERDUE") {
+    return hasBalance && payment.flowOrders.length ? 4 : 2;
+  }
+  return 0;
+}
+
+function historyStatus(
+  quote: QuotationMetadata,
+  state: { cancelled: boolean; paid: boolean; accepted: boolean; partial: boolean; expired: boolean; sending: boolean },
+) {
+  if (state.cancelled) return { label: "Venta anulada", style: styles.statusPending };
+  if (state.paid) return { label: "Pagada", style: styles.statusPaid };
+  if (state.accepted) return {
+    label: state.partial ? "Pago parcial" : "Aceptada · pago pendiente",
+    style: styles.statusAccepted,
+  };
+  if (quote.emailStatus === "FAILED") return { label: "No enviada", style: styles.statusFailed };
+  if (quote.emailStatus !== "SENT") return {
+    label: state.sending ? "Enviando…" : "Por confirmar",
+    style: styles.statusPending,
+  };
+  if (state.expired) return { label: "Vencida", style: styles.statusAccepted };
+  return { label: "Enviada · por aceptar", style: styles.statusSent };
 }
 
 type QuotationsPageProps = {
@@ -169,11 +191,24 @@ export default async function QuotationsPage({
   const linkedPaymentIds = quotations
     .map(({ metadata }) => metadata.flowPaymentId)
     .filter((id): id is string => Boolean(id));
-  const saleIds = quotations.flatMap(({ metadata }) => metadata.saleId ? [metadata.saleId] : []);
+  const sourceMetadata = sourceLog ? parseQuotationMetadata(sourceLog.metadata) : null;
+  const linkedQuotes = sourceLog && sourceMetadata && !quotations.some(({ log }) => log.id === sourceLog.id)
+    ? [...quotations, { log: sourceLog, metadata: sourceMetadata }]
+    : quotations;
+  const saleIds = linkedQuotes.flatMap(({ metadata }) => metadata.saleId ? [metadata.saleId] : []);
   const [sales, quotationPayments] = await Promise.all([
-    saleIds.length ? prisma.sale.findMany({
-      where: { id: { in: saleIds } },
-      select: { id: true, clientId: true, saleDate: true, ...balanceFields },
+    linkedQuotes.length ? prisma.sale.findMany({
+      where: {
+        OR: [
+          { id: { in: saleIds } },
+          {
+            clientId: { in: linkedQuotes.map(({ metadata }) => metadata.clientId) },
+            notes: { contains: "[quotation:" },
+          },
+        ],
+      },
+      select: { id: true, clientId: true, number: true, saleDate: true, notes: true, ...balanceFields },
+      orderBy: { createdAt: "desc" },
     }) : [],
     paymentReferences.length > 0
       ? prisma.payment.findMany({
@@ -182,7 +217,7 @@ export default async function QuotationsPage({
             OR: [
               { reference: { in: paymentReferences } },
               ...(linkedPaymentIds.length > 0
-                ? [{ id: { in: linkedPaymentIds } }]
+                ? [{ id: { in: linkedPaymentIds }, OR: [{ reference: null }, { reference: "" }] }]
                 : []),
             ],
           },
@@ -193,17 +228,27 @@ export default async function QuotationsPage({
             status: true,
             amount: true,
             flowOrders: {
-              select: { paymentUrl: true, amount: true },
-              where: { status: "PENDING" },
+              select: { paymentUrl: true, amount: true, status: true },
+              where: { status: { in: ["PENDING", "PAID", "ERROR"] } },
               orderBy: { createdAt: "desc" },
-              take: 1,
+              take: 2,
             },
           },
           orderBy: { createdAt: "desc" },
         })
       : [],
   ]);
-  const salesById = new Map(sales.map(sale => [sale.id, sale]));
+  // Older proposals stored the link only in the sale notes. Resolve them
+  // together, checking the client before exposing any payment details.
+  const salesByQuotation = new Map<string, (typeof sales)[number]>();
+  for (const { log, metadata } of linkedQuotes) {
+    const direct = sales.find(row => row.clientId === metadata.clientId && row.id === metadata.saleId);
+    const sale = direct ?? sales.find(row =>
+      row.clientId === metadata.clientId && row.notes?.includes(quotationReference(log.id)),
+    );
+    if (sale) salesByQuotation.set(log.id, sale);
+  }
+  const balances = new Map(Array.from(salesByQuotation, ([id, sale]) => [id, chargeBalances(sale)]));
   const paymentByQuotation = new Map<string, (typeof quotationPayments)[number]>();
 
   for (const payment of quotationPayments) {
@@ -211,23 +256,21 @@ export default async function QuotationsPage({
       ? payment.reference.replace("quotation:", "")
       : quotations.find(({ metadata }) => metadata.flowPaymentId === payment.id)?.log.id;
 
-    const current = quotationId
-      ? paymentByQuotation.get(quotationId)
-      : null;
-
+    if (!quotationId) continue;
+    const current = paymentByQuotation.get(quotationId);
     const quote = quotations.find(row => row.log.id === quotationId)?.metadata;
-    if (
-      quotationId && quote?.clientId === payment.clientId &&
-      (!current || paymentPriority(payment.status) > paymentPriority(current.status) ||
-        (paymentPriority(payment.status) === paymentPriority(current.status) && quote.flowPaymentId === payment.id))
-    ) {
+    if (quote?.clientId !== payment.clientId) continue;
+    const hasBalance = Boolean(balances.get(quotationId)?.remaining);
+    const priority = paymentPriority(payment, hasBalance);
+    const previous = current ? paymentPriority(current, hasBalance) : -1;
+    if (priority > previous || (priority === previous && quote.flowPaymentId === payment.id)) {
       paymentByQuotation.set(quotationId, payment);
     }
   }
 
   const accepted = new Set(quotations
     .filter(({ log, metadata }) =>
-      metadata.saleId || metadata.commercialStatus === "ACCEPTED" ||
+      salesByQuotation.has(log.id) || metadata.saleId || metadata.commercialStatus === "ACCEPTED" ||
       metadata.commercialStatus === "PAID" ||
       paymentByQuotation.get(log.id)?.status === "PAID",
     )
@@ -237,10 +280,8 @@ export default async function QuotationsPage({
   );
   const quotedAmount = sent.reduce((sum, item) => sum + item.metadata.totalAmount, 0);
   const needsAttention = quotations.length - sent.length;
-  const sourceMetadata = sourceLog
-    ? parseQuotationMetadata(sourceLog.metadata)
-    : null;
   const locked = editar && sourceMetadata && (
+    salesByQuotation.has(editar) ||
     sourceMetadata.saleId || ["ACCEPTED", "PAID"].includes(sourceMetadata.commercialStatus) ||
     deliveryInProgress(sourceMetadata) || accepted.has(editar)
   );
@@ -357,8 +398,7 @@ export default async function QuotationsPage({
             <table>
               <thead>
                 <tr>
-                  <th>Número</th>
-                  <th>Fecha</th>
+                  <th>Cotización</th>
                   <th>Cliente</th>
                   <th>Proyecto</th>
                   <th>Total</th>
@@ -371,10 +411,13 @@ export default async function QuotationsPage({
                 {quotations.map(
                   ({ log, metadata }) => {
                     const payment = paymentByQuotation.get(log.id);
-                    const linked = metadata.saleId ? salesById.get(metadata.saleId) : undefined;
-                    const sale = linked?.clientId === metadata.clientId ? linked : undefined;
+                    const sale = salesByQuotation.get(log.id);
+                    const balance = balances.get(log.id);
                     const salePeriod = sale?.saleDate.toISOString().slice(0, 7);
-                    const balance = sale && chargeBalances(sale);
+                    const saleHref = sale && `/ventas?periodo=${salePeriod}#venta-${sale.id}`;
+                    const cancelled = sale?.status === "CANCELLED";
+                    const paidAmount = sale?.payments.reduce((sum, row) => sum + Number(row.amount), 0) ?? 0;
+                    const excess = Math.max(0, paidAmount - metadata.totalAmount);
                     const sending = deliveryInProgress(metadata);
                     const isPaid = balance
                       ? sale?.status === "ACTIVE" && balance.remaining === 0
@@ -386,25 +429,29 @@ export default async function QuotationsPage({
                       !isAccepted && !isPaid &&
                       metadata.commercialStatus === "SENT" &&
                       metadata.emailStatus === "SENT";
-                    const hasActivePayment =
-                      payment &&
-                      ["PENDING", "OVERDUE", "PAID"].includes(
-                        payment.status,
-                      );
-                    const needsSaleRepair = sale?.status !== "CANCELLED" && (isAccepted || isPaid) &&
-                      (!sale || (!hasActivePayment && !isPaid && balance?.remaining === metadata.totalAmount));
-                    const order = payment?.flowOrders[0];
-                    const flowUrl = order && payment && ["PENDING", "OVERDUE"].includes(payment.status)
-                      && Number(order.amount) === Number(payment.amount)
-                      && (!balance || (balance.remaining === Number(order.amount) && !balance.reserved))
+                    const pendingPayment = payment?.status === "PENDING" || payment?.status === "OVERDUE";
+                    const reserved = balance?.reserved ?? 0;
+                    const needsSaleRepair = !cancelled && (isAccepted || isPaid) &&
+                      (!sale || (!pendingPayment && payment?.status !== "PAID" && !paidAmount && !reserved));
+                    const order = pendingPayment ? payment.flowOrders[0] : undefined;
+                    const flowUrl = order?.status === "PENDING" && payment?.flowOrders.length === 1 &&
+                      Number(order.amount) === Number(payment.amount) && balance?.remaining === Number(order.amount) && !reserved
                       ? order.paymentUrl : undefined;
+                    const canBill = isAccepted && !needsSaleRepair && (balance?.available ?? 0) > 0 && !order;
+                    const acceptedDate = metadata.acceptedAt && new Date(metadata.acceptedAt);
+                    const status = historyStatus(metadata, {
+                      cancelled, paid: isPaid, accepted: isAccepted, partial: paidAmount > 0, expired, sending,
+                    });
 
                     return (
                     <tr key={log.id} id={"cotizacion-" + log.id}>
                       <td>
                         <strong>{metadata.number}</strong>
+                        <small>{metadata.issuedAt ? formatDateKey(metadata.issuedAt) : formatDate(log.createdAt)}</small>
+                        <Link className={styles.pdfLink} href={`/api/cotizaciones/${log.id}/pdf`} target="_blank" prefetch={false}>
+                          Ver PDF
+                        </Link>
                       </td>
-                      <td>{metadata.issuedAt ? formatDateKey(metadata.issuedAt) : formatDate(log.createdAt)}</td>
                       <td>
                         <strong>
                           {log.clientId ? (
@@ -422,57 +469,46 @@ export default async function QuotationsPage({
                         ) : null}
                       </td>
                       <td>
-                        <strong>
-                          {formatCurrency(metadata.totalAmount)}
-                        </strong>
+                        <strong>{formatCurrency(metadata.totalAmount)}</strong>
+                        {paidAmount > 0 && <small>Abonado {formatCurrency(paidAmount)}</small>}
+                        {sale && <small>Venta #{sale.number}</small>}
+                        {excess > 0 && <small className={styles.expired}>Excedente {formatCurrency(excess)}</small>}
                       </td>
                       <td>
-                        <strong className={expired ? styles.expired : undefined}>
-                          {expired ? "Venció " : metadata.validUntil ? "Vence " : ""}{formatDateKey(metadata.validUntil)}
-                        </strong>
-                        <small>{quotationTerm(metadata.issuedAt, metadata.validUntil)}</small>
+                        {acceptedDate && Number.isFinite(acceptedDate.getTime()) ? (
+                          <>
+                            <strong>Aceptada el {formatDate(acceptedDate)}</strong>
+                            {metadata.acceptedBy && <small>Registró {metadata.acceptedBy}</small>}
+                          </>
+                        ) : (
+                          <>
+                            <strong className={expired ? styles.expired : undefined}>
+                              {expired ? "Venció " : metadata.validUntil ? "Hasta " : ""}{formatDateKey(metadata.validUntil)}
+                            </strong>
+                            <small>{quotationTerm(metadata.issuedAt, metadata.validUntil)}</small>
+                          </>
+                        )}
                       </td>
                       <td>
-                        <span
-                          className={`${styles.status} ${
-                            isPaid
-                              ? styles.statusPaid
-                              : isAccepted
-                                ? styles.statusAccepted
-                                : metadata.emailStatus === "FAILED"
-                                ? styles.statusFailed
-                                : metadata.emailStatus === "SENT"
-                                  ? expired ? styles.statusAccepted : styles.statusSent
-                                  : styles.statusPending
-                          }`}
-                        >
-                          {isPaid
-                            ? "Pagada"
-                            : isAccepted
-                              ? sale?.status === "CANCELLED" ? "Venta anulada" :
-                                balance && balance.remaining < metadata.totalAmount
-                                  ? `Saldo ${formatCurrency(balance.remaining)}` : "Aceptada · pago pendiente"
-                              : metadata.emailStatus === "FAILED"
-                              ? "No enviada"
-                              : metadata.emailStatus === "SENT"
-                                ? expired ? "Vencida" : "Enviada · por aceptar"
-                                : sending ? "Enviando…" : "Por confirmar"}
-                        </span>
-                        {metadata.acceptedBy ? (
-                          <small>Aceptó {metadata.acceptedBy}</small>
-                        ) : null}
+                        <span className={`${styles.status} ${status.style}`}>{status.label}</span>
+                        {isAccepted && balance && balance.remaining > 0 && (
+                          <small className={styles.outstanding}>Saldo {formatCurrency(balance.remaining)}</small>
+                        )}
+                        {reserved > 0 && <small>Solicitado {formatCurrency(reserved)}</small>}
+                        {(isAccepted || isPaid) && payment && !cancelled && (pendingPayment || payment.status === "PAID") && (
+                          <Link
+                            className={styles.paymentLink}
+                            prefetch={false}
+                            href={`/pagos?cobro=${payment.id}#pago-${payment.id}`}
+                          >
+                            {order ? "Revisar Flow" : payment.status === "PAID" ? "Ver pago" : "Ver en Pagos"}
+                          </Link>
+                        )}
                       </td>
                       <td>
                         <div
                           className={styles.historyActions}
                         >
-                          <Link
-                            className={styles.pdfLink}
-                            href={`/api/cotizaciones/${log.id}/pdf`}
-                            target="_blank"
-                          >
-                            Ver PDF
-                          </Link>
                           {!isAccepted && !isPaid && !sending ? (
                             <Link
                               className={styles.secondaryHistoryAction}
@@ -503,22 +539,16 @@ export default async function QuotationsPage({
                               version={metadata.deliveryAttemptAt ?? ""}
                             />
                           ) : null}
-                          {salePeriod ? (
-                            <Link
-                              className={styles.secondaryHistoryAction}
-                              href={"/ventas?periodo=" + salePeriod + "#venta-" + metadata.saleId}
-                            >
-                              Ver venta
+                          {saleHref && (
+                            <Link className={styles.secondaryHistoryAction} prefetch={false} href={saleHref}>
+                              {isAccepted && !cancelled ? "Gestionar pagos" : "Ver venta"}
                             </Link>
-                          ) : null}
-                          {(isAccepted || isPaid) && payment ? (
-                            <Link
-                              className={styles.secondaryHistoryAction}
-                              href={`/pagos?cobro=${payment.id}#pago-${payment.id}`}
-                            >
-                              Ver cobro
+                          )}
+                          {sale && (reserved > 0 || canBill) && (
+                            <Link className={styles.acceptButton} prefetch={false} href={`/cobros?venta=${sale.id}`}>
+                              {reserved > 0 ? "Ver cobros" : "Preparar cobro"}
                             </Link>
-                          ) : null}
+                          )}
                           {isAccepted && flowUrl ? (
                             <a
                               className={styles.flowLink}

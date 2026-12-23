@@ -100,7 +100,7 @@ async function applyStatus(
   if (status !== 2) {
     // Return and confirmation can finish out of order. A stale status must
     // never reopen a paid, cancelled or superseded link.
-    if (charge.payment || charge.status === "PAID" || order.status === "PAID") {
+    if (order.status === "PAID") {
       return { ...result, state: "paid", alreadyProcessed: true };
     }
     if (charge.status === "CANCELLED" || order.status === "CANCELLED") {
@@ -116,7 +116,9 @@ async function applyStatus(
       where: { id: order.id },
       data: { status: localState[status], rawResponse },
     });
-    if (charge.flowOrders[0]?.id === order.id && status !== 1) {
+    // A confirmed transfer closes the request, not the external order.
+    // Report Flow's actual status and preserve the transfer if its link expires.
+    if (!charge.payment && charge.status !== "PAID" && charge.flowOrders[0]?.id === order.id && status !== 1) {
       await tx.manualCharge.update({
         where: { id: charge.id },
         data: { status: localState[status] },

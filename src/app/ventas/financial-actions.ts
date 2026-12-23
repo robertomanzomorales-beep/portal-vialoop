@@ -1,6 +1,9 @@
 "use server";
 
-import { updateQuotationFromSale } from "@/lib/quotation-sales";
+import { preventOverlappingFlow, updateQuotationFromSale } from "@/lib/quotation-sales";
+import { serviceDay } from "@/lib/renewal-calendar";
+import { salePaymentDate } from "@/lib/renewal-lifecycle";
+import { duplicateOperation } from "@/lib/sale-payments";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { Prisma, type SalePaymentInvoice } from "@/generated/prisma/client";
@@ -190,6 +193,9 @@ export async function registerSalePayment(
   try {
     const amount = parseMoney(text(formData, "amount"));
     const paidAt = parseDate(text(formData, "paidAt"));
+    if (serviceDay(paidAt) > serviceDay(new Date())) {
+      throw new Error("La fecha del pago debe ser hoy o anterior.");
+    }
     const method = paymentMethod(text(formData, "method"));
     const reference = optionalText(formData, "reference");
     const notes = optionalText(formData, "notes");
@@ -216,6 +222,10 @@ export async function registerSalePayment(
         throw new Error("Parte del saldo tiene cobros abiertos. Confirma el abono en Cobros para evitar duplicarlo.");
       }
 
+      await preventOverlappingFlow(tx, saleId);
+      if (await duplicateOperation(tx, saleId, method, reference)) {
+        throw new Error("Esta operación ya figura en los pagos de la venta. Revisa el número de operación.");
+      }
       const payment = await tx.salePayment.create({
         data: { saleId, amount, paidAt, method, reference, notes },
       });
@@ -336,7 +346,7 @@ async function claimReceipt(
   })).nextValue;
   const details = {
     recipientName, recipientEmail, serviceDescription, projectReference,
-    paidAt: payment.paidAt, paymentMethod: payment.method, paymentReference,
+    paidAt: salePaymentDate(payment), paymentMethod: payment.method, paymentReference,
     netAmount, taxAmount, totalAmount, balanceAmount,
   };
   const email = buildPaymentReceiptEmail({ ...details, number, coveragePeriod: null });

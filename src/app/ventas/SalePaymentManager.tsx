@@ -51,6 +51,7 @@ export type SaleFinancialItem = {
   number: number;
   status: "ACTIVE" | "CANCELLED";
   hasCharges: boolean;
+  flowPaymentId?: string;
   available: number;
   openCharges: { id: string; number: number; amount: number }[];
   clientName: string;
@@ -72,13 +73,10 @@ const initialState: FinancialActionState = {
   message: "",
 };
 
-function today() {
-  const value = new Date();
-  const local = new Date(
-    value.getTime() - value.getTimezoneOffset() * 60 * 1000,
-  );
+const pesos = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
 
-  return local.toISOString().slice(0, 10);
+function today() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago" }).format(new Date());
 }
 
 function amountsFromTotal(total: number) {
@@ -158,17 +156,33 @@ function RegisterPaymentForm({
 }) {
   const { state, pending, submit } = usePaymentForm(registerSalePayment.bind(null, sale.id));
   const { available } = sale;
+  const [received, setReceived] = useState(available);
+  const day = today();
+  const balance = sale.balanceAmount - received;
+
+  function register(event: FormEvent<HTMLFormElement>) {
+    const form = new FormData(event.currentTarget);
+    const matches = sale.payments.some(payment =>
+      payment.method === form.get("method") && payment.paidAt === form.get("paidAt") && payment.amount === received,
+    );
+    if (matches && !String(form.get("reference") ?? "").trim() &&
+        !window.confirm(`Ya hay un abono de ${pesos.format(received)} con esa fecha y medio de pago. ¿Recibiste otro pago por el mismo monto?`)) {
+      event.preventDefault();
+      return;
+    }
+    return submit(event);
+  }
 
   return (
-    <form method="post" onSubmit={submit} className={styles.financeForm}>
+    <form method="post" onSubmit={register} className={styles.financeForm}>
       <input type="hidden" name="expectedBalance" value={sale.balanceAmount} />
       {sale.openCharges.length > 0 && (
         <p className={styles.documentNote}>
-          Si recibiste una transferencia para un cobro activo, confírmala desde el cobro correspondiente.
+          Para registrar un pago total o parcial de un cobro abierto, selecciona el cobro.
         </p>
       )}
       {sale.openCharges.map((charge) => (
-        <Link className={styles.textButton} href={`/cobros#cobro-${charge.id}`} key={charge.id} prefetch={false}>
+        <Link className={styles.textButton} href={`/cobros?venta=${sale.id}#cobro-${charge.id}`} key={charge.id} prefetch={false}>
           Gestionar cobro N.º {charge.number} · ${charge.amount.toLocaleString("es-CL")}
         </Link>
       ))}
@@ -186,6 +200,7 @@ function RegisterPaymentForm({
               <span>Monto recibido, IVA incluido</span>
               <input
                 defaultValue={available}
+                onChange={event => setReceived(Number(event.target.value))}
                 max={available}
                 min="1"
                 name="amount"
@@ -197,7 +212,7 @@ function RegisterPaymentForm({
 
             <label className={styles.field}>
               <span>Fecha del pago</span>
-              <input defaultValue={today()} name="paidAt" required type="date" />
+              <input defaultValue={day} max={day} name="paidAt" required type="date" />
             </label>
 
             <label className={styles.field}>
@@ -226,8 +241,14 @@ function RegisterPaymentForm({
           <ActionMessage state={state} />
 
           <div className={styles.formActions}>
+            <div className={styles.paymentPreview} aria-live="polite">
+              {received > 0 && received <= available && (
+                <span>Saldo después del pago <strong>{pesos.format(balance)}</strong></span>
+              )}
+              {sale.balanceAmount > available && <small>En cobros abiertos {pesos.format(sale.balanceAmount - available)}</small>}
+            </div>
             <button className={styles.primaryButton} disabled={pending} type="submit">
-              {pending ? "Registrando…" : "Registrar pago"}
+              {pending ? "Registrando…" : balance > 0 ? "Registrar abono" : "Registrar pago"}
             </button>
           </div>
         </>
@@ -362,7 +383,7 @@ function ReceiptForm({
         </label>
 
         <label className={styles.field}>
-          <span>Saldo después del pago</span>
+          <span>Saldo actual de la venta</span>
           <input
             value={sale.balanceAmount}
             disabled
@@ -694,6 +715,9 @@ export default function SalePaymentManager({
   sale: SaleFinancialItem;
   onClose: () => void;
 }) {
+  const [initialCount] = useState(sale.payments.length);
+  const newPayment = sale.payments.length > initialCount;
+
   return (
     <SalesDialog titleId="sale-payment-title" onClose={onClose}>
       <div className={`${styles.modal} ${styles.financeModal}`}>
@@ -733,8 +757,20 @@ export default function SalePaymentManager({
           </article>
         </div>
 
+        {newPayment && sale.balanceAmount > 0 && (
+          <div className={styles.paidNotice} role="status">
+            Abono registrado. Quedan {sale.formattedBalanceAmount} por cobrar.
+          </div>
+        )}
         {sale.status === "CANCELLED" ? (
           <p className={styles.formError}>Venta anulada</p>
+        ) : sale.financialStatus !== "PAID" && sale.flowPaymentId ? (
+          <div className={styles.financeForm}>
+            <p className={styles.documentNote}>Esta cotización ya tiene una orden Flow. Puedes consultar su estado o registrar una transferencia desde el mismo cobro.</p>
+            <Link className={styles.textButton} href={`/pagos?cobro=${sale.flowPaymentId}#pago-${sale.flowPaymentId}`} prefetch={false}>
+              Revisar cobro en Pagos y hosting
+            </Link>
+          </div>
         ) : sale.financialStatus !== "PAID" ? (
           <RegisterPaymentForm key={sale.available} sale={sale} />
         ) : sale.paidAmount > sale.grossAmount ? (
@@ -743,8 +779,8 @@ export default function SalePaymentManager({
             El excedente se incluye en caja y el total de la venta se conserva.
           </p>
         ) : (
-          <div className={styles.paidNotice}>
-            Esta venta se encuentra pagada.
+          <div className={styles.paidNotice} role="status">
+            {newPayment ? "Pago registrado. La venta quedó pagada." : "Esta venta se encuentra pagada."}
           </div>
         )}
 

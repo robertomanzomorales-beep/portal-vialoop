@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { serviceLabels } from "@/app/clientes/client-view";
 import type { RenewalType } from "@/generated/prisma/client";
 import { useActionState, useEffect, useState } from "react";
@@ -15,6 +16,7 @@ import styles from "./ventas.module.css";
 type SaleActionState = {
   ok: boolean;
   message: string;
+  savedPeriod?: string;
 };
 
 const initialSaleActionState: SaleActionState = {
@@ -39,7 +41,8 @@ export type SaleListItem = SaleFinancialItem & {
   netAmount: number;
   formattedAmount: string;
   formattedVatAmount: string;
-  closingBalance?: string;
+  closingBalance: number;
+  fromQuotation: boolean;
   notes: string;
   status: "ACTIVE" | "CANCELLED";
   payments: SalePaymentItem[];
@@ -53,7 +56,18 @@ type RecurringSale = Pick<SaleListItem,
   method: string;
 };
 
+type ArchiveItem = Pick<SaleListItem,
+  | "id" | "number" | "status" | "linkedKind" | "clientId" | "clientName" | "service"
+  | "saleDate" | "displayDate" | "netAmount" | "grossAmount" | "formattedAmount"
+  | "formattedVatAmount" | "formattedGrossAmount" | "paidAmount" | "balanceAmount"
+  | "formattedBalanceAmount" | "closingBalance" | "financialStatus"
+> & { archived: true };
+
 type SalesManagerProps = {
+  archive?: ArchiveItem[];
+  period: string;
+  initialFilter: string;
+  initialSearch: string;
   monthLabel: string;
   recurringSales: RecurringSale[];
   clients: SaleClientOption[];
@@ -63,7 +77,7 @@ type SalesManagerProps = {
 };
 
 function hasDocuments(sale: SaleListItem) {
-  return sale.hasCharges || sale.payments.some((payment) =>
+  return sale.fromQuotation || sale.hasCharges || sale.payments.some((payment) =>
     payment.reference.startsWith("payment:") || payment.invoice || payment.receipt,
   );
 }
@@ -79,12 +93,14 @@ function SaleEditor({
   defaultClientId,
   sale,
   today,
+  onSaved,
   onClose,
 }: {
   clients: SaleClientOption[];
   defaultClientId?: string;
   sale: SaleListItem | null;
   today: string;
+  onSaved: (period: string) => void;
   onClose: () => void;
 }) {
   const [state, formAction, pending] = useActionState(
@@ -98,10 +114,9 @@ function SaleEditor({
   const linked = sale?.payments.some(payment => payment.linkedPayment);
 
   useEffect(() => {
-    if (state.ok || deleteState.ok) {
-      onClose();
-    }
-  }, [deleteState.ok, state.ok, onClose]);
+    if (state.ok && state.savedPeriod) onSaved(state.savedPeriod);
+    else if (deleteState.ok) onClose();
+  }, [deleteState.ok, state.ok, state.savedPeriod, onSaved, onClose]);
 
   return (
     <SalesDialog titleId="sale-editor-title" onClose={() => {
@@ -130,7 +145,7 @@ function SaleEditor({
 
           <label className={styles.field}>
             <span>Cliente</span>
-            {sale && (sale.hasCharges || sale.payments.length > 0) ? (
+            {sale && (sale.fromQuotation || sale.hasCharges || sale.payments.length > 0) ? (
               <>
                 <input name="clientId" type="hidden" value={sale.clientId} />
                 <strong>{sale.clientName}</strong>
@@ -171,6 +186,8 @@ function SaleEditor({
               <input
                 defaultValue={sale?.saleDate ?? today}
                 name="saleDate"
+                min="2020-01-01"
+                max="2100-12-31"
                 readOnly={linked}
                 required
                 type="date"
@@ -186,7 +203,7 @@ function SaleEditor({
                 max="9999999999"
                 name="netAmount"
                 placeholder="350000"
-                readOnly={linked}
+                readOnly={linked || sale?.fromQuotation}
                 required
                 step="1"
                 type="number"
@@ -195,6 +212,7 @@ function SaleEditor({
           </div>
 
           {linked && <small>El pago vinculado conserva el cliente, la fecha y el monto de la venta.</small>}
+          {!linked && sale?.fromQuotation && <small>El cliente y el monto provienen de la cotización aceptada.</small>}
           <label className={styles.field}>
             <span>Observaciones</span>
             <textarea
@@ -297,19 +315,37 @@ function CancelSaleButton({ saleId }: { saleId: string }) {
 
 export default function SalesManager({
   clients,
+  archive,
+  period,
+  initialFilter,
+  initialSearch,
   defaultClientId,
   monthLabel,
   recurringSales,
   sales,
   today,
 }: SalesManagerProps) {
+  const router = useRouter();
   const [editorOpen, setEditorOpen] = useState(Boolean(defaultClientId));
   const [selectedSale, setSelectedSale] =
     useState<SaleListItem | null>(null);
   const [financialSaleId, setFinancialSaleId] = useState<string | null>(null);
   const financialSale = sales.find((sale) => sale.id === financialSaleId);
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all");
+  const historicalMonth = !archive && period < today.slice(0, 7);
+  const filters = [
+    ["all", "Todas las ventas"],
+    ["pending", "Con saldo pendiente"],
+    ...(historicalMonth ? [["closing", "Con saldo al cierre"]] : []),
+    ["paid", "Pagadas"],
+    ["excess", "Con excedente"],
+    ["recurring", "Hosting y planes"],
+    ["hosting", "Solo hosting"],
+    ["plans", "Solo planes"],
+    ["otherServices", "Otras renovaciones"],
+    ["cancelled", "Anuladas"],
+  ];
+  const [search, setSearch] = useState(initialSearch);
+  const [filter, setFilter] = useState(filters.some(([id]) => id === initialFilter) ? initialFilter : "all");
   const [limit, setLimit] = useState(20);
   const query = searchText(search.trim());
 
@@ -330,10 +366,16 @@ export default function SalesManager({
     };
   }, [sales]);
 
-  const rows = [...sales, ...recurringSales]
+  const historyParams = new URLSearchParams({ vista: "historial", periodo: period });
+  if (search.trim()) historyParams.set("buscar", search.trim());
+  if (filter !== "all" && filter !== "closing") historyParams.set("filtro", filter);
+
+  const rows = [...sales, ...(archive ?? []), ...recurringSales]
     .filter((sale) => {
       const recurring = "source" in sale;
       if (filter === "pending" && (recurring || sale.status !== "ACTIVE" || !sale.balanceAmount)) return false;
+      if (filter === "closing" && (recurring || sale.status !== "ACTIVE" || !sale.closingBalance)) return false;
+      if (filter === "excess" && (recurring || sale.status !== "ACTIVE" || sale.paidAmount <= sale.grossAmount)) return false;
       if (filter === "paid" && !recurring && (sale.status !== "ACTIVE" || sale.balanceAmount)) return false;
       if (filter === "cancelled" && (recurring || sale.status !== "CANCELLED")) return false;
       const kind = recurring ? sale.source : sale.linkedKind;
@@ -342,7 +384,8 @@ export default function SalesManager({
       if (filter === "otherServices" && (!kind || primaryService)) return false;
       if (filter === "hosting" && kind !== "HOSTING") return false;
       if (filter === "plans" && kind !== "SUBSCRIPTION") return false;
-      const reference = [recurring ? "" : `#${sale.number}`, kind && serviceLabels[kind]].join(" ");
+      if (/^#\d+$/.test(query)) return !recurring && sale.number === Number(query.slice(1));
+      const reference = [recurring ? "" : `Venta #${sale.number}`, kind && serviceLabels[kind], sale.displayDate].join(" ");
       return searchText(`${sale.clientName} ${sale.service} ${reference}`).includes(query);
     })
     .sort((a, b) => b.saleDate.localeCompare(a.saleDate));
@@ -351,8 +394,13 @@ export default function SalesManager({
     if ("status" in row && row.status === "CANCELLED") return sum;
     sum.net += row.netAmount;
     sum.gross += row.grossAmount;
+    if ("paidAmount" in row) {
+      sum.pending += row.balanceAmount;
+      sum.closing += row.closingBalance;
+      sum.excess += Math.max(0, row.paidAmount - row.grossAmount);
+    }
     return sum;
-  }, { net: 0, gross: 0 });
+  }, { net: 0, gross: 0, pending: 0, closing: 0, excess: 0 });
 
   const visibleCount = Math.max(limit, rows.findIndex((sale) => sale.id === financialSaleId) + 1);
 
@@ -370,6 +418,16 @@ export default function SalesManager({
     setSelectedSale(null);
   };
 
+  function showSavedSale(savedPeriod: string) {
+    closeEditor();
+    if (savedPeriod !== period || defaultClientId || initialSearch || initialFilter !== "all") {
+      router.replace(`/ventas?periodo=${savedPeriod}#historial`);
+    }
+    setSearch("");
+    setFilter("all");
+    setLimit(20);
+  }
+
   const createSale = () => {
     setSelectedSale(null);
     setEditorOpen(true);
@@ -384,21 +442,24 @@ export default function SalesManager({
     <>
       <div className={styles.listHeader}>
         <div>
-          <h2>Historial de ventas · {monthLabel}</h2>
+          <h2>Historial de ventas · {archive ? "Todos los meses" : monthLabel}</h2>
         </div>
-        <button
-          className={styles.primaryButton}
-          disabled={clients.length === 0}
-          onClick={createSale}
-          type="button"
-        >
-          Registrar venta
-        </button>
+        {!archive && (
+          <div className={styles.historyActions}>
+            <Link className={styles.textButton} href={`/ventas?${historyParams}`} prefetch={false}>
+              Todos los meses
+            </Link>
+            <button className={styles.primaryButton} disabled={clients.length === 0} onClick={createSale} type="button">
+              Registrar venta
+            </button>
+          </div>
+        )}
       </div>
 
       <div className={styles.historyTools}>
         <input
-          aria-label="Buscar en el mes"
+          aria-label={archive ? "Buscar en todos los meses" : "Buscar en el mes"}
+          maxLength={160}
           onChange={(event) => {
             setSearch(event.target.value);
             setLimit(20);
@@ -415,14 +476,7 @@ export default function SalesManager({
           }}
           value={filter}
         >
-          <option value="all">Todas las ventas</option>
-          <option value="recurring">Hosting y planes</option>
-          <option value="hosting">Solo hosting</option>
-          <option value="plans">Solo planes</option>
-          <option value="otherServices">Otras renovaciones</option>
-          <option value="pending">Con saldo pendiente</option>
-          <option value="paid">Pagadas</option>
-          <option value="cancelled">Anuladas</option>
+          {filters.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
         <span aria-live="polite">{rows.length} {rows.length === 1 ? "resultado" : "resultados"}</span>
         {(query || filter !== "all") && (
@@ -432,21 +486,29 @@ export default function SalesManager({
             setLimit(20);
           }}>Limpiar filtros</button>
         )}
-        <a href="#cierre" className={styles.closeLink}>Ir al cierre</a>
+        {!archive && <a href="#cierre" className={styles.closeLink}>Ir al cierre</a>}
       </div>
 
-      {(query || filter !== "all") && filter !== "cancelled" && rows.length > 0 && (
+      {(archive || query || filter !== "all") && filter !== "cancelled" && rows.length > 0 && (
         <div className={styles.filteredTotals} aria-label="Ventas vigentes del filtro" role="status">
           <span>Neto <strong>{pesos.format(subtotal.net)}</strong></span>
           <span>IVA <strong>{pesos.format(subtotal.gross - subtotal.net)}</strong></span>
           <span>Total <strong>{pesos.format(subtotal.gross)}</strong></span>
+          {filter === "closing" && <span>Saldo al cierre <strong>{pesos.format(subtotal.closing)}</strong></span>}
+          {(subtotal.pending > 0 || filter === "closing") && (
+            <span>Por cobrar hoy <strong>{pesos.format(subtotal.pending)}</strong></span>
+          )}
+          {subtotal.excess > 0 && <span>Excedente <strong>{pesos.format(subtotal.excess)}</strong></span>}
         </div>
       )}
 
       {rows.length === 0 ? (
         <div className={styles.emptyState}>
-          <strong>{query || filter !== "all" ? "Sin coincidencias este mes" : "Sin ventas este mes"}</strong>
-          {clients.length === 0 && <p>Registra un cliente para ingresar una nueva venta.</p>}
+          <strong>{query || filter !== "all" ? "Sin coincidencias" : "Sin ventas"}{!archive && " este mes"}</strong>
+          {!archive && query && (
+            <Link className={styles.textButton} href={`/ventas?${historyParams}`} prefetch={false}>Buscar en todos los meses</Link>
+          )}
+          {!archive && clients.length === 0 && <p>Registra un cliente para ingresar una nueva venta.</p>}
         </div>
       ) : (
         <div className={styles.tableWrap}>
@@ -497,7 +559,7 @@ export default function SalesManager({
                     ) : "paidAmount" in sale && sale.paidAmount > sale.grossAmount ? (
                       <>
                         <span className={`${styles.statusBadge} ${styles.statusPartial}`}>Pagada con excedente</span>
-                        <small>Excedente ${(sale.paidAmount - sale.grossAmount).toLocaleString("es-CL")}</small>
+                        <small>Excedente {pesos.format(sale.paidAmount - sale.grossAmount)}</small>
                       </>
                     ) : "source" in sale || sale.financialStatus === "PAID" ? (
                       <span className={`${styles.statusBadge} ${styles.statusPaid}`}>Pagada</span>
@@ -508,11 +570,14 @@ export default function SalesManager({
                     )}
                     {"method" in sale && sale.method && <small>{sale.method}</small>}
                     {"balanceAmount" in sale && sale.status === "ACTIVE" && sale.balanceAmount > 0 && (
-                      <small className={styles.balanceLabel}>Saldo {sale.formattedBalanceAmount}</small>
+                      <small className={styles.balanceLabel}>
+                        {historicalMonth && sale.closingBalance !== sale.balanceAmount ? "Saldo hoy" : "Saldo"} {sale.formattedBalanceAmount}
+                      </small>
                     )}
-                    {"closingBalance" in sale && sale.status === "ACTIVE" && sale.closingBalance && (
-                      <small>Saldo al fin de mes {sale.closingBalance}</small>
-                    )}
+                    {"closingBalance" in sale && historicalMonth && sale.status === "ACTIVE" &&
+                      sale.closingBalance !== sale.balanceAmount && (
+                        <small>Saldo al cierre {pesos.format(sale.closingBalance)}</small>
+                      )}
                   </td>
                   <td>
                     {"source" in sale ? (
@@ -522,6 +587,11 @@ export default function SalesManager({
                         prefetch={false}
                       >
                         Ver pago
+                      </Link>
+                    ) : "archived" in sale ? (
+                      <Link className={styles.manageButton} prefetch={false}
+                        href={`/ventas?periodo=${sale.saleDate.slice(0, 7)}#venta-${sale.id}`}>
+                        {sale.balanceAmount && sale.status === "ACTIVE" ? "Gestionar pagos" : "Ver pagos"}
                       </Link>
                     ) : sale.status === "ACTIVE" ? (
                       <div className={styles.rowActions}>
@@ -533,8 +603,12 @@ export default function SalesManager({
                           Gestionar pagos
                         </button>
 
-                        {sale.openCharges.length ? (
-                          <Link href={`/cobros#cobro-${sale.openCharges[0].id}`} className={styles.textButton} prefetch={false}>
+                        {sale.flowPaymentId ? (
+                          <Link className={styles.textButton} href={`/pagos?cobro=${sale.flowPaymentId}#pago-${sale.flowPaymentId}`} prefetch={false}>
+                            Revisar Flow
+                          </Link>
+                        ) : sale.openCharges.length ? (
+                          <Link href={`/cobros?venta=${sale.id}#cobro-${sale.openCharges[0].id}`} className={styles.textButton} prefetch={false}>
                             Ver cobro
                           </Link>
                         ) : <button
@@ -545,7 +619,7 @@ export default function SalesManager({
                           Editar
                         </button>}
 
-                        {sale.payments.length === 0 && !sale.openCharges.length ? (
+                        {sale.payments.length === 0 && !sale.openCharges.length && !sale.flowPaymentId ? (
                           <CancelSaleButton saleId={sale.id} />
                         ) : null}
                       </div>
@@ -577,6 +651,7 @@ export default function SalesManager({
           clients={clients}
           defaultClientId={defaultClientId}
           onClose={closeEditor}
+          onSaved={showSavedSale}
           sale={selectedSale}
           today={today}
         />

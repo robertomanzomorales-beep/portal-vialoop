@@ -37,12 +37,15 @@ export type ChargeListItem = {
   open: boolean;
   canSend: boolean;
   canVerify: boolean;
-  remaining: string;
+  remaining: number;
+  quotationPaymentId?: string;
+  reviewFlow: boolean;
+  received: number | null;
   paidAt: string;
   unconfirmed: boolean;
   clientName: string;
   concept: string;
-  amount: string;
+  amount: number;
   recipientEmail: string;
   method: "FLOW" | "BANK_TRANSFER";
   status:
@@ -63,6 +66,20 @@ const initialState: ChargeActionState = {
   ok: false,
   message: "",
 };
+
+const currency = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
+
+function saleUrl(charge: ChargeListItem) {
+  return `/ventas?periodo=${charge.period}#venta-${charge.saleId}`;
+}
+
+function QuotationFlowLink({ paymentId }: { paymentId: string }) {
+  return (
+    <Link className={styles.textLink} prefetch={false} href={`/pagos?cobro=${paymentId}#pago-${paymentId}`}>
+      Revisar Flow de la cotización
+    </Link>
+  );
+}
 
 function today() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago" }).format(new Date());
@@ -253,6 +270,9 @@ function ChargeDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const [email, setEmail] = useState(charge.recipientEmail);
   const [paidAt, setPaidAt] = useState(today);
+  const [amount, setAmount] = useState(String(charge.amount));
+  const received = Number(amount);
+  const partial = received > 0 && received < charge.amount;
   const [reference, setReference] = useState("");
   const [state, action, pending] = useActionState(async (previous: ChargeActionState, data: FormData) => {
     switch (kind) {
@@ -288,7 +308,7 @@ function ChargeDialog({
           <input type="hidden" name="chargeId" value={charge.id} />
           <input type="hidden" name="version" value={charge.version} />
           <div className={styles.saleSummary}>
-            <span>{charge.concept}</span><strong>{charge.amount}</strong>
+            <span>{charge.concept}<small>Monto solicitado</small></span><strong>{currency.format(charge.amount)}</strong>
           </div>
           {!done && kind === "resend" && (
             <>
@@ -306,14 +326,34 @@ function ChargeDialog({
           )}
           {!done && kind === "transfer" && (
             <>
+              <input type="hidden" name="expectedBalance" value={charge.remaining} />
+              <label className={styles.field}>
+                <span>Monto recibido, IVA incluido</span>
+                <input name="amount" min="1" max={charge.amount} step="1" type="number" required
+                  value={amount} onChange={(event) => setAmount(event.target.value)} />
+              </label>
               <label className={styles.field}>
                 <span>Fecha del pago</span>
                 <input type="date" name="paidAt" max={today()} value={paidAt} onChange={(event) => setPaidAt(event.target.value)} required />
               </label>
-              <label className={styles.field}>
+              <label className={`${styles.field} ${styles.fullWidth}`}>
                 <span>N.º de operación</span>
                 <input name="reference" value={reference} onChange={(event) => setReference(event.target.value)} placeholder="Opcional" />
               </label>
+              {Number.isSafeInteger(received) && received > 0 && received <= charge.amount && (
+                <div className={styles.balancePreview} aria-live="polite">
+                  <span>Saldo de la venta tras el abono</span>
+                  <strong>{currency.format(charge.remaining - received)}</strong>
+                  {partial && <small>Esta solicitud se cerrará por el monto recibido. Puedes cobrar la diferencia desde la venta.</small>}
+                </div>
+              )}
+              {charge.canVerify && (
+                <label className={styles.checkTransfer}>
+                  <input type="checkbox" name="confirmTransfer" value="yes" required />
+                  <span>Confirmo que recibí la transferencia y que el cliente dejará de usar el enlace de Flow.
+                    Se verificará la orden antes de acreditar el abono.</span>
+                </label>
+              )}
             </>
           )}
           {!done && kind === "cancel" && (
@@ -326,13 +366,16 @@ function ChargeDialog({
           )}
           <ActionMessage state={state} />
           <div className={styles.formActions}>
+            {done && kind === "transfer" && (
+              <Link href={saleUrl(charge)} className={styles.textLink} prefetch={false}>Ver pagos y documentos</Link>
+            )}
             <button className={styles.secondaryButton} type="button" onClick={onClose}>
               {done ? "Cerrar" : "Volver"}
             </button>
             {!done && (
               <SubmitButton
                 className={kind === "cancel" ? styles.cancelCharge : styles.primaryButton}
-                idle={kind === "transfer" ? "Registrar como pagado" : actionLabels[kind]}
+                idle={kind === "transfer" ? partial ? "Registrar abono" : "Registrar como pagado" : actionLabels[kind]}
                 pending={kind === "resend" ? "Enviando…" : "Procesando…"}
               />
             )}
@@ -344,6 +387,7 @@ function ChargeDialog({
 }
 
 function statusText(charge: ChargeListItem) {
+  if (charge.received !== null && charge.received < charge.amount) return "Abono registrado";
   if (charge.status === "PAID") return "Pagado";
   if (charge.status === "CANCELLED") return "Cancelado";
   if (charge.status === "REJECTED") return "Rechazado";
@@ -362,13 +406,14 @@ function normalize(value: string) {
 }
 
 export default function CobrosManager({
-  sales, charges, saleId, saleNumber, saleLink,
+  sales, charges, saleId, saleNumber, saleLink, quotationPaymentId,
 }: {
   sales: ChargeSaleOption[];
   charges: ChargeListItem[];
   saleId?: string;
   saleNumber?: number;
   saleLink: string;
+  quotationPaymentId?: string;
 }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [operation, setOperation] = useState<ChargeOperation | null>(null);
@@ -379,7 +424,7 @@ export default function CobrosManager({
     if (filter === "open" && !charge.open) return false;
     if (filter === "paid" && charge.status !== "PAID") return false;
     if (filter === "cancelled" && charge.status !== "CANCELLED") return false;
-    if (filter === "review" && (["PAID", "CANCELLED"].includes(charge.status) ||
+    if (filter === "review" && !charge.reviewFlow && (["PAID", "CANCELLED"].includes(charge.status) ||
        (charge.open && charge.emailStatus === "SENT"))) return false;
     return !search || normalize([
       charge.clientName, charge.concept, charge.recipientEmail, "#" + charge.number,
@@ -424,7 +469,11 @@ export default function CobrosManager({
         </button>
       </div>
 
-      {!sales.length && (
+      {quotationPaymentId ? (
+        <div className={styles.infoBanner}>
+          Esta venta ya tiene una orden de pago en Flow. <QuotationFlowLink paymentId={quotationPaymentId} />
+        </div>
+      ) : !sales.length && (
         <div className={styles.infoBanner}>
           {saleId ? "Esta venta no tiene saldo disponible para otro cobro." : "No hay ventas con saldo disponible para cobrar."}{" "}
           <Link className={styles.textLink} href={saleLink}>{saleId ? "Ver venta" : "Ver ventas"}</Link>
@@ -472,7 +521,7 @@ export default function CobrosManager({
                   <td>
                     <Link href={`/clientes/${charge.clientId}`} prefetch={false}><strong>{charge.clientName}</strong></Link>
                     <small>
-                      <Link className={styles.textLink} prefetch={false} href={`/ventas?periodo=${charge.period}#venta-${charge.saleId}`}>Venta #{charge.saleNumber}</Link>
+                      <Link className={styles.textLink} prefetch={false} href={saleUrl(charge)}>Venta #{charge.saleNumber}</Link>
                     </small>
                     <small>{charge.recipientEmail}</small>
                   </td>
@@ -481,8 +530,11 @@ export default function CobrosManager({
                     {charge.dueDate && <small>Fecha límite · {charge.dueDate}</small>}
                   </td>
                   <td>
-                    <strong>{charge.amount}</strong>
-                    <small>{charge.method === "FLOW" ? "Flow o transferencia" : "Transferencia"}</small>
+                    <strong>{currency.format(charge.received ?? charge.amount)}</strong>
+                    {charge.received !== null && charge.received !== charge.amount && (
+                      <small>Solicitado {currency.format(charge.amount)}</small>
+                    )}
+                    <small>{charge.method === "FLOW" ? charge.paidAt ? "Flow" : "Flow o transferencia" : "Transferencia"}</small>
                   </td>
                   <td>
                     <span className={`${styles.statusBadge} ${charge.status === "PAID"
@@ -491,16 +543,23 @@ export default function CobrosManager({
                       {statusText(charge)}
                     </span>
                     {charge.paidAt && <small>{charge.paidAt}</small>}
+                    {charge.reviewFlow && (
+                      <small className={styles.errorText}>Revisar conciliación con Flow</small>
+                    )}
                     <small>{emailText(charge)}</small>
                     {charge.lastError && !["PAID", "CANCELLED"].includes(charge.status) && (
                       <small className={styles.errorText}>{charge.lastError}</small>
                     )}
                     {!charge.canSend && !["PAID", "CANCELLED"].includes(charge.status) && (
-                      <small>Saldo actual de la venta · {charge.remaining}</small>
+                      <small>Saldo actual de la venta · {currency.format(charge.remaining)}</small>
                     )}
                   </td>
                   <td>
                     <div className={styles.rowActions}>
+                      {charge.status === "PAID" && (
+                        <Link href={saleUrl(charge)} className={styles.textLink} prefetch={false}>Ver pagos y documentos</Link>
+                      )}
+                      {charge.open && charge.quotationPaymentId && <QuotationFlowLink paymentId={charge.quotationPaymentId} />}
                       {charge.canVerify && (
                         <button className={styles.textButton} type="button" onClick={() => setOperation({ charge, kind: "verify" })}>
                           Verificar pago en Flow
@@ -509,7 +568,7 @@ export default function CobrosManager({
                       {charge.paymentUrl && (
                         <a className={styles.textLink} href={charge.paymentUrl} rel="noreferrer" target="_blank">Abrir enlace de pago</a>
                       )}
-                      {charge.open && (
+                      {charge.open && charge.canSend && (
                         <button className={styles.textButton} type="button" onClick={() => setOperation({ charge, kind: "transfer" })}>
                           Confirmar transferencia
                         </button>
@@ -519,7 +578,7 @@ export default function CobrosManager({
                           {charge.method === "FLOW" ? "Verificar y reenviar" : "Reenviar cobro"}
                         </button>
                       )}
-                      {!["PAID", "CANCELLED"].includes(charge.status) && (
+                      {!charge.canVerify && !charge.reviewFlow && !["PAID", "CANCELLED"].includes(charge.status) && (
                         <button className={styles.dangerButton} type="button" onClick={() => setOperation({ charge, kind: "cancel" })}>
                           Cancelar cobro
                         </button>

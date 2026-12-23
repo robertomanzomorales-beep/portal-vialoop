@@ -13,8 +13,10 @@ import {
   buildInvoiceEmail,
   buildPaymentReceiptEmail,
 } from "@/lib/payment-email-templates";
-import { getQuotationBalances } from "@/lib/quotation-balances";
+import { InvalidQuotationLink, lockQuotationPayment } from "@/lib/quotation-balances";
+import { synchronizeFlowPayment } from "@/lib/flow-payment-processor";
 import { synchronizeQuotationPaymentToSale, updateQuotationFromSale } from "@/lib/quotation-sales";
+import { duplicateOperation } from "@/lib/sale-payments";
 import { collectionFields, reviewOpenCharges } from "@/lib/payment-review";
 import { requireUser } from "@/lib/auth";
 import {
@@ -254,31 +256,11 @@ function documentAmounts(formData: FormData, kind: "receipt" | "invoice", amount
   return { netAmount, taxAmount, totalAmount };
 }
 
-function getDocumentIssueDate(
-  formData: FormData,
-) {
-  const value =
-    getOptionalString(
-      formData,
-      "invoiceIssueDate",
-    );
-
-  if (!value) {
-    return new Date();
-  }
-
-  const date = new Date(
-    `${value}T12:00:00`,
-  );
-
-  if (
-    Number.isNaN(
-      date.getTime(),
-    )
-  ) {
-    throw new DocumentError(
-      "La fecha de emisión de la factura no es válida.",
-    );
+function getDocumentIssueDate(formData: FormData) {
+  const value = getOptionalString(formData, "invoiceIssueDate") ?? serviceDay(new Date());
+  const date = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    throw new DocumentError("La fecha de emisión de la factura no es válida.");
   }
 
   return date;
@@ -556,6 +538,71 @@ export async function sendPaymentDocument(
   };
 }
 
+type PaymentSource = { id: string; clientId: string; subscriptionId: string | null; updatedAt: Date };
+
+function refreshPayment(payment: PaymentSource) {
+  for (const path of ["/", "/pagos", "/cotizaciones", "/ventas", "/cobros", "/renovaciones", "/suscripciones",
+    `/clientes/${payment.clientId}`, `/clientes/${payment.clientId}/editar`]) {
+    revalidatePath(path);
+  }
+  if (payment.subscriptionId) revalidatePath(`/suscripciones/${payment.subscriptionId}/editar`);
+}
+
+// Never wait for the provider with a sale, renewal or payment locked. A check
+// from the list is informational; a manual transfer always checks again.
+async function checkFlowOrders(payment: PaymentSource) {
+  const orders = await prisma.flowOrder.findMany({
+    where: { paymentId: payment.id, status: { in: ["PENDING", "ERROR"] } },
+    select: { id: true, token: true },
+  });
+  const pending: string[] = [];
+  for (const order of orders) {
+    const result = order.token ? await synchronizeFlowPayment(order.token).catch(error => {
+      if (error instanceof InvalidQuotationLink) redirect(`/pagos?resultado=vinculo-cotizacion&cobro=${payment.id}`);
+      return null;
+    }) : null;
+    if (!result || result.paymentId !== payment.id) {
+      revalidatePath("/pagos");
+      redirect(`/pagos?resultado=flow-verificacion-fallida&cobro=${payment.id}`);
+    }
+    if (result.state === "paid") {
+      const delivery = result.confirmationId ? await sendQueuedConfirmation(result.confirmationId) : null;
+      refreshPayment(payment);
+      redirect(`/pagos?resultado=flow-pagado&cobro=${payment.id}${delivery ? "&correo=" + delivery : ""}`);
+    }
+    if (result.state === "pending") pending.push(order.id);
+  }
+  return pending;
+}
+
+export async function verifyPaymentFlow(paymentId: string, version: string) {
+  await requireUser();
+  const payment = await prisma.payment.findUnique({ where: { id: paymentId } });
+  if (!payment || payment.updatedAt.toISOString() !== version || payment.notes?.includes("[PRUEBA]") ||
+      (payment.status !== "PENDING" && payment.status !== "OVERDUE")) {
+    redirect("/pagos?resultado=cobro-modificado");
+  }
+  const pending = await checkFlowOrders(payment);
+  refreshPayment(payment);
+  redirect(`/pagos?resultado=${pending.length ? "flow-pendiente" : "flow-cerrado"}&cobro=${payment.id}`);
+}
+
+async function lockOpenPayment(tx: Prisma.TransactionClient, payment: PaymentSource, checked: string[]) {
+  // Link creation takes this lock too. Reject any new order issued while
+  // calling Flow, even when Payment.updatedAt did not change.
+  await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`;
+  return tx.payment.findFirst({
+    where: {
+      id: payment.id, updatedAt: payment.updatedAt, status: { in: ["PENDING", "OVERDUE"] },
+      flowOrders: { none: { OR: [
+        { status: { in: ["PAID", "ERROR"] } },
+        { status: "PENDING", id: { notIn: checked } },
+      ] } },
+    },
+    select: { id: true },
+  });
+}
+
 export async function markPaymentAsPaid(
   paymentId: string,
   formData: FormData,
@@ -683,6 +730,10 @@ export async function markPaymentAsPaid(
     const review = await reviewOpenCharges([payment]);
     if (review.has(paymentId)) redirect(`/pagos?resultado=revisar-vigencia&cobro=${paymentId}`);
   }
+  const pendingFlow = isTest ? [] : await checkFlowOrders(payment);
+  if (pendingFlow.length && (formData.get("confirmTransfer") !== "yes" || paymentMethod !== "BANK_TRANSFER")) {
+    redirect(`/pagos?resultado=flow-pendiente&cobro=${payment.id}`);
+  }
   const outcome = await prisma.$transaction(async (transaction) => {
     // A simulation must never consume the live charge, even if it has a Flow order.
     if (isTest && !payment.notes?.includes("[PRUEBA]")) {
@@ -695,40 +746,38 @@ export async function markPaymentAsPaid(
       });
       return { result: "pagado-prueba", testPaymentId: testPayment.id };
     }
-    if (!isTest && (!payment.reference || payment.reference.startsWith("quotation:"))) {
-      const current = (await getQuotationBalances(transaction, [payment], { lockSales: true })).get(payment.id);
-      if (current) {
-        const expected = getOptionalString(formData, "expectedBalance");
-        if (!current.active ||
-            (expected && Number(expected) !== current.remaining) ||
-            paidAmount > current.available || (externalReference?.startsWith("payment:"))) {
-          return { result: "saldo-cotizacion" };
-        }
-        const open = await transaction.payment.findFirst({
-          where: {
-            id: paymentId, updatedAt: payment.updatedAt, status: { in: ["PENDING", "OVERDUE"] },
-            flowOrders: { none: { status: "PAID" } },
-          },
-          select: { id: true },
-        });
-        if (!open) return { result: "cobro-modificado" };
-        const posted = await transaction.salePayment.create({
-          data: {
-            saleId: current.saleId, amount: paidAmount, paidAt: new Date(serviceDay(paidAt)),
-            method: paymentMethod, reference: externalReference, notes: additionalNotes,
-          },
-        });
-        await updateQuotationFromSale(transaction, current.saleId);
-        await transaction.activityLog.create({
-          data: {
-            userId: user.id, clientId: payment.clientId, entityType: "SalePayment",
-            entityId: posted.id, action: "SALE_PAYMENT_REGISTERED",
-            description: "Abono de cotización registrado desde Pagos y hosting.",
-            metadata: { paymentId, saleId: current.saleId, amount: paidAmount, method: paymentMethod },
-          },
-        });
-        return { result: paidAmount === current.remaining ? "pagado" : "abonado" };
+    const quotation = isTest ? null : await lockQuotationPayment(transaction, payment);
+    if (quotation?.balance) {
+      const current = quotation.balance;
+      const expected = getOptionalString(formData, "expectedBalance");
+      if (!current.active || (expected && Number(expected) !== current.remaining) ||
+          paidAmount > current.available || externalReference?.startsWith("payment:")) {
+        return { result: "saldo-cotizacion" };
       }
+      const open = await lockOpenPayment(transaction, payment, pendingFlow);
+      if (!open) return { result: "cobro-modificado" };
+      if (await duplicateOperation(transaction, current.saleId, paymentMethod, externalReference)) {
+        return { result: "operacion-registrada" };
+      }
+      if (!payment.reference) {
+        await transaction.payment.update({ where: { id: payment.id }, data: { reference: `quotation:${quotation.id}` } });
+      }
+      const posted = await transaction.salePayment.create({
+        data: {
+          saleId: current.saleId, amount: paidAmount, paidAt: new Date(serviceDay(paidAt)),
+          method: paymentMethod, reference: externalReference, notes: additionalNotes,
+        },
+      });
+      await updateQuotationFromSale(transaction, current.saleId);
+      await transaction.activityLog.create({
+        data: {
+          userId: user.id, clientId: payment.clientId, entityType: "SalePayment",
+          entityId: posted.id, action: "SALE_PAYMENT_REGISTERED",
+          description: "Abono de cotización registrado desde Pagos y hosting.",
+          metadata: { paymentId, saleId: current.saleId, amount: paidAmount, method: paymentMethod },
+        },
+      });
+      return { result: paidAmount === current.remaining ? "pagado" : "abonado" };
     }
     // Only a linked sale has a ledger capable of tracking a partial payment.
     if (Number(payment.amount) > 0 && paidAmount !== Number(payment.amount)) {
@@ -760,7 +809,7 @@ export async function markPaymentAsPaid(
       if (await findPlanPeriodPayment(transaction, period, payment.id)) return { result: "revisar-vigencia" };
     }
 
-    const servicePayment = !isTest && (renewalId || recurringKind(payment));
+    const servicePayment = !isTest && !quotation && (renewalId || recurringKind(payment));
     const deposit = servicePayment
       ? await resolveSalePayment(transaction, payment.clientId, paidAmount, {
           salePaymentId: getOptionalString(formData, "salePaymentId") ?? undefined,
@@ -770,6 +819,8 @@ export async function markPaymentAsPaid(
       : null;
     const postedAt = deposit ? salePaymentDate(deposit) : paidAt;
     if (serviceDay(postedAt) > serviceDay(new Date())) return { result: "fecha-invalida" };
+    if (pendingFlow.length && deposit && deposit.method !== "BANK_TRANSFER") return { result: "revisar-abono" };
+    if (!isTest && !await lockOpenPayment(transaction, payment, pendingFlow)) return { result: "cobro-modificado" };
     const changed = await transaction.payment.updateMany({
       where: {
         id: payment.id,
@@ -780,6 +831,7 @@ export async function markPaymentAsPaid(
       },
       data: {
         status: "PAID",
+        reference: quotation ? `quotation:${quotation.id}` : payment.reference,
         amount: paidAmount,
         paidAt: postedAt,
         method: deposit?.method ?? paymentMethod,
@@ -790,19 +842,26 @@ export async function markPaymentAsPaid(
     });
     if (!changed.count) return { result: "cobro-modificado" };
     if (isTest) return { result: "pagado-prueba" };
+    if (pendingFlow.length) {
+      await transaction.flowOrder.updateMany({
+        where: { paymentId: payment.id, id: { in: pendingFlow }, status: "PENDING" },
+        data: { status: "CANCELLED" },
+      });
+    }
 
     if (deposit) {
       await linkSalePayment(transaction, deposit, payment.id, payment.clientId, paidAmount);
     }
 
-    if (payment.reference?.startsWith("quotation:")) {
-      await synchronizeQuotationPaymentToSale(transaction, {
-        quotationId: payment.reference.slice("quotation:".length),
+    if (quotation) {
+      const result = await synchronizeQuotationPaymentToSale(transaction, {
+        quotationId: quotation.id,
         paymentId: payment.id,
         paidAt,
         amount: paidAmount,
         method: paymentMethod,
       });
+      if (!result.synchronized) throw new InvalidQuotationLink();
     }
     if (!renewalId) return { result: "pagado" };
 
@@ -827,23 +886,13 @@ export async function markPaymentAsPaid(
       confirmationId: settlement.confirmationId,
     };
   }).catch(error => {
+    if (error instanceof InvalidQuotationLink) redirect(`/pagos?resultado=vinculo-cotizacion&cobro=${paymentId}`);
     if (error instanceof InvalidRenewalPayment) redirect(`/pagos?resultado=revisar-abono&cobro=${paymentId}`);
     throw error;
   });
 
   const delivery = outcome.confirmationId ? await sendQueuedConfirmation(outcome.confirmationId) : null;
-  revalidatePath("/");
-  revalidatePath("/pagos");
-  revalidatePath("/cotizaciones");
-  revalidatePath("/ventas");
-  revalidatePath("/cobros");
-  revalidatePath("/renovaciones");
-  revalidatePath("/suscripciones");
-  revalidatePath(`/clientes/${payment.clientId}`);
-  revalidatePath(`/clientes/${payment.clientId}/editar`);
-  if (payment.subscriptionId) {
-    revalidatePath(`/suscripciones/${payment.subscriptionId}/editar`);
-  }
+  refreshPayment(payment);
 
   redirect(`/pagos?resultado=${outcome.result}&cobro=${outcome.testPaymentId ?? paymentId}${isTest ? "&filtro=pruebas" : ""}${delivery ? "&correo=" + delivery : ""}`);
 }

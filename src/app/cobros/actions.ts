@@ -8,7 +8,8 @@ import { createFlowPayment } from "@/lib/flow";
 import type { Prisma } from "@/generated/prisma/client";
 import { mailFailure, refreshClientMail } from "@/lib/client-mail";
 import { protectMailText } from "@/lib/mail-archive";
-import { balanceFields, chargeBalances } from "./balance";
+import { balanceFields, chargeBalances, unresolvedOrders } from "./balance";
+import { duplicateOperation } from "@/lib/sale-payments";
 import { sendEmail } from "@/lib/mail";
 import { buildManualChargeEmail } from "@/lib/manual-charge-email-template";
 import { prisma } from "@/lib/prisma";
@@ -102,6 +103,13 @@ function commerceOrder() {
   return `PVC-${Date.now()}-${suffix}`;
 }
 
+function checkDeliveryFinished(charge: { emailStatus: string; lastAttemptAt: Date | null }) {
+  if (charge.emailStatus === "PENDING" && charge.lastAttemptAt &&
+      Date.now() - charge.lastAttemptAt.getTime() < 60_000) {
+    throw new Error("Se está enviando este cobro. Espera a que termine el envío.");
+  }
+}
+
 function flowSubject(value: string) {
   const subject = value.trim();
   return subject.length <= 120 ? subject : `${subject.slice(0, 117)}...`;
@@ -129,15 +137,14 @@ async function readOpenCharge(tx: Prisma.TransactionClient, id: string) {
           client: { select: { businessName: true, tradeName: true } },
         },
       },
-      flowOrders: {
-        orderBy: { createdAt: "desc" },
-        take: 1,
-        select: { token: true, status: true, paymentUrl: true },
-      },
+      flowOrders: { ...unresolvedOrders, select: { id: true, status: true, paymentUrl: true } },
     },
   });
   if (!charge || charge.payment || charge.status === "CANCELLED" || charge.status === "PAID") {
     throw new Error("El cobro ya no está abierto.");
+  }
+  if (charge.flowOrders.length > 1 || charge.flowOrders[0]?.status === "PAID") {
+    throw new Error("Revisa las órdenes de Flow de este cobro antes de continuar.");
   }
   const { openIds, available } = chargeBalances(charge.sale);
   const canReopen = charge.status === "REJECTED" && Number(charge.amount) <= available;
@@ -418,7 +425,7 @@ async function checkChargeOrder(chargeId: string, version?: string) {
     select: {
       updatedAt: true, status: true, method: true, recipientEmail: true,
       lastAttemptAt: true, emailStatus: true, sale: { select: { clientId: true } },
-      flowOrders: { orderBy: { createdAt: "desc" }, take: 1, select: { token: true, status: true } },
+      flowOrders: { ...unresolvedOrders, select: { id: true, token: true, status: true } },
     },
   });
   if (!charge || charge.status === "PAID" || charge.status === "CANCELLED") {
@@ -428,7 +435,10 @@ async function checkChargeOrder(chargeId: string, version?: string) {
     throw new Error("El cobro cambió. Revisa su estado actualizado.");
   }
   const order = charge.flowOrders[0];
-  if (charge.method === "FLOW" && order?.status === "PENDING") {
+  if (charge.flowOrders.length > 1 || order?.status === "PAID") {
+    throw new Error("Revisa las órdenes de Flow de este cobro antes de continuar.");
+  }
+  if (order) {
     if (!order.token) throw new Error("Falta la referencia para verificar el pago en Flow.");
     const result = await synchronizeSaleFlowPayment(order.token);
     refreshCharge(charge.sale.clientId);
@@ -480,6 +490,7 @@ export async function resendManualCharge(
     const lastAttemptAt = new Date();
     const attempt = await prisma.$transaction(async (tx) => {
       const current = await readOpenCharge(tx, chargeId);
+      await preventOverlappingFlow(tx, current.saleId);
       if (current.lastAttemptAt?.getTime() !== charge.lastAttemptAt?.getTime() ||
           current.emailStatus !== charge.emailStatus) {
         throw new Error("El envío se actualizó. Revisa el historial.");
@@ -520,33 +531,45 @@ export async function markManualChargeAsPaid(
 
     if (!paidAt) throw new Error("Ingresa la fecha de pago.");
     if (paidAt.toISOString().slice(0, 10) > today) throw new Error("La fecha del pago no puede ser futura.");
-    await prisma.$transaction(async (transaction) => {
-      await lockSaleCharge(transaction, chargeId);
-      const charge = await transaction.manualCharge.findUnique({
-        where: { id: chargeId },
-        include: {
-          payment: { select: { id: true } },
-          sale: { select: { clientId: true, ...balanceFields } },
-        },
-      });
 
-      if (!charge) {
-        throw new Error("El cobro seleccionado ya no existe.");
-      }
+    const received = formData.has("amount") ? parseMoney(text(formData, "amount")) : null;
+    // Query Flow outside the transaction. Recheck the exact order under the
+    // sale lock in case a callback or another operator intervened.
+    const { charge: before, result } = await checkChargeOrder(chargeId, text(formData, "version"));
+    if (result?.state === "paid") {
+      return { ok: true, message: "Flow ya confirmó este pago. La venta quedó actualizada por Flow." };
+    }
+    if (result && result.state !== "pending") {
+      return { ok: false, chargeId, message: "Flow cerró la orden. Registra la transferencia en la venta." };
+    }
+    if (result && text(formData, "confirmTransfer") !== "yes") {
+      throw new Error("Confirma que la transferencia llegó a la cuenta y que el cliente dejará de usar el enlace de Flow.");
+    }
 
-      if (charge.status === "CANCELLED" || charge.status === "REJECTED") {
-        throw new Error("El cobro ya no se encuentra abierto.");
+    const posted = await prisma.$transaction(async (transaction) => {
+      const charge = await readOpenCharge(transaction, chargeId);
+      if (charge.updatedAt.getTime() !== before.updatedAt.getTime() ||
+          charge.flowOrders[0]?.id !== before.flowOrders[0]?.id || charge.status === "REJECTED") {
+        throw new Error("El cobro cambió. Revisa su estado antes de continuar.");
       }
-
-      if (charge.payment || charge.status === "PAID") return;
-      if (!chargeBalances(charge.sale).openIds.has(charge.id)) {
-        throw new Error("La venta requiere revisar su saldo antes de aplicar este pago.");
+      checkDeliveryFinished(charge);
+      const { remaining } = chargeBalances(charge.sale);
+      const expectedBalance = text(formData, "expectedBalance");
+      if (expectedBalance && Number(expectedBalance) !== remaining) {
+        throw new Error("El saldo de la venta cambió. Vuelve a abrir el cobro para revisar el monto.");
       }
-      await transaction.salePayment.create({
+      const requested = Number(charge.amount);
+      const amount = received ?? requested;
+      if (amount > requested) throw new Error("El abono supera el monto de este cobro.");
+      await preventOverlappingFlow(transaction, charge.saleId);
+      if (await duplicateOperation(transaction, charge.saleId, "BANK_TRANSFER", reference)) {
+        throw new Error("Esta venta ya tiene una transferencia con ese número de operación.");
+      }
+      const payment = await transaction.salePayment.create({
         data: {
           saleId: charge.saleId,
           manualChargeId: charge.id,
-          amount: charge.amount,
+          amount,
           paidAt,
           method: "BANK_TRANSFER",
           reference,
@@ -554,6 +577,8 @@ export async function markManualChargeAsPaid(
         },
       });
 
+      // One receipt per request. Keep its original amount for correspondence
+      // and release only that request's outstanding part for later installments.
       await transaction.manualCharge.update({
         where: { id: charge.id },
         data: {
@@ -573,14 +598,22 @@ export async function markManualChargeAsPaid(
             "Se confirmó manualmente el pago por transferencia de un cobro.",
           metadata: {
             saleId: charge.saleId,
-            amount: Number(charge.amount),
+            salePaymentId: payment.id,
+            amount,
+            requestedAmount: requested,
+            pendingFlowOrder: result?.flowOrder ?? null,
             reference,
           },
         },
       });
+      return { amount, balance: remaining - amount };
     });
-    refreshCharge();
-    return { ok: true, message: "Pago registrado en la venta." };
+    refreshCharge(before.sale.clientId);
+    const receipt = `Transferencia registrada por $${posted.amount.toLocaleString("es-CL")}.`;
+    const summary = posted.balance > 0
+      ? `Saldo pendiente de la venta $${posted.balance.toLocaleString("es-CL")}.`
+      : "Venta pagada.";
+    return { ok: true, message: `${receipt} ${summary}` };
   } catch (error) {
     revalidatePath("/cobros");
     return { ok: false, message: errorMessage(error) };
@@ -594,19 +627,32 @@ export async function cancelManualCharge(formData: FormData): Promise<ChargeActi
 
     if (!chargeId) throw new Error("Selecciona el cobro que deseas cancelar.");
 
-    await prisma.$transaction(async (tx) => {
+    const version = text(formData, "version");
+    const clientId = await prisma.$transaction(async (tx) => {
       await lockSaleCharge(tx, chargeId);
+      const charge = await tx.manualCharge.findUnique({
+        where: { id: chargeId },
+        select: {
+          updatedAt: true, lastAttemptAt: true, emailStatus: true,
+          sale: { select: { clientId: true } },
+          flowOrders: { ...unresolvedOrders, select: { id: true } },
+        },
+      });
+      if (!charge || (version && charge.updatedAt.toISOString() !== version)) {
+        throw new Error("El cobro cambió. Revisa su estado actualizado.");
+      }
+      if (charge.flowOrders.length) {
+        throw new Error("Verifica la orden en Flow antes de liberar el saldo de la venta.");
+      }
+      checkDeliveryFinished(charge);
       const closed = await tx.manualCharge.updateMany({
         where: { id: chargeId, status: { notIn: ["PAID", "CANCELLED"] }, payment: null },
         data: { status: "CANCELLED" },
       });
       if (!closed.count) throw new Error("El cobro fue pagado o cancelado antes de esta operación.");
-      await tx.saleFlowOrder.updateMany({
-        where: { manualChargeId: chargeId, status: "PENDING" },
-        data: { status: "CANCELLED" },
-      });
+      return charge.sale.clientId;
     });
-    refreshCharge();
+    refreshCharge(clientId);
     return { ok: true, message: "Cobro cancelado." };
   } catch (error) {
     revalidatePath("/cobros");

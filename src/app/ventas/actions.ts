@@ -5,13 +5,14 @@ import { saleQuotation } from "@/lib/quotation-sales";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getSalesGoalKey } from "@/lib/sales-goal";
-import { grossFromNet } from "@/lib/monthly-financials";
+import { grossFromNet, parseFinancialPeriod } from "@/lib/monthly-financials";
 import { linkedSaleDocuments } from "@/app/pagos/linked-sales";
 import { pendingChargeWhere } from "./invoice-summary";
 
 type SaleActionState = {
   ok: boolean;
   message: string;
+  savedPeriod?: string;
 };
 
 function getText(formData: FormData, key: string) {
@@ -55,6 +56,11 @@ export async function saveSale(
       message:
         "Completa el cliente, el servicio, la fecha y un monto neto mayor que cero.",
     };
+  }
+
+  const savedPeriod = saleDate.toISOString().slice(0, 7);
+  if (!parseFinancialPeriod(savedPeriod)) {
+    return { ok: false, message: "La fecha debe estar entre 2020 y 2100 para aparecer en el historial." };
   }
 
   const clientExists = await prisma.client.findUnique({
@@ -136,9 +142,13 @@ export async function saveSale(
 
   revalidatePath("/");
   revalidatePath("/ventas");
+  revalidatePath("/clientes", "layout");
+  revalidatePath("/cobros");
+  revalidatePath("/cotizaciones");
 
   return {
     ok: true,
+    savedPeriod,
     message: saleId
       ? "Venta actualizada correctamente."
       : "Venta registrada correctamente.",
@@ -155,7 +165,7 @@ export async function cancelSale(formData: FormData): Promise<SaleActionState> {
     const link = await saleQuotation(tx, saleId);
     if (link) {
       const activeOrder = await tx.payment.findFirst({
-        where: { ...link.chargeWhere, flowOrders: { some: { status: { in: ["PAID", "PENDING"] } } } },
+        where: { ...link.chargeWhere, flowOrders: { some: { status: { in: ["PAID", "PENDING", "ERROR"] } } } },
         select: { id: true },
       });
       if (activeOrder) return { ok: false, message: "Verifica la orden Flow de la cotización en Pagos y hosting antes de anular la venta." };

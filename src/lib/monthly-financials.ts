@@ -90,7 +90,7 @@ export function recurringKind(
   return /\b(hosting|alojamiento web|servidor web)\b/i.test(text) ? "HOSTING" : null;
 }
 
-async function getRecurringSales(start: Date, end: Date, linkedPaymentIds: string[] = []) {
+export async function getRecurringSales(start: Date, end: Date, linkedPaymentIds: string[] = []) {
   const startKey = start.toISOString().slice(0, 10);
   const endKey = end.toISOString().slice(0, 10);
   // Payment uses timestamps. Unlike Sale and SalePayment dates, a late Chilean
@@ -254,6 +254,16 @@ async function loadCashSales(range: { start: Date; end: Date }, includeCash: boo
   return { entries, total };
 }
 
+// Link one service payment to the sale even if a second transfer created an excess.
+export function linkedServicePayment(sale: {
+  netAmount: unknown;
+  payments: { reference: string | null; amount: unknown }[];
+}) {
+  const linked = sale.payments.filter(payment => payment.reference?.startsWith("payment:"));
+  if (linked.length !== 1 || Number(linked[0].amount) !== grossFromNet(Number(sale.netAmount))) return;
+  return linked[0].reference?.slice("payment:".length);
+}
+
 export async function getMonthlyFinancials(year: number, month: number, includeCash = false) {
   const period = `${year}-${String(month).padStart(2, "0")}`;
   const range = getFinancialMonthRange(year, month);
@@ -287,11 +297,8 @@ export async function getMonthlyFinancials(year: number, month: number, includeC
   // on their original dates, but never increase service revenue.
   const fullPaymentIds = new Map<string, string>();
   for (const sale of manualSales) {
-    const linked = sale.payments.filter(payment => payment.reference?.startsWith("payment:"));
-    if (linked.length === 1 && linked[0].reference &&
-        Number(linked[0].amount) === grossFromNet(Number(sale.netAmount))) {
-      fullPaymentIds.set(sale.id, linked[0].reference.slice("payment:".length));
-    }
+    const id = linkedServicePayment(sale);
+    if (id) fullPaymentIds.set(sale.id, id);
   }
   const { recurringSales, linkedKinds } = await getRecurringSales(
     range.start,

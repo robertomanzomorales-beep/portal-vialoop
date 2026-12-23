@@ -800,9 +800,9 @@
 .tableWrap th,
 .tableWrap td {
   border-bottom: 1px solid var(--portal-border);
-  padding: 14px 17px;
+  padding: 14px;
   text-align: left;
-  vertical-align: middle;
+  vertical-align: top;
 }
 
 .tableWrap th {
@@ -823,7 +823,22 @@
   display: block;
 }
 
-.tableWrap td:first-child strong { white-space: nowrap; }
+.tableWrap td:first-child strong,
+.tableWrap td:nth-child(4),
+.tableWrap .outstanding {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tableWrap td:nth-child(7) {
+  width: 170px;
+  vertical-align: middle;
+}
+
+.tableWrap td .outstanding {
+  color: var(--portal-text);
+  font-weight: var(--portal-weight-label);
+}
 
 .tableWrap td strong {
   color: var(--portal-text);
@@ -869,10 +884,19 @@
   color: var(--portal-success);
 }
 
-.pdfLink {
-  color: var(--portal-text);
-  font-size: 0.72rem;
-  font-weight: 760;
+.pdfLink,
+.paymentLink {
+  display: inline-block;
+  margin-top: 5px;
+  color: var(--portal-accent);
+  font-size: var(--portal-font-caption);
+  font-weight: var(--portal-weight-label);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.pdfLink:hover,
+.paymentLink:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -882,7 +906,14 @@
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 7px 12px;
+}
+
+.historyActions .secondaryHistoryAction,
+.historyActions .deleteQuotationButton {
+  font-size: var(--portal-font-caption);
+  font-weight: var(--portal-weight-label);
+  white-space: nowrap;
 }
 
 .acceptAction {
@@ -1024,16 +1055,34 @@
     border: 0;
   }
 
-  .tableWrap td:nth-child(2),
-  .tableWrap td:nth-child(6) {
+  .tableWrap td:nth-child(5) {
     text-align: right;
   }
 
+  .tableWrap td:nth-child(1),
+  .tableWrap td:nth-child(2),
   .tableWrap td:nth-child(3),
-  .tableWrap td:nth-child(4),
-  .tableWrap td:nth-child(7),
-  .tableWrap td:last-child {
+  .tableWrap td:nth-child(6),
+  .tableWrap td:nth-child(7) {
+    width: auto;
     grid-column: 1 / -1;
+  }
+
+  .tableWrap td:first-child {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 1fr auto;
+  }
+
+  .pdfLink {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    margin: 0;
+    padding: 8px 0 8px 8px;
+  }
+
+  .paymentLink {
+    padding-block: 6px;
   }
 
   .tableWrap .historyActions {
@@ -1043,8 +1092,8 @@
     gap: 6px 16px;
   }
 
-  .historyActions a,
-  .historyActions button {
+  .tableWrap .historyActions a,
+  .tableWrap .historyActions button {
     font-size: var(--portal-font-label);
     min-height: 36px;
     display: inline-flex;

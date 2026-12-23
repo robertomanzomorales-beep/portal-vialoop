@@ -9,7 +9,7 @@ import RecordSearch, { searchKey } from "./RecordSearch";
 import FlowPaymentButton from "./FlowPaymentButton";
 import PaymentEmailManager from "./PaymentEmailManager";
 import { linkedSaleDocuments } from "./linked-sales";
-import PaymentForm, { CancelPaymentForm } from "./PaymentForm";
+import PaymentForm, { CancelPaymentForm, VerifyFlowForm } from "./PaymentForm";
 import styles from "./pagos.module.css";
 
 type PaymentsPageProps = {
@@ -230,7 +230,6 @@ export default async function PaymentsPage({
       _count: collectionFields._count,
       flowOrders: {
         orderBy: { createdAt: "desc" },
-        take: 1,
         select: { status: true, flowOrder: true, paymentUrl: true, amount: true },
       },
       receipt: true,
@@ -252,13 +251,16 @@ export default async function PaymentsPage({
       payment.receipt?.paymentReference, payment.invoice?.fileName, payment.reference,
       payment.client.businessName, payment.client.tradeName, payment.client.email, payment.description,
       payment.subscription?.plan.name, payment.invoice?.invoiceNumber, payment.receipt?.number,
-      payment.flowOrders[0]?.flowOrder, documentSale?.saleInvoice, documentSale?.saleReceipt,
+      ...payment.flowOrders.map(order => order.flowOrder), documentSale?.saleInvoice, documentSale?.saleReceipt,
       documentSale && `Venta #${documentSale.number}`,
     ].join(" ")).includes(term)) return [];
     const linked = balances.get(payment.id);
     const pending = payment.status === "PENDING" || payment.status === "OVERDUE";
     const closedFromSale = Boolean(pending && linked && !linked.remaining);
-    const reason = closedFromSale ? undefined : review.get(payment.id);
+    const extraFlow = payment._count.flowOrders > 1 ||
+      (payment._count.flowOrders > 0 && (closedFromSale || (payment.status === "PAID" && payment.method !== "FLOW")));
+    const reason = extraFlow ? "Flow confirmó otro pago. Concilia los movimientos antes de volver a cobrar."
+      : closedFromSale ? undefined : review.get(payment.id);
     const open = pending && !closedFromSale && !reason;
     const status = closedFromSale
       ? linked?.active ? "PAID" as const : "CANCELLED" as const
@@ -356,6 +358,29 @@ export default async function PaymentsPage({
       )}
       {resolvedSearchParams.resultado === "flow-configuracion" && (
         <div role="alert" className={styles.noticeMessage}>Falta configurar la URL de retorno de Flow. El cobro sigue pendiente.</div>
+      )}
+      {resolvedSearchParams.resultado === "flow-verificacion-fallida" && (
+        <div role="alert" className={styles.noticeMessage}>
+          {selected?.flowOrders.some(order => order.status === "ERROR")
+            ? "La orden de Flow tiene datos inconsistentes. Compara el monto de la orden con el cobro antes de continuar."
+            : "No se pudo validar la orden con Flow. La transferencia no se registró. Usa «Verificar en Flow» para consultar de nuevo."}
+        </div>
+      )}
+      {resolvedSearchParams.resultado === "vinculo-cotizacion" && (
+        <div role="alert" className={styles.noticeMessage}>
+          El cobro no coincide con una única cotización del cliente. Revisa los datos de la cotización y la venta antes de acreditar el pago.
+        </div>
+      )}
+      {resolvedSearchParams.resultado === "flow-pagado" && (
+        <div role="status" className={styles.successMessage}>Flow confirmó el pago. No se agregó una transferencia.</div>
+      )}
+      {resolvedSearchParams.resultado === "flow-pendiente" && (
+        <div role="status" className={styles.noticeMessage}>
+          Flow sigue pendiente. Si el cliente cambió de medio y ya recibiste el dinero, elige «Registrar transferencia».
+        </div>
+      )}
+      {resolvedSearchParams.resultado === "flow-cerrado" && (
+        <div role="status" className={styles.noticeMessage}>La orden de Flow se cerró sin pago.</div>
       )}
       {resolvedSearchParams.resultado === "monto-invalido" && (
         <div role="alert" className={styles.noticeMessage}>Ingresa el importe completo del cobro en pesos. Puedes registrar abonos parciales en una venta vinculada.</div>
@@ -458,6 +483,11 @@ export default async function PaymentsPage({
         </div>
       )}
 
+      {resolvedSearchParams.resultado === "operacion-registrada" && (
+        <div className={styles.noticeMessage} role="alert">
+          Esta operación ya figura en los pagos de la venta. Revisa el número de operación.
+        </div>
+      )}
       {resolvedSearchParams.resultado === "saldo-cotizacion" && (
         <div className={styles.noticeMessage} role="alert">
           El importe excede el saldo disponible o la venta cambió. Revisa los abonos y cobros abiertos en la venta.
@@ -807,23 +837,15 @@ export default async function PaymentsPage({
                         payment.notes,
                       );
 
-                    const latestFlowOrder =
-                      payment
-                        .flowOrders[0] ??
-                      null;
-
-                    const hasPendingFlowLink =
-                      latestFlowOrder
-                        ?.status ===
-                        "PENDING" &&
-                      Boolean(
-                        latestFlowOrder
-                          .paymentUrl,
-                      );
-
-                    const canManage = payment.open && !isTest && !payment.reserved && !payment.staleLink;
+                    const activeOrders = payment.flowOrders.filter(order => order.status === "PENDING" || order.status === "ERROR");
+                    const pendingFlow = activeOrders.length > 0;
+                    const latestFlowOrder = activeOrders[0] ?? payment.flowOrders[0];
+                    const flowUrl = activeOrders.length === 1 && latestFlowOrder.status === "PENDING" &&
+                      Number(latestFlowOrder.amount) === payment.amount ? latestFlowOrder.paymentUrl : null;
+                    const available = payment.open && !isTest && !payment.reserved;
+                    const canManage = available && !payment.staleLink;
                     const canCorrect = Boolean(payment.reason && !payment._count.flowOrders && !isTest);
-                    const canRecord = canManage || (canCorrect && !payment.linked &&
+                    const canRecord = available || (canCorrect && !payment.linked &&
                       !payment.reference?.startsWith("renewal:") && !payment.subscription);
 
                     return (
@@ -976,41 +998,26 @@ export default async function PaymentsPage({
                               <span className={styles.secondaryText}>Hay {formatCurrency(payment.reserved)} en Cobros. Gestionar desde la venta.</span>
                             )}
                             {payment.staleLink && (
-                              <span className={styles.secondaryText}>El importe cambió. Revisa los pagos desde la venta.</span>
+                              <span className={styles.secondaryText}>El importe original cambió. El saldo de la venta es {formatCurrency(payment.amount)}.</span>
                             )}
                             {payment.reason && !payment._count.flowOrders && (
                               <Link className={styles.viewButton} href={`/clientes/${payment.clientId}?vista=movimientos`}>Ver movimientos</Link>
                             )}
-                            {canManage && (
-                              hasPendingFlowLink &&
-                              latestFlowOrder
-                                ?.paymentUrl ? (
-                                <a
-                                  className={
-                                    styles.primaryAction
-                                  }
-                                  href={
-                                    latestFlowOrder.paymentUrl
-                                  }
-                                  rel="noreferrer"
-                                  target="_blank"
-                                >
-                                  Pagar con Flow · hasta 3 cuotas
-                                </a>
-                              ) : (
-                                <FlowPaymentButton
-                                  paymentId={
-                                    payment.id
-                                  }
-                                />
-                              )
+                            {payment.open && !isTest && pendingFlow && (
+                              <VerifyFlowForm paymentId={payment.id} version={payment.updatedAt.toISOString()} />
                             )}
+                            {canManage && flowUrl && (
+                              <a className={styles.primaryAction} href={flowUrl} rel="noreferrer" target="_blank">
+                                Pagar con Flow · hasta 3 cuotas
+                              </a>
+                            )}
+                            {canManage && !pendingFlow && <FlowPaymentButton paymentId={payment.id} />}
                             {canRecord && (
                               <PaymentForm
                                 version={payment.updatedAt.toISOString()}
                                 allowsPartial={Boolean(payment.linked)}
                                 matchService={Boolean(recurringKind(payment))}
-                                pendingFlow={latestFlowOrder?.status === "PENDING"}
+                                pendingFlow={pendingFlow}
                                 renewalId={payment.reference?.startsWith("renewal:") ? payment.reference.slice("renewal:".length) : null}
                                 recipient={payment.client.email}
                                 amount={Number(
@@ -1034,7 +1041,7 @@ export default async function PaymentsPage({
                                 paymentId={payment.id}
                                 clientName={payment.client.businessName}
                                 amount={payment.amount}
-                                pendingFlow={latestFlowOrder?.status === "PENDING"}
+                                pendingFlow={pendingFlow}
                               />
                             )}
 

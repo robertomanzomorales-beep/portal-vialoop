@@ -190,7 +190,8 @@ export default async function Home() {
     },
     {
       label: "Ventas con IVA", value: summary.grossSales, href: "/ventas",
-      detail: `${formatCurrency(summary.accountsReceivable)} por cobrar`,
+      detail: `${formatCurrency(summary.accountsReceivable)} por cobrar del mes`,
+      detailHref: summary.accountsReceivable ? "/ventas?filtro=pending#historial" : undefined,
     },
     {
       label: "Caja cobrada", value: summary.cashCollected, href: "/ventas?vista=caja#caja",

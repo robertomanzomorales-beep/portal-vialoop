@@ -57,15 +57,14 @@ function money(value: number) {
   ).format(value);
 }
 
-function date(value: Date) {
+function date(value: Date, timeZone: "America/Santiago" | "UTC") {
   return new Intl.DateTimeFormat(
     "es-CL",
     {
       day: "2-digit",
       month: "long",
       year: "numeric",
-      timeZone:
-        "America/Santiago",
+      timeZone,
     },
   ).format(value);
 }
@@ -147,6 +146,7 @@ function layout({
 export function buildPaymentReceiptEmail(
   input: ReceiptInput,
 ) {
+  const paymentDate = date(input.paidAt, "America/Santiago");
   const number =
     String(input.number).padStart(
       4,
@@ -222,7 +222,7 @@ export function buildPaymentReceiptEmail(
       ${row("IVA 19%", money(input.taxAmount))}
       ${row("Total pagado", money(input.totalAmount), true)}
       ${row("Saldo pendiente", money(input.balanceAmount), true)}
-      ${row("Fecha del pago", date(input.paidAt))}
+      ${row("Fecha del pago", paymentDate)}
       ${row("Medio de pago", method(input.paymentMethod))}
       ${operation}
       ${row("Estado", "Pagado", true)}
@@ -266,7 +266,7 @@ export function buildPaymentReceiptEmail(
     `IVA 19%: ${money(input.taxAmount)}`,
     `Total pagado: ${money(input.totalAmount)}`,
     `Saldo pendiente: ${money(input.balanceAmount)}`,
-    `Fecha: ${date(input.paidAt)}`,
+    `Fecha: ${paymentDate}`,
     `Medio de pago: ${method(input.paymentMethod)}`,
     input.paymentReference
       ? `N.º de orden / operación: ${input.paymentReference}`
@@ -295,6 +295,8 @@ export function buildPaymentReceiptEmail(
 export function buildInvoiceEmail(
   input: InvoiceInput,
 ) {
+  // Both invoice tables store a calendar day (SQL DATE), read at midnight UTC.
+  const issueDate = date(input.issueDate, "UTC");
   const subject =
     `Emisión de factura N.º ${input.invoiceNumber} – ${input.serviceDescription}`;
 
@@ -321,7 +323,7 @@ export function buildInvoiceEmail(
       ${row("IVA 19%", money(input.taxAmount))}
       ${row("Total", money(input.totalAmount), true)}
       ${row("Forma de pago", input.paymentCondition)}
-      ${row("Fecha de emisión", date(input.issueDate))}
+      ${row("Fecha de emisión", issueDate)}
     </table>
 
     <div
@@ -367,7 +369,7 @@ export function buildInvoiceEmail(
     `IVA 19%: ${money(input.taxAmount)}`,
     `Total: ${money(input.totalAmount)}`,
     `Forma de pago: ${input.paymentCondition}`,
-    `Fecha de emisión: ${date(input.issueDate)}`,
+    `Fecha de emisión: ${issueDate}`,
     "",
     `La factura ${input.fileName} se encuentra adjunta.`,
     "",
